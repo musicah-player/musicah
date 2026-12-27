@@ -1,0 +1,97 @@
+//! Byte sources for the demuxer: local files, progressive HTTP and HLS.
+
+mod file;
+pub mod hls;
+pub mod http;
+pub mod scan;
+pub mod tags;
+pub mod ytdlp;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use symphonia::core::formats::probe::Hint;
+use symphonia::core::io::MediaSourceStream;
+
+use crate::error::Result;
+use crate::types::{HttpStream, MediaInput};
+
+/// Download state of a network input, as seen by the engine.
+pub trait NetSource: Send + Sync {
+    /// True if a read at the current position will not wait: at least `min`
+    /// bytes (or the rest of the track) are buffered, or the source failed
+    /// for good. An expired URL is not a failure: it waits for a refresh.
+    fn ready_ahead(&self, min: u64) -> bool;
+    /// True while the URL is expired and no new one was given yet.
+    fn expired(&self) -> bool;
+    /// Resumes an expired source with a new URL for the same media, keeping
+    /// what was already downloaded.
+    fn refresh(&self, stream: HttpStream);
+}
+
+/// Handle to give an expired stream a new URL, usable from any thread.
+#[derive(Clone)]
+pub struct StreamRefresh(Arc<dyn NetSource>);
+
+impl StreamRefresh {
+    pub fn new(source: Arc<dyn NetSource>) -> Self {
+        StreamRefresh(source)
+    }
+
+    /// Resumes the download with `stream` (same media, new URL/headers).
+    pub fn refresh(&self, stream: HttpStream) {
+        self.0.refresh(stream);
+    }
+}
+
+impl std::fmt::Debug for StreamRefresh {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("StreamRefresh")
+    }
+}
+
+/// An opened input, ready to be probed by Symphonia.
+pub struct OpenedInput {
+    pub stream: MediaSourceStream<'static>,
+    pub hint: Hint,
+    /// Download state for network inputs (`None` for local files).
+    pub net: Option<Arc<dyn NetSource>>,
+    /// Duration known from the source itself (e.g. HLS `EXTINF` sum).
+    pub duration_hint: Option<Duration>,
+}
+
+fn hint_for(ext: Option<&str>) -> Hint {
+    let mut hint = Hint::new();
+    if let Some(ext) = ext {
+        hint.with_extension(ext);
+    }
+    hint
+}
+
+/// Opens the bytes of a track. May block (disk or network): never call it
+/// from the real-time audio thread.
+pub fn open(input: &MediaInput) -> Result<OpenedInput> {
+    match input {
+        MediaInput::File(path) => file::open(path),
+        MediaInput::Http(stream) => {
+            let (source, net) = http::open(stream)?;
+            Ok(OpenedInput {
+                stream: MediaSourceStream::new(Box::new(source), Default::default()),
+                hint: hint_for(stream.container_hint.as_deref()),
+                net: Some(net),
+                duration_hint: None,
+            })
+        }
+        MediaInput::Hls(stream) => {
+            // Fully downloaded in RAM by `open`: no network state to watch.
+            let (data, duration) = hls::open(stream)?;
+            Ok(OpenedInput {
+                stream: MediaSourceStream::new(Box::new(data), Default::default()),
+                // Segments are fragmented MP4 (EXT-X-MAP is required).
+                hint: hint_for(Some("mp4")),
+                net: None,
+                duration_hint: Some(duration),
+            })
+        }
+    }
+}

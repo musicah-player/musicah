@@ -1,0 +1,184 @@
+//! Audio outputs: cpal (PipeWire native host) and an offline `NullOutput`.
+//!
+//! Streams are created and dropped on the engine thread, so they do not need
+//! to be `Send` (cpal streams are not `Send` on every platform).
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+
+use super::render::Renderer;
+use super::ring::RingShared;
+use crate::error::{Error, Result};
+
+/// Format of an output stream. Samples are always interleaved `f32`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StreamSpec {
+    pub sample_rate: u32,
+    pub channels: u16,
+}
+
+/// Something that can open output streams.
+pub trait OutputBackend: Send {
+    /// Opens a stream that pulls audio from `renderer`. Dropping the returned
+    /// handle stops the stream. `shared` receives output error counts.
+    fn open(&mut self, spec: StreamSpec, renderer: Renderer, shared: Arc<RingShared>) -> Result<Box<dyn OutputStream>>;
+
+    /// Human-readable description (host and device).
+    fn describe(&self) -> String;
+}
+
+/// A running output stream; dropping it stops playback.
+pub trait OutputStream {}
+
+// ---------------------------------------------------------------------------
+// cpal
+
+/// System output through cpal: PipeWire native host when available, otherwise
+/// cpal's default host.
+pub struct CpalOutput {
+    host: cpal::Host,
+}
+
+impl CpalOutput {
+    pub fn new() -> Self {
+        #[cfg(target_os = "linux")]
+        let host = cpal::host_from_id(cpal::HostId::PipeWire).unwrap_or_else(|_| cpal::default_host());
+        #[cfg(not(target_os = "linux"))]
+        let host = cpal::default_host();
+        CpalOutput { host }
+    }
+}
+
+impl Default for CpalOutput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+struct CpalStream {
+    _stream: cpal::Stream,
+}
+
+impl OutputStream for CpalStream {}
+
+impl OutputBackend for CpalOutput {
+    fn open(&mut self, spec: StreamSpec, mut renderer: Renderer, shared: Arc<RingShared>) -> Result<Box<dyn OutputStream>> {
+        let device = self
+            .host
+            .default_output_device()
+            .ok_or_else(|| Error::Output("no default output device".into()))?;
+        let config = cpal::StreamConfig {
+            channels: spec.channels,
+            sample_rate: spec.sample_rate,
+            buffer_size: cpal::BufferSize::Default,
+        };
+        let stream = device
+            .build_output_stream(
+                config,
+                move |out: &mut [f32], _: &cpal::OutputCallbackInfo| {
+                    renderer.render(out);
+                },
+                move |_err| {
+                    // Real-time context: count only, no allocation or I/O.
+                    shared.output_errors.fetch_add(1, Ordering::Relaxed);
+                },
+                None,
+            )
+            .map_err(|e| Error::Output(e.to_string()))?;
+        stream.play().map_err(|e| Error::Output(e.to_string()))?;
+        Ok(Box::new(CpalStream { _stream: stream }))
+    }
+
+    fn describe(&self) -> String {
+        let device = self.host.default_output_device().and_then(|d| d.id().ok());
+        format!("{:?} / {:?}", self.host.id(), device)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Null output (tests, headless)
+
+/// How fast the null output consumes audio.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pace {
+    /// Like a sound card: one block per block duration.
+    Realtime,
+    /// As fast as the decoder produces, without ever running dry.
+    Fast,
+}
+
+/// Output without a sound card, optionally capturing what is played.
+pub struct NullOutput {
+    pace: Pace,
+    capture: Option<Arc<Mutex<Vec<f32>>>>,
+    block_frames: usize,
+}
+
+impl NullOutput {
+    pub fn new(pace: Pace) -> Self {
+        NullOutput { pace, capture: None, block_frames: 512 }
+    }
+
+    /// Records every sample taken from the ring into `buffer`.
+    pub fn capturing(mut self, buffer: Arc<Mutex<Vec<f32>>>) -> Self {
+        self.capture = Some(buffer);
+        self
+    }
+}
+
+struct NullStream {
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl OutputStream for NullStream {}
+
+impl Drop for NullStream {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+impl OutputBackend for NullOutput {
+    fn open(&mut self, spec: StreamSpec, mut renderer: Renderer, _shared: Arc<RingShared>) -> Result<Box<dyn OutputStream>> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread_stop = stop.clone();
+        let capture = self.capture.clone();
+        let pace = self.pace;
+        let frames = self.block_frames;
+        let block = Duration::from_secs_f64(frames as f64 / f64::from(spec.sample_rate));
+        let thread = thread::Builder::new()
+            .name("musicah-null-out".into())
+            .spawn(move || {
+                let mut buf = vec![0.0f32; frames * usize::from(spec.channels)];
+                while !thread_stop.load(Ordering::Relaxed) {
+                    if pace == Pace::Fast && !renderer.ready(frames) {
+                        thread::sleep(Duration::from_micros(200));
+                        continue;
+                    }
+                    let got = renderer.render(&mut buf);
+                    if let Some(c) = &capture {
+                        c.lock().unwrap().extend_from_slice(&buf[..got * usize::from(spec.channels)]);
+                    }
+                    match pace {
+                        Pace::Realtime => thread::sleep(block),
+                        Pace::Fast if got == 0 => thread::sleep(Duration::from_micros(200)),
+                        Pace::Fast => {}
+                    }
+                }
+            })
+            .map_err(Error::Io)?;
+        Ok(Box::new(NullStream { stop, thread: Some(thread) }))
+    }
+
+    fn describe(&self) -> String {
+        format!("null ({:?})", self.pace)
+    }
+}

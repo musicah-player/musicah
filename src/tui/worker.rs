@@ -1,0 +1,1010 @@
+//! Background workers for the TUI.
+//!
+//! All blocking operations (yt-dlp searches, album fetches, stream URL
+//! resolution, pre-resolution of the next queued track, expired-stream renewal,
+//! local folder scans, and playlist imports) run off the UI thread so the
+//! interface stays responsive at all times.
+//!
+//! Two threads run the same code on separate queues, so slow background work
+//! never delays what the user is waiting for:
+//! - **interactive**: play a track, renew an expired stream, search songs;
+//! - **background**: pre-resolve the next track, albums, scans, imports.
+//!
+//! They share the cache of resolved stream URLs; its lock is never held while
+//! yt-dlp runs.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::catalog::{AlbumWithTracks, ArtistMoreRef, ArtistPage, ArtistSummary, Catalog};
+use crate::config::DefaultSearchSource;
+use crate::import::{self, PlaylistEntry};
+use crate::library::AlbumInfo;
+use crate::logging;
+use crate::source::StreamRefresh;
+use crate::source::scan::{self, ScanReport};
+use crate::source::tags;
+use crate::source::ytdlp::{
+    ResolvedTrack, YtDlp, is_retryable_stream_error, stream_retry_backoff,
+    use_fallback_format_for_attempt,
+};
+use crate::track_details::{self, TrackDetails};
+use crate::types::{HttpStream, MediaInput, MediaRequest, TrackInfo, TrackRef};
+
+use super::state::{ArtistSection, SearchMode};
+
+/// Safety margin before an online URL's `expire=` timestamp (seconds).
+const EXPIRY_MARGIN_SECS: u64 = 60;
+
+/// Requests sent from the TUI loop to the background worker.
+pub enum Job {
+    ResolveAndPlay {
+        generation: u64,
+        track: TrackInfo,
+        /// Local file downloaded for an online track: if still present on disk,
+        /// play it directly without calling `yt-dlp` while preserving the
+        /// track's reference for queue matching and stats.
+        local_override: Option<PathBuf>,
+        /// Evict and bypass any cached stream URL before resolving (used on retries).
+        force_refresh: bool,
+        /// Prefer the fallback format selector (e.g. AAC 140 on YouTube) when
+        /// previous attempts failed to start.
+        use_fallback_format: bool,
+    },
+    /// Resolves the next queued track and answers with
+    /// [`JobResult::PreResolved`] (for local files too), so the engine can
+    /// preload it.
+    PreResolve {
+        track: TrackInfo,
+        local_override: Option<PathBuf>,
+    },
+    RefreshExpired {
+        generation: u64,
+        track_ref: TrackRef,
+        refresh: StreamRefresh,
+        max_attempts: u32,
+    },
+    SearchBest {
+        query: String,
+        local_tracks: Vec<TrackInfo>,
+    },
+    SearchSongs {
+        query: String,
+        mode: SearchMode,
+    },
+    SearchAlbums {
+        query: String,
+    },
+    FetchAlbum {
+        browse_id: String,
+    },
+    SearchArtists {
+        query: String,
+    },
+    FetchArtist {
+        browse_id: String,
+    },
+    /// Expands a truncated artist shelf ("Show all").
+    FetchArtistMore {
+        artist_id: String,
+        artist_name: String,
+        section: ArtistSection,
+        more: ArtistMoreRef,
+    },
+    /// Fetches an album tracklist only to enqueue or shuffle-play it (`a` / `A` / `Z`).
+    FetchAlbumForQueue {
+        album: AlbumInfo,
+        play_next: bool,
+        shuffle_play: bool,
+    },
+    /// "Go to artist": resolves an artist name to its YouTube Music page.
+    GoToArtist {
+        name: String,
+    },
+    /// "Go to album": resolves an album title (+ artist) to its tracklist.
+    GoToAlbum {
+        title: String,
+        artist: Option<String>,
+    },
+    FetchTrackDetails {
+        track_ref: TrackRef,
+    },
+    ScanLocal {
+        dir: PathBuf,
+    },
+    ImportPlaylist {
+        path: PathBuf,
+        default_source: DefaultSearchSource,
+    },
+    Shutdown,
+}
+
+/// Results sent back from the background worker to the TUI loop.
+pub enum JobResult {
+    Resolved {
+        generation: u64,
+        request: Box<MediaRequest>,
+    },
+    ResolveError {
+        generation: u64,
+        message: String,
+    },
+    Refreshed(Result<(), String>),
+    /// The next queued track, ready to be preloaded by the engine.
+    PreResolved {
+        request: Box<MediaRequest>,
+    },
+    SongsFound {
+        mode: SearchMode,
+        query: String,
+        tracks: Vec<TrackInfo>,
+    },
+    AlbumListFound {
+        query: String,
+        albums: Vec<AlbumInfo>,
+    },
+    AlbumsFound {
+        title: String,
+        albums: Vec<AlbumWithTracks>,
+    },
+    AlbumFetched(AlbumWithTracks),
+    ArtistListFound {
+        query: String,
+        artists: Vec<ArtistSummary>,
+    },
+    ArtistFetched(Box<ArtistPage>),
+    ArtistMoreFetched {
+        artist_id: String,
+        section: ArtistSection,
+        more: ArtistMore,
+    },
+    AlbumForQueue {
+        full: AlbumWithTracks,
+        play_next: bool,
+        shuffle_play: bool,
+    },
+    /// A "go to" lookup found nothing (shown as a localized toast).
+    NotFound(NotFoundKind),
+    TrackDetailsFetched {
+        track_ref: TrackRef,
+        details: Result<TrackDetails, String>,
+    },
+    LocalScanned(ScanReport),
+    PlaylistImported {
+        name: String,
+        tracks: Vec<TrackInfo>,
+        skipped: usize,
+    },
+    Error(String),
+}
+
+/// Expanded contents of an artist shelf.
+#[derive(Debug)]
+pub enum ArtistMore {
+    Songs(Vec<TrackInfo>),
+    Albums(Vec<AlbumInfo>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotFoundKind {
+    Artist,
+    Album,
+}
+
+/// Resolved stream URLs shared by both worker threads.
+type Cache = Arc<Mutex<HashMap<TrackRef, ResolvedTrack>>>;
+/// Cached extended track details shared by both worker threads.
+type DetailsCache = Arc<Mutex<HashMap<TrackRef, TrackDetails>>>;
+
+/// Handle to the two TUI worker threads.
+pub struct Worker {
+    interactive: Sender<Job>,
+    background: Sender<Job>,
+    rx: Receiver<JobResult>,
+    cache: Cache,
+    latest_play_generation: Arc<AtomicU64>,
+    threads: Vec<JoinHandle<()>>,
+}
+
+impl Worker {
+    pub fn spawn() -> Self {
+        let (res_tx, res_rx) = mpsc::channel();
+        let cache: Cache = Arc::default();
+        let details_cache: DetailsCache = Arc::default();
+        let latest_play_generation = Arc::new(AtomicU64::new(0));
+        let mut threads = Vec::new();
+        let mut queue = |name: &str| {
+            let (job_tx, job_rx) = mpsc::channel();
+            let (res_tx, cache, details_cache, latest_gen) = (
+                res_tx.clone(),
+                cache.clone(),
+                details_cache.clone(),
+                latest_play_generation.clone(),
+            );
+            let thread = thread::Builder::new()
+                .name(name.into())
+                .spawn(move || run_worker(job_rx, res_tx, cache, details_cache, latest_gen))
+                .expect("spawn tui worker");
+            threads.push(thread);
+            job_tx
+        };
+        let interactive = queue("musicah-tui-interactive");
+        let background = queue("musicah-tui-background");
+        Self {
+            interactive,
+            background,
+            rx: res_rx,
+            cache,
+            latest_play_generation,
+            threads,
+        }
+    }
+
+    /// Updates the current play generation so queued stale `ResolveAndPlay`
+    /// jobs are skipped immediately without invoking `yt-dlp`.
+    pub fn set_play_generation(&self, generation: u64) {
+        self.latest_play_generation
+            .store(generation, Ordering::Release);
+    }
+
+    /// Evicts any cached stream URL for `track_ref` (e.g. after an open or
+    /// preload failure reported HTTP 403 / expired URL).
+    pub fn invalidate_cache(&self, track_ref: &TrackRef) {
+        lock(&self.cache).remove(track_ref);
+    }
+
+    /// Sends a job to the queue it belongs to (see the module docs).
+    pub fn send(&self, job: Job) {
+        let queue = match &job {
+            Job::ResolveAndPlay { .. }
+            | Job::RefreshExpired { .. }
+            | Job::SearchBest { .. }
+            | Job::SearchSongs { .. }
+            | Job::SearchAlbums { .. }
+            | Job::FetchAlbum { .. }
+            | Job::SearchArtists { .. }
+            | Job::FetchArtist { .. }
+            | Job::FetchArtistMore { .. }
+            | Job::FetchAlbumForQueue { .. }
+            | Job::GoToArtist { .. }
+            | Job::GoToAlbum { .. }
+            | Job::FetchTrackDetails { .. } => &self.interactive,
+            Job::PreResolve { .. } | Job::ScanLocal { .. } | Job::ImportPlaylist { .. } => {
+                &self.background
+            }
+            Job::Shutdown => {
+                let _ = self.interactive.send(Job::Shutdown);
+                &self.background
+            }
+        };
+        let _ = queue.send(job);
+    }
+
+    pub fn try_recv(&self) -> Option<JobResult> {
+        self.rx.try_recv().ok()
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.send(Job::Shutdown);
+        // Do not block exit indefinitely if yt-dlp is currently running.
+        self.threads.clear();
+    }
+}
+
+fn run_worker(
+    rx: Receiver<Job>,
+    tx: Sender<JobResult>,
+    cache: Cache,
+    details_cache: DetailsCache,
+    latest_play_generation: Arc<AtomicU64>,
+) {
+    let ytdlp = YtDlp::default();
+    let catalog = Catalog::default();
+
+    while let Ok(job) = rx.recv() {
+        match job {
+            Job::Shutdown => break,
+            Job::ResolveAndPlay {
+                generation,
+                track,
+                local_override,
+                force_refresh,
+                use_fallback_format,
+            } => {
+                if latest_play_generation.load(Ordering::Acquire) != generation {
+                    continue;
+                }
+                match resolve_for_play(
+                    &track,
+                    local_override.as_deref(),
+                    force_refresh,
+                    use_fallback_format,
+                    &ytdlp,
+                    &cache,
+                ) {
+                    Ok(request) => {
+                        let _ = tx.send(JobResult::Resolved {
+                            generation,
+                            request: Box::new(request),
+                        });
+                    }
+                    Err(err) => {
+                        logging::warn("worker", &format!("resolve failed: {err}"));
+                        let _ = tx.send(JobResult::ResolveError {
+                            generation,
+                            message: err,
+                        });
+                    }
+                }
+            }
+            Job::PreResolve {
+                track,
+                local_override,
+            } => match resolve_for_play(
+                &track,
+                local_override.as_deref(),
+                false,
+                false,
+                &ytdlp,
+                &cache,
+            ) {
+                Ok(request) => {
+                    let _ = tx.send(JobResult::PreResolved {
+                        request: Box::new(request),
+                    });
+                }
+                Err(err) => logging::warn("worker", &format!("pre-resolve failed: {err}")),
+            },
+            Job::RefreshExpired {
+                generation,
+                track_ref,
+                refresh,
+                max_attempts,
+            } => {
+                let attempts = max_attempts.max(1);
+                let mut result = Err("stream refresh failed".to_string());
+                for attempt in 1..=attempts {
+                    if latest_play_generation.load(Ordering::Acquire) != generation {
+                        result = Err("cancelled".to_string());
+                        break;
+                    }
+                    if attempt > 1 {
+                        thread::sleep(stream_retry_backoff(attempt));
+                        if latest_play_generation.load(Ordering::Acquire) != generation {
+                            result = Err("cancelled".to_string());
+                            break;
+                        }
+                    }
+                    lock(&cache).remove(&track_ref);
+                    let fallback = use_fallback_format_for_attempt(attempt, attempts);
+                    match ytdlp.resolve_with_fallback(&track_ref, fallback) {
+                        Ok(resolved) => {
+                            // Only progressive HTTP streams can expire mid-track
+                            // (HLS is downloaded whole when opened).
+                            let stream = match &resolved.input {
+                                MediaInput::Http(s) => Some(s.clone()),
+                                MediaInput::Hls(_) | MediaInput::File(_) => None,
+                            };
+                            lock(&cache).insert(track_ref.clone(), resolved);
+                            if let Some(s) = stream {
+                                refresh.refresh(s);
+                                result = Ok(());
+                                break;
+                            }
+                            result = Err(
+                                "the renewed stream is not a progressive HTTP stream".into(),
+                            );
+                        }
+                        Err(err) => {
+                            let msg = err.to_string();
+                            logging::warn(
+                                "worker",
+                                &format!("refresh attempt {attempt}/{attempts} failed: {msg}"),
+                            );
+                            let retryable = is_retryable_stream_error(&msg);
+                            result = Err(msg);
+                            if !retryable {
+                                break;
+                            }
+                        }
+                    }
+                }
+                if latest_play_generation.load(Ordering::Acquire) == generation {
+                    let _ = tx.send(JobResult::Refreshed(result));
+                }
+            }
+            Job::SearchBest {
+                query,
+                local_tracks,
+            } => match catalog.search_best(&query, &local_tracks, 25) {
+                Ok(tracks) => {
+                    let _ = tx.send(JobResult::SongsFound {
+                        mode: SearchMode::BestAll,
+                        query,
+                        tracks,
+                    });
+                }
+                Err(err) => {
+                    let _ = tx.send(JobResult::Error(format!("search failed: {err}")));
+                }
+            },
+            Job::SearchSongs { query, mode } => {
+                let source = match mode {
+                    SearchMode::YouTubeMusicSongs => DefaultSearchSource::YouTubeMusic,
+                    SearchMode::YouTube => DefaultSearchSource::YouTube,
+                    SearchMode::SoundCloud => DefaultSearchSource::SoundCloud,
+                    SearchMode::BestAll
+                    | SearchMode::YouTubeMusicAlbums
+                    | SearchMode::YouTubeMusicArtists
+                    | SearchMode::Library => {
+                        continue;
+                    }
+                };
+                match catalog.search_songs(source, &query, 20) {
+                    Ok(tracks) => {
+                        let _ = tx.send(JobResult::SongsFound { mode, query, tracks });
+                    }
+                    Err(err) => {
+                        let _ = tx.send(JobResult::Error(format!("search failed: {err}")));
+                    }
+                }
+            }
+            Job::SearchAlbums { query } => match catalog.search_ytm_albums_fast(&query, 12) {
+                Ok(albums) => {
+                    let _ = tx.send(JobResult::AlbumListFound { query, albums });
+                }
+                Err(err) => {
+                    let _ = tx.send(JobResult::Error(format!("album search failed: {err}")));
+                }
+            },
+            Job::FetchAlbum { browse_id } => match catalog.fetch_ytm_album(&browse_id) {
+                Ok(album) => {
+                    let _ = tx.send(JobResult::AlbumFetched(album));
+                }
+                Err(err) => {
+                    let _ = tx.send(JobResult::Error(format!("album fetch failed: {err}")));
+                }
+            },
+            Job::SearchArtists { query } => match catalog.search_ytm_artists(&query, 20) {
+                Ok(artists) => {
+                    let _ = tx.send(JobResult::ArtistListFound { query, artists });
+                }
+                Err(err) => {
+                    let _ = tx.send(JobResult::Error(format!("artist search failed: {err}")));
+                }
+            },
+            Job::FetchArtist { browse_id } => match catalog.fetch_ytm_artist(&browse_id) {
+                Ok(page) => {
+                    let _ = tx.send(JobResult::ArtistFetched(Box::new(page)));
+                }
+                Err(err) => {
+                    let _ = tx.send(JobResult::Error(format!("artist fetch failed: {err}")));
+                }
+            },
+            Job::FetchArtistMore {
+                artist_id,
+                artist_name,
+                section,
+                more,
+            } => {
+                let fallback = Some(artist_name.as_str());
+                let result = match section {
+                    ArtistSection::TopSongs => catalog
+                        .fetch_ytm_artist_more_songs(&more, fallback)
+                        .map(ArtistMore::Songs),
+                    ArtistSection::Albums | ArtistSection::Singles => catalog
+                        .fetch_ytm_artist_more_albums(&more, fallback)
+                        .map(ArtistMore::Albums),
+                };
+                let _ = tx.send(match result {
+                    Ok(more) => JobResult::ArtistMoreFetched {
+                        artist_id,
+                        section,
+                        more,
+                    },
+                    Err(err) => JobResult::Error(format!("artist expand failed: {err}")),
+                });
+            }
+            Job::FetchAlbumForQueue {
+                album,
+                play_next,
+                shuffle_play,
+            } => match catalog.fetch_ytm_album(&album.id) {
+                Ok(mut full) => {
+                    full.album.saved = album.saved;
+                    let _ = tx.send(JobResult::AlbumForQueue {
+                        full,
+                        play_next,
+                        shuffle_play,
+                    });
+                }
+                Err(err) => {
+                    let _ = tx.send(JobResult::Error(format!("album fetch failed: {err}")));
+                }
+            },
+            Job::GoToArtist { name } => {
+                let found = artist_search_queries(&name).into_iter().find_map(|q| {
+                    let artists = catalog.search_ytm_artists(&q, 8).ok()?;
+                    pick_artist(&artists, &name).cloned()
+                });
+                let _ = tx.send(match found {
+                    None => JobResult::NotFound(NotFoundKind::Artist),
+                    Some(artist) => match catalog.fetch_ytm_artist(&artist.id) {
+                        Ok(page) => JobResult::ArtistFetched(Box::new(page)),
+                        Err(err) => JobResult::Error(format!("artist fetch failed: {err}")),
+                    },
+                });
+            }
+            Job::GoToAlbum { title, artist } => {
+                let query = match &artist {
+                    Some(a) => format!("{title} {a}"),
+                    None => title.clone(),
+                };
+                let found = catalog
+                    .search_ytm_albums_fast(&query, 10)
+                    .ok()
+                    .and_then(|albums| pick_album(&albums, &title, artist.as_deref()).cloned());
+                let _ = tx.send(match found {
+                    None => JobResult::NotFound(NotFoundKind::Album),
+                    Some(album) => match catalog.fetch_ytm_album(&album.id) {
+                        Ok(full) => JobResult::AlbumFetched(full),
+                        Err(err) => JobResult::Error(format!("album fetch failed: {err}")),
+                    },
+                });
+            }
+            Job::FetchTrackDetails { track_ref } => {
+                let cached = details_cache
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(&track_ref)
+                    .cloned();
+                let details = match cached {
+                    Some(d) => Ok(d),
+                    None => match track_details::fetch_details(&track_ref) {
+                        Ok(d) => {
+                            details_cache
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .insert(track_ref.clone(), d.clone());
+                            Ok(d)
+                        }
+                        Err(err) => Err(err.to_string()),
+                    },
+                };
+                let _ = tx.send(JobResult::TrackDetailsFetched { track_ref, details });
+            }
+            Job::ScanLocal { dir } => match scan::scan_dir(&dir) {
+                Ok(report) => {
+                    let _ = tx.send(JobResult::LocalScanned(report));
+                }
+                Err(err) => {
+                    let _ = tx.send(JobResult::Error(format!("scan failed: {err}")));
+                }
+            },
+            Job::ImportPlaylist {
+                path,
+                default_source,
+            } => match import::parse_playlist_file(&path) {
+                Ok(entries) => {
+                    let name = path
+                        .file_stem()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| "Imported".to_string());
+                    let (tracks, skipped) = resolve_import_entries(entries, default_source, &catalog);
+                    let _ = tx.send(JobResult::PlaylistImported {
+                        name,
+                        tracks,
+                        skipped,
+                    });
+                }
+                Err(err) => {
+                    let _ = tx.send(JobResult::Error(format!("playlist import failed: {err}")));
+                }
+            },
+        }
+    }
+}
+
+/// Normalizes a name for loose comparison (case, punctuation, spacing).
+fn norm_name(s: &str) -> String {
+    s.chars()
+        .filter(|c| c.is_alphanumeric() || c.is_whitespace())
+        .flat_map(char::to_lowercase)
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Splits a credit line such as `"A, B & C feat. D"` into individual names,
+/// the full string first.
+fn artist_candidates(credit: &str) -> Vec<String> {
+    let mut out = vec![credit.trim().to_string()];
+    let mut rest = credit.to_string();
+    for sep in [" feat. ", " ft. ", " featuring ", " x ", " & ", ", ", " and ", " e "] {
+        rest = rest.replace(sep, "\u{1f}");
+    }
+    for part in rest.split('\u{1f}') {
+        let part = part.trim();
+        if !part.is_empty() && !out.iter().any(|o| o == part) {
+            out.push(part.to_string());
+        }
+    }
+    out
+}
+
+/// Queries to try, in order, when resolving an artist credit: the whole
+/// credit, then its first named artist.
+fn artist_search_queries(credit: &str) -> Vec<String> {
+    let cands = artist_candidates(credit);
+    let mut out = vec![cands[0].clone()];
+    if let Some(first) = cands.get(1)
+        && first != &cands[0]
+    {
+        out.push(first.clone());
+    }
+    out
+}
+
+/// Chooses the artist matching a track credit: an exact (normalized) match on
+/// the whole credit or on one of its names wins, otherwise the top result.
+pub(super) fn pick_artist<'a>(artists: &'a [ArtistSummary], credit: &str) -> Option<&'a ArtistSummary> {
+    let wanted: Vec<String> = artist_candidates(credit).iter().map(|c| norm_name(c)).collect();
+    wanted
+        .iter()
+        .find_map(|w| artists.iter().find(|a| norm_name(&a.name) == *w))
+        .or_else(|| artists.first())
+}
+
+/// Chooses the album matching a track's album title (and artist when known).
+/// Requires a title match so "go to album" never opens an unrelated record.
+pub(super) fn pick_album<'a>(
+    albums: &'a [AlbumInfo],
+    title: &str,
+    artist: Option<&str>,
+) -> Option<&'a AlbumInfo> {
+    let want_title = norm_name(title);
+    let want_artists: Vec<String> = artist
+        .map(|a| artist_candidates(a).iter().map(|c| norm_name(c)).collect())
+        .unwrap_or_default();
+    let title_matches: Vec<&AlbumInfo> = albums
+        .iter()
+        .filter(|a| norm_name(&a.title) == want_title)
+        .collect();
+    title_matches
+        .iter()
+        .find(|a| {
+            a.artist.as_deref().is_some_and(|al| {
+                let al = norm_name(al);
+                want_artists.iter().any(|w| al.contains(w.as_str()) || w.contains(al.as_str()))
+            })
+        })
+        .or_else(|| title_matches.first())
+        .copied()
+}
+
+fn lock(cache: &Cache) -> std::sync::MutexGuard<'_, HashMap<TrackRef, ResolvedTrack>> {
+    cache.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn resolve_for_play(
+    track: &TrackInfo,
+    local_override: Option<&std::path::Path>,
+    force_refresh: bool,
+    use_fallback_format: bool,
+    ytdlp: &YtDlp,
+    cache: &Cache,
+) -> Result<MediaRequest, String> {
+    if let Some(local_path) = local_override
+        && local_path.is_file()
+    {
+        let mut info = track.clone();
+        if let Ok(local_tags) = tags::read_local_detailed(local_path) {
+            if info.duration.is_none() {
+                info.duration = local_tags.info.duration;
+            }
+            if info.gain.track_lufs.is_none() && local_tags.info.gain.track_lufs.is_some() {
+                info.gain = local_tags.info.gain;
+            }
+        }
+        return Ok(MediaRequest {
+            info,
+            input: MediaInput::File(local_path.to_path_buf()),
+        });
+    }
+
+    match &track.track_ref {
+        TrackRef::Local(path) => {
+            let info = match tags::read_local_detailed(path) {
+                Ok(local_tags) => merge_local_track_info(track, &local_tags.info, local_tags.has_title_tag),
+                Err(_) => track.clone(),
+            };
+            Ok(MediaRequest {
+                info,
+                input: MediaInput::File(path.clone()),
+            })
+        }
+        TrackRef::Http(url) => Ok(MediaRequest {
+            info: track.clone(),
+            input: MediaInput::Http(HttpStream {
+                url: url.clone(),
+                headers: Vec::new(),
+                content_length: None,
+                container_hint: None,
+                expires_at: None,
+            }),
+        }),
+        TrackRef::YouTube(_) | TrackRef::SoundCloud(_) => {
+            let cached = if force_refresh {
+                lock(cache).remove(&track.track_ref);
+                None
+            } else {
+                let cache = lock(cache);
+                is_cached_fresh(&cache, &track.track_ref)
+                    .then(|| cache.get(&track.track_ref).cloned())
+                    .flatten()
+            };
+            let resolved = match cached {
+                Some(resolved) => resolved,
+                None => {
+                    // The lock is not held while yt-dlp runs.
+                    let fresh = ytdlp
+                        .resolve_with_fallback(&track.track_ref, use_fallback_format)
+                        .map_err(|e| e.to_string())?;
+                    lock(cache).insert(track.track_ref.clone(), fresh.clone());
+                    fresh
+                }
+            };
+            let mut info = merge_track_info(track, &resolved.info);
+            if info.gain.track_lufs.is_none() {
+                info.gain = track.gain;
+            }
+            Ok(MediaRequest {
+                info,
+                input: resolved.input,
+            })
+        }
+    }
+}
+
+/// Merges freshly read local file tags with the DB row so downloaded files
+/// without embedded container tags (e.g. `.webm`) keep their clean title,
+/// artist, album, duration, cover and loudness.
+fn merge_local_track_info(
+    stored: &TrackInfo,
+    scanned: &TrackInfo,
+    has_title_tag: bool,
+) -> TrackInfo {
+    let title = if has_title_tag && !scanned.title.is_empty() {
+        scanned.title.clone()
+    } else if !stored.title.is_empty() {
+        stored.title.clone()
+    } else {
+        scanned.title.clone()
+    };
+    let gain = if scanned.gain.track_lufs.is_some() {
+        scanned.gain
+    } else {
+        stored.gain
+    };
+    TrackInfo {
+        track_ref: stored.track_ref.clone(),
+        title,
+        artist: scanned.artist.clone().or_else(|| stored.artist.clone()),
+        album: scanned.album.clone().or_else(|| stored.album.clone()),
+        track_number: scanned.track_number.or(stored.track_number),
+        duration: scanned.duration.or(stored.duration),
+        cover: scanned.cover.clone().or_else(|| stored.cover.clone()),
+        gain,
+    }
+}
+
+fn merge_track_info(existing: &TrackInfo, resolved: &TrackInfo) -> TrackInfo {
+    TrackInfo {
+        track_ref: existing.track_ref.clone(),
+        title: if existing.title.is_empty() {
+            resolved.title.clone()
+        } else {
+            existing.title.clone()
+        },
+        artist: existing.artist.clone().or_else(|| resolved.artist.clone()),
+        album: existing.album.clone().or_else(|| resolved.album.clone()),
+        track_number: existing.track_number.or(resolved.track_number),
+        duration: existing.duration.or(resolved.duration),
+        cover: existing.cover.clone().or_else(|| resolved.cover.clone()),
+        gain: existing.gain,
+    }
+}
+
+fn is_cached_fresh(cache: &HashMap<TrackRef, ResolvedTrack>, track_ref: &TrackRef) -> bool {
+    let Some(resolved) = cache.get(track_ref) else {
+        return false;
+    };
+    let expires_at = match &resolved.input {
+        MediaInput::Http(s) | MediaInput::Hls(s) => s.expires_at,
+        MediaInput::File(_) => None,
+    };
+    let Some(exp) = expires_at else {
+        // Without an explicit `expire=` timestamp, do not assume the URL stays
+        // valid across plays (both SoundCloud HLS and un-timestamped URLs can
+        // expire quickly).
+        return false;
+    };
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    now.saturating_add(EXPIRY_MARGIN_SECS) < exp
+}
+
+fn resolve_import_entries(
+    entries: Vec<PlaylistEntry>,
+    default_source: DefaultSearchSource,
+    catalog: &Catalog,
+) -> (Vec<TrackInfo>, usize) {
+    let mut tracks = Vec::new();
+    let mut skipped = 0;
+
+    for entry in entries {
+        match entry {
+            PlaylistEntry::LocalPath { path, title_hint } => {
+                if let Ok(info) = tags::read_local(&path) {
+                    tracks.push(info);
+                } else if path.is_file() {
+                    let title = title_hint.unwrap_or_else(|| {
+                        path.file_stem()
+                            .map(|s| s.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| path.display().to_string())
+                    });
+                    tracks.push(TrackInfo::new(TrackRef::Local(path), title));
+                } else {
+                    skipped += 1;
+                }
+            }
+            PlaylistEntry::DirectRef {
+                track_ref,
+                title_hint,
+            } => {
+                let title = title_hint.unwrap_or_else(|| match &track_ref {
+                    TrackRef::YouTube(id) => format!("YouTube {id}"),
+                    TrackRef::SoundCloud(url) | TrackRef::Http(url) => url.clone(),
+                    TrackRef::Local(p) => p.display().to_string(),
+                });
+                tracks.push(TrackInfo::new(track_ref, title));
+            }
+            PlaylistEntry::SearchQuery { query, artist, title } => {
+                match catalog.search_songs(default_source, &query, 1) {
+                    Ok(mut found) if !found.is_empty() => {
+                        let mut info = found.remove(0);
+                        if info.artist.is_none() {
+                            info.artist = artist;
+                        }
+                        if info.title.is_empty()
+                            && let Some(t) = title
+                        {
+                            info.title = t;
+                        }
+                        tracks.push(info);
+                    }
+                    _ => skipped += 1,
+                }
+            }
+        }
+    }
+
+    (tracks, skipped)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::catalog::ArtistSummary as Artist;
+
+    fn artist(id: &str, name: &str) -> Artist {
+        Artist {
+            id: format!("ytm:{id}"),
+            name: name.into(),
+            subtitle: None,
+            cover: None,
+        }
+    }
+
+    fn album(id: &str, title: &str, artist: &str) -> AlbumInfo {
+        AlbumInfo {
+            id: format!("ytm:{id}"),
+            title: title.into(),
+            artist: Some(artist.into()),
+            year: None,
+            cover: None,
+            saved: false,
+        }
+    }
+
+    #[test]
+    fn pick_artist_prefers_exact_name_then_first_credited_artist() {
+        let results = [artist("UC1", "Deftones Tribute"), artist("UC2", "Deftones")];
+        assert_eq!(pick_artist(&results, "deftones").unwrap().id, "ytm:UC2");
+
+        let results = [artist("UC3", "Someone Else"), artist("UC4", "Simon & Garfunkel")];
+        assert_eq!(
+            pick_artist(&results, "Simon & Garfunkel").unwrap().id,
+            "ytm:UC4",
+            "names containing '&' match as a whole"
+        );
+
+        let results = [artist("UC5", "Random"), artist("UC6", "Drake")];
+        assert_eq!(pick_artist(&results, "Drake feat. Rihanna").unwrap().id, "ytm:UC6");
+
+        let results = [artist("UC7", "Closest guess")];
+        assert_eq!(pick_artist(&results, "Unknown").unwrap().id, "ytm:UC7");
+        assert!(pick_artist(&[], "Anyone").is_none());
+    }
+
+    #[test]
+    fn artist_search_queries_try_whole_credit_then_first_name() {
+        assert_eq!(artist_search_queries("Drake"), ["Drake"]);
+        assert_eq!(
+            artist_search_queries("Drake, Rihanna & Future"),
+            ["Drake, Rihanna & Future", "Drake"]
+        );
+    }
+
+    #[test]
+    fn pick_album_requires_title_match_and_prefers_artist() {
+        let results = [
+            album("MPREb_a", "White Pony", "Tribute Band"),
+            album("MPREb_b", "White Pony (Deluxe)", "Deftones"),
+            album("MPREb_c", "White Pony", "Deftones"),
+        ];
+        assert_eq!(
+            pick_album(&results, "white pony", Some("Deftones")).unwrap().id,
+            "ytm:MPREb_c"
+        );
+        assert_eq!(pick_album(&results, "White Pony", None).unwrap().id, "ytm:MPREb_a");
+        assert!(pick_album(&results, "Diamond Eyes", Some("Deftones")).is_none());
+    }
+
+    use super::*;
+
+    fn youtube_resolved(expires_at: Option<u64>) -> ResolvedTrack {
+        let track_ref = TrackRef::YouTube("abc12345678".into());
+        ResolvedTrack {
+            info: TrackInfo::new(track_ref, "Song"),
+            input: MediaInput::Http(HttpStream {
+                url: "https://example.invalid/audio".into(),
+                headers: Vec::new(),
+                content_length: None,
+                container_hint: Some("webm".into()),
+                expires_at,
+            }),
+        }
+    }
+
+    #[test]
+    fn cache_freshness_requires_future_explicit_expiry() {
+        let track_ref = TrackRef::YouTube("abc12345678".into());
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+
+        let mut cache = HashMap::new();
+        cache.insert(track_ref.clone(), youtube_resolved(None));
+        assert!(!is_cached_fresh(&cache, &track_ref));
+
+        cache.insert(track_ref.clone(), youtube_resolved(Some(now + 10)));
+        assert!(!is_cached_fresh(&cache, &track_ref));
+
+        cache.insert(
+            track_ref.clone(),
+            youtube_resolved(Some(now + EXPIRY_MARGIN_SECS + 120)),
+        );
+        assert!(is_cached_fresh(&cache, &track_ref));
+    }
+}

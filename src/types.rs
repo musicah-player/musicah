@@ -1,0 +1,151 @@
+//! Types shared across modules (engine, catalog, library, TUI).
+//!
+//! These are the contract between the audio core and every other module:
+//! change them with care.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+/// Where a track comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SourceKind {
+    /// A file on the local disk.
+    Local,
+    /// YouTube or YouTube Music (resolved through `yt-dlp`).
+    YouTube,
+    /// SoundCloud (resolved through `yt-dlp`).
+    SoundCloud,
+    /// A plain HTTP(S) URL given by the user.
+    Http,
+}
+
+/// Stable, non-expiring identity of a track: what the library stores.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum TrackRef {
+    /// Absolute path of a local file.
+    Local(PathBuf),
+    /// YouTube video id (11 chars), e.g. `dQw4w9WgXcQ`.
+    YouTube(String),
+    /// Canonical SoundCloud track URL, e.g. `https://soundcloud.com/artist/track`.
+    SoundCloud(String),
+    /// Plain HTTP(S) URL.
+    Http(String),
+}
+
+impl TrackRef {
+    /// The source this reference belongs to.
+    pub fn kind(&self) -> SourceKind {
+        match self {
+            TrackRef::Local(_) => SourceKind::Local,
+            TrackRef::YouTube(_) => SourceKind::YouTube,
+            TrackRef::SoundCloud(_) => SourceKind::SoundCloud,
+            TrackRef::Http(_) => SourceKind::Http,
+        }
+    }
+}
+
+/// Loudness information used for normalization.
+///
+/// Every source is converted to the same canonical form: the integrated
+/// loudness of the track in LUFS plus its linear sample peak. Converters live
+/// in [`crate::dsp::gain`] (ReplayGain 2.0 tags, Opus R128 tags, measurements).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct GainInfo {
+    /// Integrated loudness of the track, in LUFS (e.g. `-9.5`).
+    pub track_lufs: Option<f32>,
+    /// Linear sample peak of the track (`1.0` = full scale).
+    pub track_peak: Option<f32>,
+    /// Where `track_lufs` comes from.
+    pub origin: GainOrigin,
+}
+
+/// Origin of a [`GainInfo`] value.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GainOrigin {
+    /// No information: the track is played without normalization gain.
+    #[default]
+    Unknown,
+    /// ReplayGain tags (`REPLAYGAIN_TRACK_GAIN` / `_PEAK`).
+    ReplayGain,
+    /// Opus `R128_TRACK_GAIN` tag.
+    R128,
+    /// Loudness reported by YouTube.
+    YouTube,
+    /// Measured by musicah (EBU R128) and cached in the library.
+    Measured,
+}
+
+/// Clean metadata of a track, independent of how its audio is fetched.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TrackInfo {
+    pub track_ref: TrackRef,
+    pub title: String,
+    pub artist: Option<String>,
+    pub album: Option<String>,
+    /// Position in the album, 1-based.
+    pub track_number: Option<u32>,
+    pub duration: Option<Duration>,
+    /// URL of the cover art (online sources) or path of a local image.
+    pub cover: Option<String>,
+    pub gain: GainInfo,
+}
+
+impl TrackInfo {
+    /// Minimal info with just a reference and a title.
+    pub fn new(track_ref: TrackRef, title: impl Into<String>) -> Self {
+        TrackInfo {
+            track_ref,
+            title: title.into(),
+            artist: None,
+            album: None,
+            track_number: None,
+            duration: None,
+            cover: None,
+            gain: GainInfo::default(),
+        }
+    }
+}
+
+/// A playable stream URL resolved from a [`TrackRef`] (e.g. by `yt-dlp`).
+///
+/// It is transient: online URLs expire and must never be stored in the library.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HttpStream {
+    pub url: String,
+    /// Extra request headers required by the server (from `yt-dlp` JSON).
+    pub headers: Vec<(String, String)>,
+    /// Content length in bytes, if known in advance.
+    pub content_length: Option<u64>,
+    /// Container/extension hint for the demuxer, e.g. `webm`, `m4a`, `mp3`.
+    pub container_hint: Option<String>,
+    /// Unix time (seconds) after which the URL is no longer valid.
+    pub expires_at: Option<u64>,
+}
+
+/// How the engine gets the bytes of a track.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MediaInput {
+    File(PathBuf),
+    /// A single progressive file over HTTP(S).
+    Http(HttpStream),
+    /// An HLS VOD media playlist (fMP4 segments); `url` is the `.m3u8`.
+    Hls(HttpStream),
+}
+
+/// What the engine needs to play a track.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MediaRequest {
+    pub info: TrackInfo,
+    pub input: MediaInput,
+}
+
+/// The real format being played, as shown on the technical line of the UI.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StreamFormat {
+    /// Short codec name from the decoder, e.g. `opus`, `flac`, `aac`.
+    pub codec: String,
+    pub sample_rate: u32,
+    pub channels: u16,
+    /// Bits per sample of the source (lossless codecs only).
+    pub bits_per_sample: Option<u32>,
+}

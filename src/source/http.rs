@@ -1,0 +1,655 @@
+//! HTTP(S) source with an in-memory buffer of the whole track.
+//!
+//! - The track is downloaded by a fetcher thread into RAM, in 256 KiB blocks,
+//!   with `Range` requests of at most [`REQUEST_MAX`] bytes (large unranged
+//!   requests get throttled by some CDNs). The streaming buffer is never
+//!   written to disk (explicit offline downloads are a separate `yt-dlp`
+//!   path).
+//! - The fetcher downloads from the position the decoder is reading; after a
+//!   seek to a part not yet downloaded it abandons the current request and
+//!   restarts there. Holes left behind are filled afterwards.
+//! - The decoder (engine thread) reads through [`HttpSource`]; before decoding
+//!   the engine asks [`NetBuffer::ready_ahead`] so that a network stall turns
+//!   into a wait the engine can interrupt, not a blocked read.
+//! - Network errors are retried with backoff. 401/403/410 mean the URL has
+//!   expired ([`NetError::Expired`]): downloading pauses, reads wait, and a
+//!   new URL given through [`StreamRefresh`] resumes it from the same byte,
+//!   keeping every block already in RAM.
+
+use std::io::{self, Read, Seek, SeekFrom};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use symphonia::core::io::MediaSource;
+use ureq::http::Response;
+use ureq::{Agent, Body};
+
+pub use super::StreamRefresh;
+use crate::error::{Error, Result};
+use crate::types::HttpStream;
+
+/// Size of a buffer block.
+pub const BLOCK_SIZE: u64 = 256 * 1024;
+/// Maximum size of a single `Range` request.
+pub const REQUEST_MAX: u64 = 4 * 1024 * 1024;
+/// Largest track accepted (it is kept entirely in RAM).
+pub const MAX_LEN: u64 = 512 * 1024 * 1024;
+/// How long a read waits for missing data before failing (default).
+pub const READ_TIMEOUT: Duration = Duration::from_secs(30);
+/// Retries for transient network errors, per position.
+pub(crate) const MAX_RETRIES: u32 = 4;
+/// Quick retries on the *same* URL when `open` hits HTTP 403 on a non-expired
+/// URL (YouTube's `googlevideo.com` CDN frequently rejects freshly minted
+/// `TVHTML5` URLs with 403 for the first ~0.5–1.5 s before serving 206).
+const MAX_FORBIDDEN_OPEN_RETRIES: u32 = 4;
+/// Quick retries on the *same* URL when a mid-stream request hits HTTP 403 on
+/// a URL whose `expire=` timestamp is still well in the future.
+const MAX_FORBIDDEN_FETCHER_RETRIES: u32 = 2;
+/// Below this many buffered bytes ahead, the reader counts as starving.
+const STARVING: u64 = 64 * 1024;
+
+/// Why a network source stopped delivering data.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NetError {
+    /// 401/403/410: the URL expired or is not authorized; resolve it again.
+    Expired,
+    /// Other HTTP status that retrying will not fix (e.g. 404, 416).
+    Status(u16),
+    /// The server ignores `Range` and the data needed is not the next byte.
+    RangeUnsupported,
+    /// Transport error that persisted after the retries.
+    Network(String),
+}
+
+impl std::fmt::Display for NetError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            NetError::Expired => write!(f, "stream URL expired (HTTP 401/403/410)"),
+            NetError::Status(s) => write!(f, "HTTP status {s}"),
+            NetError::RangeUnsupported => write!(f, "server does not support range requests"),
+            NetError::Network(m) => write!(f, "network error: {m}"),
+        }
+    }
+}
+
+impl NetError {
+    fn to_io(&self) -> io::Error {
+        let kind = match self {
+            NetError::Expired => io::ErrorKind::PermissionDenied,
+            NetError::Network(_) => io::ErrorKind::ConnectionAborted,
+            _ => io::ErrorKind::Other,
+        };
+        io::Error::new(kind, self.to_string())
+    }
+}
+
+struct State {
+    /// The whole track; zero-initialized, so untouched pages cost no RAM.
+    data: Vec<u8>,
+    /// Valid bytes from the start of each block.
+    filled: Vec<u32>,
+    /// Where the decoder is reading (fetch priority).
+    read_pos: u64,
+    error: Option<NetError>,
+    /// New URL handed over after expiry, picked up by the fetcher.
+    refreshed: Option<HttpStream>,
+    closed: bool,
+}
+
+impl State {
+    fn block_len(&self, b: usize) -> u64 {
+        let start = b as u64 * BLOCK_SIZE;
+        (self.data.len() as u64 - start).min(BLOCK_SIZE)
+    }
+
+    fn complete(&self, b: usize) -> bool {
+        u64::from(self.filled[b]) >= self.block_len(b)
+    }
+
+    /// Bytes available contiguously from `pos`.
+    fn contiguous_from(&self, pos: u64) -> u64 {
+        let len = self.data.len() as u64;
+        let mut b = (pos / BLOCK_SIZE) as usize;
+        let mut at = pos;
+        while at < len {
+            let block_start = b as u64 * BLOCK_SIZE;
+            let valid_end = block_start + u64::from(self.filled[b]);
+            if valid_end <= at {
+                break;
+            }
+            at = valid_end;
+            if !self.complete(b) {
+                break;
+            }
+            b += 1;
+        }
+        at.saturating_sub(pos)
+    }
+
+    /// Next byte range to download: from the first incomplete block at or
+    /// after the read position (then from the start), over consecutive
+    /// incomplete blocks, at most [`REQUEST_MAX`] bytes.
+    fn next_range(&self) -> Option<(u64, u64)> {
+        let blocks = self.filled.len();
+        let first = ((self.read_pos / BLOCK_SIZE) as usize).min(blocks.saturating_sub(1));
+        let b = (first..blocks).chain(0..first).find(|&b| !self.complete(b))?;
+        let start = b as u64 * BLOCK_SIZE + u64::from(self.filled[b]);
+        let mut end = b as u64 * BLOCK_SIZE + self.block_len(b);
+        let mut next = b + 1;
+        while next < blocks && !self.complete(next) && self.filled[next] == 0 {
+            let next_end = next as u64 * BLOCK_SIZE + self.block_len(next);
+            if next_end - start > REQUEST_MAX {
+                break;
+            }
+            end = next_end;
+            next += 1;
+        }
+        Some((start, end))
+    }
+
+    /// Copies downloaded bytes at `pos` (contiguous with what each touched
+    /// block already holds).
+    fn store(&mut self, pos: u64, bytes: &[u8]) {
+        let end = pos + bytes.len() as u64;
+        self.data[pos as usize..end as usize].copy_from_slice(bytes);
+        let mut b = (pos / BLOCK_SIZE) as usize;
+        while (b as u64 * BLOCK_SIZE) < end {
+            let block_start = b as u64 * BLOCK_SIZE;
+            let valid = (end - block_start).min(self.block_len(b)) as u32;
+            self.filled[b] = self.filled[b].max(valid);
+            b += 1;
+        }
+    }
+}
+
+/// Download state shared by the fetcher, the reader and the engine.
+pub struct NetBuffer {
+    state: Mutex<State>,
+    cond: Condvar,
+    len: u64,
+}
+
+impl NetBuffer {
+    fn new(len: u64) -> Self {
+        let blocks = len.div_ceil(BLOCK_SIZE) as usize;
+        NetBuffer {
+            state: Mutex::new(State {
+                data: vec![0; len as usize],
+                filled: vec![0; blocks],
+                read_pos: 0,
+                error: None,
+                refreshed: None,
+                closed: false,
+            }),
+            cond: Condvar::new(),
+            len,
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Total size of the track in bytes.
+    pub fn len(&self) -> u64 {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// True if a read at the current position will not wait: at least `min`
+    /// bytes (or the rest of the track) are buffered, or the source failed for
+    /// good (the read then returns the error immediately). An expired URL is
+    /// not a failure: it waits for a refresh.
+    pub fn ready_ahead(&self, min: u64) -> bool {
+        let s = self.lock();
+        if s.closed || s.error.as_ref().is_some_and(|e| *e != NetError::Expired) {
+            return true;
+        }
+        let ahead = s.contiguous_from(s.read_pos);
+        ahead >= min || s.read_pos + ahead >= self.len
+    }
+
+    /// Bytes downloaded so far (for the UI).
+    pub fn buffered(&self) -> u64 {
+        self.lock().filled.iter().map(|&f| u64::from(f)).sum()
+    }
+
+    /// True while the URL is expired and no new one was given yet.
+    pub fn expired(&self) -> bool {
+        self.lock().error == Some(NetError::Expired)
+    }
+
+    pub fn error(&self) -> Option<NetError> {
+        self.lock().error.clone()
+    }
+
+    fn fail(&self, error: NetError) {
+        self.lock().error = Some(error);
+        self.cond.notify_all();
+    }
+
+    /// Fetcher side: marks the URL expired and waits for a new one.
+    /// Returns `None` if the source was closed meanwhile.
+    fn wait_refresh(&self) -> Option<HttpStream> {
+        let mut s = self.lock();
+        s.error = Some(NetError::Expired);
+        self.cond.notify_all();
+        loop {
+            if s.closed {
+                return None;
+            }
+            if let Some(stream) = s.refreshed.take() {
+                return Some(stream);
+            }
+            s = self.cond.wait(s).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
+    fn closed(&self) -> bool {
+        self.lock().closed
+    }
+}
+
+/// [`MediaSource`] over a [`NetBuffer`].
+pub struct HttpSource {
+    buffer: Arc<NetBuffer>,
+    pos: u64,
+    read_timeout: Duration,
+}
+
+impl HttpSource {
+    pub fn buffer(&self) -> &Arc<NetBuffer> {
+        &self.buffer
+    }
+
+    /// How long a read waits for missing data (default [`READ_TIMEOUT`]).
+    pub fn set_read_timeout(&mut self, timeout: Duration) {
+        self.read_timeout = timeout;
+    }
+}
+
+impl Drop for HttpSource {
+    fn drop(&mut self) {
+        // The fetcher notices at its next chunk and exits.
+        self.buffer.lock().closed = true;
+        self.buffer.cond.notify_all();
+    }
+}
+
+impl Read for HttpSource {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        if out.is_empty() || self.pos >= self.buffer.len {
+            return Ok(0);
+        }
+        let deadline = Instant::now() + self.read_timeout;
+        let mut s = self.buffer.lock();
+        s.read_pos = self.pos;
+        loop {
+            let b = (self.pos / BLOCK_SIZE) as usize;
+            let valid_end = b as u64 * BLOCK_SIZE + u64::from(s.filled[b]);
+            if valid_end > self.pos {
+                let n = ((valid_end - self.pos) as usize).min(out.len());
+                let at = self.pos as usize;
+                out[..n].copy_from_slice(&s.data[at..at + n]);
+                self.pos += n as u64;
+                s.read_pos = self.pos;
+                return Ok(n);
+            }
+            // An expired URL waits for a refresh (up to the read timeout).
+            if let Some(e) = s.error.as_ref().filter(|e| **e != NetError::Expired) {
+                return Err(e.to_io());
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return Err(match &s.error {
+                    Some(e) => e.to_io(), // expired and never refreshed
+                    None => io::Error::new(io::ErrorKind::TimedOut, "no data from the network"),
+                });
+            }
+            // Wake the fetcher so it can move to our position.
+            self.buffer.cond.notify_all();
+            s = self.buffer.cond.wait_timeout(s, deadline - now).unwrap_or_else(|e| e.into_inner()).0;
+        }
+    }
+}
+
+impl Seek for HttpSource {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        let len = self.buffer.len as i128;
+        let target = match to {
+            SeekFrom::Start(p) => i128::from(p),
+            SeekFrom::Current(d) => i128::from(self.pos) + i128::from(d),
+            SeekFrom::End(d) => len + i128::from(d),
+        };
+        if target < 0 {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "seek before start"));
+        }
+        self.pos = target.min(len) as u64;
+        self.buffer.lock().read_pos = self.pos;
+        self.buffer.cond.notify_all();
+        Ok(self.pos)
+    }
+}
+
+impl MediaSource for HttpSource {
+    fn is_seekable(&self) -> bool {
+        true
+    }
+
+    fn byte_len(&self) -> Option<u64> {
+        Some(self.buffer.len)
+    }
+}
+
+impl super::NetSource for NetBuffer {
+    fn ready_ahead(&self, min: u64) -> bool {
+        NetBuffer::ready_ahead(self, min)
+    }
+
+    fn expired(&self) -> bool {
+        NetBuffer::expired(self)
+    }
+
+    fn refresh(&self, stream: HttpStream) {
+        let mut s = self.lock();
+        s.refreshed = Some(stream);
+        if s.error == Some(NetError::Expired) {
+            s.error = None;
+        }
+        drop(s);
+        self.cond.notify_all();
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Requests
+
+pub(crate) fn agent() -> Agent {
+    use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
+    Agent::config_builder()
+        .http_status_as_error(false)
+        .timeout_connect(Some(Duration::from_secs(10)))
+        .timeout_resolve(Some(Duration::from_secs(10)))
+        .timeout_per_read(Some(Duration::from_secs(15)))
+        .tls_config(TlsConfig::builder().provider(TlsProvider::NativeTls).root_certs(RootCerts::PlatformVerifier).build())
+        .build()
+        .new_agent()
+}
+
+/// Outcome of one request.
+enum Fetch {
+    /// Body bytes `[start, end)`; `ranged` is false if the server sent the
+    /// whole resource (200) instead.
+    Ok { body: Body, start: u64, end: u64, total: Option<u64>, ranged: bool },
+    /// Worth retrying (network, 5xx, 429).
+    Retry(String),
+    /// HTTP 403: may be a cold-start CDN rejection on a freshly minted URL or
+    /// a genuinely expired URL.
+    Forbidden,
+    /// Retrying will not help.
+    Fatal(NetError),
+}
+
+fn request(agent: &Agent, stream: &HttpStream, start: u64, end: u64) -> Fetch {
+    let mut req = agent.get(&stream.url);
+    for (k, v) in &stream.headers {
+        req = req.header(k.as_str(), v.as_str());
+    }
+    req = req.header("Range", format!("bytes={start}-{}", end - 1));
+    let resp: Response<Body> = match req.call() {
+        Ok(r) => r,
+        Err(e) => return Fetch::Retry(e.to_string()),
+    };
+    let status = resp.status().as_u16();
+    let header = |name: &str| resp.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_owned);
+    match status {
+        206 => {
+            let Some((r_start, r_end, total)) = header("content-range").and_then(|v| parse_content_range(&v)) else {
+                return Fetch::Fatal(NetError::Network("206 without a valid Content-Range".into()));
+            };
+            if r_start != start {
+                return Fetch::Fatal(NetError::Network(format!("asked bytes {start}.., got {r_start}..")));
+            }
+            Fetch::Ok { body: resp.into_body(), start, end: r_end + 1, total, ranged: true }
+        }
+        200 => {
+            let total = header("content-length").and_then(|v| v.trim().parse().ok());
+            if start != 0 {
+                return Fetch::Fatal(NetError::RangeUnsupported);
+            }
+            let end = total.or(stream.content_length).unwrap_or(0);
+            Fetch::Ok { body: resp.into_body(), start: 0, end, total, ranged: false }
+        }
+        401 | 410 => Fetch::Fatal(NetError::Expired),
+        403 => Fetch::Forbidden,
+        429 | 500..=599 => Fetch::Retry(format!("HTTP status {status}")),
+        other => Fetch::Fatal(NetError::Status(other)),
+    }
+}
+
+/// Parses `bytes START-END/TOTAL` (TOTAL may be `*`).
+fn parse_content_range(v: &str) -> Option<(u64, u64, Option<u64>)> {
+    let rest = v.trim().strip_prefix("bytes")?.trim_start();
+    let (range, total) = rest.split_once('/')?;
+    let (a, b) = range.split_once('-')?;
+    let total = match total.trim() {
+        "*" => None,
+        t => Some(t.parse().ok()?),
+    };
+    Some((a.trim().parse().ok()?, b.trim().parse().ok()?, total))
+}
+
+/// Opens an HTTP stream: the first request (blocking) learns the size, then a
+/// fetcher thread keeps downloading. Returns the source and its buffer.
+pub fn open(stream: &HttpStream) -> Result<(HttpSource, Arc<NetBuffer>)> {
+    let agent = agent();
+    let mut attempt = 0;
+    let mut forbidden_retries = 0;
+    let (body, end, total, ranged) = loop {
+        match request(&agent, stream, 0, REQUEST_MAX) {
+            Fetch::Ok { body, end, total, ranged, .. } => break (body, end, total, ranged),
+            Fetch::Forbidden => {
+                if is_known_expired(stream.expires_at) || forbidden_retries >= MAX_FORBIDDEN_OPEN_RETRIES {
+                    return Err(Error::StreamExpired);
+                }
+                forbidden_retries += 1;
+                thread::sleep(forbidden_backoff(forbidden_retries));
+            }
+            Fetch::Fatal(NetError::Expired) => return Err(Error::StreamExpired),
+            Fetch::Fatal(e) => return Err(Error::Media(e.to_string())),
+            Fetch::Retry(msg) if attempt >= MAX_RETRIES => return Err(Error::Media(format!("network error: {msg}"))),
+            Fetch::Retry(_) => {
+                attempt += 1;
+                thread::sleep(backoff(attempt));
+            }
+        }
+    };
+    let len = total
+        .or(stream.content_length)
+        .ok_or(Error::Unsupported("HTTP stream without a known length"))?;
+    if len > MAX_LEN {
+        return Err(Error::Unsupported("HTTP stream too large to buffer in RAM"));
+    }
+    let buffer = Arc::new(NetBuffer::new(len));
+    let fetcher_buffer = buffer.clone();
+    let stream = stream.clone();
+    thread::Builder::new()
+        .name("musicah-http".into())
+        .spawn(move || fetcher(agent, stream, fetcher_buffer, Some((body, 0, end.min(len))), ranged))
+        .map_err(Error::Io)?;
+    Ok((HttpSource { buffer: buffer.clone(), pos: 0, read_timeout: READ_TIMEOUT }, buffer))
+}
+
+pub(crate) fn backoff(attempt: u32) -> Duration {
+    Duration::from_millis(250 * 2u64.pow(attempt.min(5)))
+}
+
+fn forbidden_backoff(attempt: u32) -> Duration {
+    match attempt {
+        1 => Duration::from_millis(300),
+        2 => Duration::from_millis(400),
+        3 => Duration::from_millis(500),
+        _ => Duration::from_millis(700),
+    }
+}
+
+fn now_unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+fn is_known_expired(expires_at: Option<u64>) -> bool {
+    expires_at.is_some_and(|exp| now_unix_secs() >= exp)
+}
+
+fn has_future_expiry(expires_at: Option<u64>) -> bool {
+    expires_at.is_some_and(|exp| now_unix_secs().saturating_add(60) < exp)
+}
+
+fn fetcher(agent: Agent, mut stream: HttpStream, buf: Arc<NetBuffer>, first: Option<(Body, u64, u64)>, ranged: bool) {
+    let mut current = first;
+    let mut retries = 0;
+    let mut forbidden_retries = 0;
+    let mut chunk = vec![0u8; 64 * 1024];
+    loop {
+        if buf.closed() {
+            return;
+        }
+        let (body, mut pos, end) = match current.take() {
+            Some(c) => c,
+            None => {
+                let Some((start, end)) = buf.lock().next_range() else {
+                    return; // everything downloaded
+                };
+                if !ranged && start != 0 {
+                    return buf.fail(NetError::RangeUnsupported);
+                }
+                match request(&agent, &stream, start, end) {
+                    // A ranged reply never exceeds the request; an unranged
+                    // one (start 0) carries the whole resource.
+                    Fetch::Ok { total: Some(total), .. } if total != buf.len => {
+                        return buf.fail(NetError::Network(format!("length changed: {} -> {total}", buf.len)));
+                    }
+                    Fetch::Ok { body, start, end: got_end, .. } => {
+                        forbidden_retries = 0;
+                        (body, start, got_end)
+                    }
+                    Fetch::Forbidden
+                        if has_future_expiry(stream.expires_at)
+                            && forbidden_retries < MAX_FORBIDDEN_FETCHER_RETRIES =>
+                    {
+                        forbidden_retries += 1;
+                        thread::sleep(forbidden_backoff(forbidden_retries));
+                        continue;
+                    }
+                    Fetch::Forbidden | Fetch::Fatal(NetError::Expired) => match buf.wait_refresh() {
+                        Some(fresh) => {
+                            stream = fresh;
+                            retries = 0;
+                            forbidden_retries = 0;
+                            continue;
+                        }
+                        None => return,
+                    },
+                    Fetch::Fatal(e) => return buf.fail(e),
+                    Fetch::Retry(msg) => {
+                        retries += 1;
+                        if retries > MAX_RETRIES {
+                            return buf.fail(NetError::Network(msg));
+                        }
+                        thread::sleep(backoff(retries));
+                        continue;
+                    }
+                }
+            }
+        };
+        let mut reader = body.into_reader();
+        let request_start = pos;
+        while pos < end {
+            let want = ((end - pos) as usize).min(chunk.len());
+            match reader.read(&mut chunk[..want]) {
+                Ok(0) => {
+                    // Truncated body: the next range resumes from here. A
+                    // reply with no data at all counts as a failed attempt.
+                    if pos == request_start {
+                        retries += 1;
+                        if retries > MAX_RETRIES {
+                            return buf.fail(NetError::Network("empty response body".into()));
+                        }
+                        thread::sleep(backoff(retries));
+                    }
+                    break;
+                }
+                Ok(n) => {
+                    let mut s = buf.lock();
+                    if s.closed {
+                        return;
+                    }
+                    s.store(pos, &chunk[..n]);
+                    pos += n as u64;
+                    retries = 0;
+                    // Abandon this request if the reader starves elsewhere.
+                    let need = s.read_pos + s.contiguous_from(s.read_pos);
+                    let starving = need - s.read_pos < STARVING && need < buf.len;
+                    drop(s);
+                    buf.cond.notify_all();
+                    if starving && (need < pos || need >= end) {
+                        break;
+                    }
+                }
+                Err(e) => {
+                    retries += 1;
+                    if retries > MAX_RETRIES {
+                        return buf.fail(NetError::Network(e.to_string()));
+                    }
+                    thread::sleep(backoff(retries));
+                    break;
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn content_range() {
+        assert_eq!(parse_content_range("bytes 0-1023/146515"), Some((0, 1023, Some(146_515))));
+        assert_eq!(parse_content_range("bytes 10-20/*"), Some((10, 20, None)));
+        assert_eq!(parse_content_range("items 0-1/2"), None);
+    }
+
+    fn state(len: u64) -> State {
+        let b = NetBuffer::new(len);
+        b.state.into_inner().unwrap()
+    }
+
+    #[test]
+    fn ranges_follow_the_reader_and_fill_holes() {
+        let mut s = state(3 * BLOCK_SIZE + 10);
+        assert_eq!(s.next_range(), Some((0, 3 * BLOCK_SIZE + 10)));
+        s.store(0, &[1; 100]);
+        assert_eq!(s.contiguous_from(0), 100);
+        assert_eq!(s.next_range(), Some((100, 3 * BLOCK_SIZE + 10)));
+        // Reader jumps to block 2: start there, then come back for the hole.
+        s.read_pos = 2 * BLOCK_SIZE + 5;
+        assert_eq!(s.next_range(), Some((2 * BLOCK_SIZE, 3 * BLOCK_SIZE + 10)));
+        s.store(2 * BLOCK_SIZE, &vec![2; (BLOCK_SIZE + 10) as usize]);
+        assert_eq!(s.next_range(), Some((100, 2 * BLOCK_SIZE)));
+        assert_eq!(s.contiguous_from(2 * BLOCK_SIZE + 5), BLOCK_SIZE + 5);
+    }
+
+    #[test]
+    fn requests_are_capped() {
+        let s = state(10 * REQUEST_MAX);
+        let (a, b) = s.next_range().unwrap();
+        assert_eq!((a, b), (0, REQUEST_MAX));
+    }
+}

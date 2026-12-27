@@ -1,0 +1,211 @@
+//! HTTP source tests against a local server (no external network).
+
+mod common;
+
+use std::io::{Read, Seek, SeekFrom};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use common::{RATE, ServerOpts, frame_of, pattern, ramp_wav_bytes, serve};
+use musicah::engine::output::{NullOutput, Pace};
+use musicah::engine::{Command, Engine, Event};
+use musicah::source::http::{self, BLOCK_SIZE, NetError, REQUEST_MAX, StreamRefresh};
+use musicah::types::{HttpStream, MediaInput, MediaRequest, TrackInfo, TrackRef};
+
+const MIB: usize = 1024 * 1024;
+
+fn stream(url: &str) -> HttpStream {
+    HttpStream { url: url.into(), headers: vec![], content_length: None, container_hint: None, expires_at: None }
+}
+
+fn ranged() -> ServerOpts {
+    ServerOpts { ranges: true, ..Default::default() }
+}
+
+#[test]
+fn sequential_read_returns_every_byte() {
+    let data = pattern(9 * MIB + 123);
+    let server = serve(data.clone(), ranged());
+    let (mut src, net) = http::open(&stream(&server.url)).unwrap();
+    assert_eq!(net.len(), data.len() as u64);
+    let mut got = Vec::new();
+    src.read_to_end(&mut got).unwrap();
+    assert!(got == data, "content differs");
+    // Downloaded in capped range requests.
+    let ranges = server.ranges.lock().unwrap().clone();
+    assert!(ranges.len() >= 3, "{ranges:?}");
+    assert_eq!(ranges[0].as_deref(), Some(format!("bytes=0-{}", REQUEST_MAX - 1).as_str()));
+}
+
+#[test]
+fn seek_ahead_jumps_the_download_there() {
+    let data = pattern(16 * MIB);
+    // ~0.6 s per 4 MiB request: reading at 12 MiB sequentially would take ~2 s.
+    let opts = ServerOpts { chunk_delay: Some(Duration::from_millis(2)), ..ranged() };
+    let server = serve(data.clone(), opts);
+    let (mut src, _net) = http::open(&stream(&server.url)).unwrap();
+    let target = 12 * MIB as u64 + 1000;
+    let t0 = Instant::now();
+    src.seek(SeekFrom::Start(target)).unwrap();
+    let mut buf = [0u8; 4096];
+    src.read_exact(&mut buf).unwrap();
+    assert_eq!(&buf[..], &data[target as usize..target as usize + 4096]);
+    assert!(t0.elapsed() < Duration::from_millis(1500), "took {:?}", t0.elapsed());
+    let block_start = target / BLOCK_SIZE * BLOCK_SIZE;
+    let ranges = server.ranges.lock().unwrap().clone();
+    assert!(
+        ranges.iter().any(|r| r.as_deref().is_some_and(|r| r.starts_with(&format!("bytes={block_start}-")))),
+        "{ranges:?}"
+    );
+}
+
+#[test]
+fn cut_connection_is_resumed() {
+    let data = pattern(MIB + 7);
+    let opts = ServerOpts { cut_first_after: Some(100 * 1024), ..ranged() };
+    let server = serve(data.clone(), opts);
+    let (mut src, net) = http::open(&stream(&server.url)).unwrap();
+    let mut got = Vec::new();
+    src.read_to_end(&mut got).unwrap();
+    assert!(got == data, "content differs");
+    assert_eq!(net.error(), None);
+    assert!(server.ranges.lock().unwrap().len() >= 2);
+}
+
+#[test]
+fn expired_url_is_reported() {
+    let data = pattern(6 * MIB);
+    let opts = ServerOpts { forbid_from: Some(1), ..ranged() };
+    let server = serve(data, opts);
+    let (mut src, net) = http::open(&stream(&server.url)).unwrap();
+    // Nobody refreshes: the read waits, then fails as "expired".
+    src.set_read_timeout(Duration::from_millis(300));
+    let mut got = Vec::new();
+    let err = src.read_to_end(&mut got).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+    assert_eq!(net.error(), Some(NetError::Expired));
+    assert_eq!(got.len() as u64, REQUEST_MAX, "the first request was delivered");
+}
+
+#[test]
+fn server_without_ranges_still_streams() {
+    let data = pattern(5 * MIB);
+    let server = serve(data.clone(), ServerOpts::default());
+    let (mut src, _net) = http::open(&stream(&server.url)).unwrap();
+    let mut got = Vec::new();
+    src.read_to_end(&mut got).unwrap();
+    assert!(got == data, "content differs");
+    assert_eq!(server.ranges.lock().unwrap().len(), 1, "one plain GET");
+}
+
+#[test]
+fn engine_plays_and_seeks_over_http() {
+    let frames = 2 * RATE;
+    let server = serve(ramp_wav_bytes(frames), ranged());
+    let capture = Arc::new(Mutex::new(Vec::new()));
+    let (engine, events) = Engine::spawn(Box::new(NullOutput::new(Pace::Fast).capturing(capture.clone())));
+    engine.send(Command::SetNormalization(musicah::dsp::gain::Normalization { enabled: false, ..Default::default() }));
+    let mut s = stream(&server.url);
+    s.container_hint = Some("wav".into());
+    let request = MediaRequest {
+        info: TrackInfo::new(TrackRef::Http(server.url.clone()), "ramp over http"),
+        input: MediaInput::Http(s),
+    };
+    engine.send(Command::Load { request: Box::new(request), paused: true });
+    engine.send(Command::Seek(Duration::from_secs(1)));
+    engine.send(Command::Play);
+    loop {
+        match events.recv_timeout(Duration::from_secs(10)).expect("engine event") {
+            Event::Ended => break,
+            Event::Error(e) => panic!("{e}"),
+            _ => {}
+        }
+    }
+    let out = capture.lock().unwrap();
+    assert_eq!(out.len() / 2, RATE as usize, "played exactly the second half");
+    let last = out.as_chunks::<2>().0.last().unwrap();
+    assert_eq!(frame_of(last[0]), (frames - 1) % 30_000);
+}
+
+#[test]
+fn expired_url_resumes_after_refresh_keeping_data() {
+    let data = pattern(6 * MIB);
+    let opts = ServerOpts { forbid_from: Some(1), fresh_token: Some("fresh".into()), ..ranged() };
+    let server = serve(data.clone(), opts);
+    let (mut src, net) = http::open(&stream(&server.url)).unwrap();
+    let refresher = StreamRefresh::new(net.clone());
+    let fresh_url = format!("{}?token=fresh", server.url);
+    let watcher = std::thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !net.expired() {
+            assert!(Instant::now() < deadline, "never expired");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        refresher.refresh(stream(&fresh_url));
+    });
+    let mut got = Vec::new();
+    src.read_to_end(&mut got).unwrap();
+    watcher.join().unwrap();
+    assert!(got == data, "content differs");
+    // The new URL continued where the old one stopped: nothing re-downloaded.
+    let paths = server.paths.lock().unwrap().clone();
+    let ranges = server.ranges.lock().unwrap().clone();
+    let first_fresh = paths.iter().position(|p| p.contains("fresh")).expect("fresh URL used");
+    assert_eq!(ranges[first_fresh].as_deref(), Some(format!("bytes={REQUEST_MAX}-{}", 6 * MIB - 1).as_str()));
+}
+
+#[test]
+fn expired_on_open_is_a_distinct_error() {
+    let server = serve(pattern(1000), ServerOpts { forbid_from: Some(0), ..ranged() });
+    match http::open(&stream(&server.url)) {
+        Err(musicah::Error::StreamExpired) => {}
+        Err(e) => panic!("unexpected error: {e}"),
+        Ok(_) => panic!("open should fail"),
+    }
+}
+
+#[test]
+fn transient_403_on_open_recovers_on_same_url() {
+    let data = pattern(64 * 1024);
+    let server = serve(data.clone(), ServerOpts { forbid_first: 2, ..ranged() });
+    let (mut src, _net) = http::open(&stream(&server.url)).unwrap();
+    let mut got = Vec::new();
+    src.read_to_end(&mut got).unwrap();
+    assert!(got == data, "content differs after transient 403s");
+    assert_eq!(server.ranges.lock().unwrap().len(), 3, "2 transient 403s + 1 successful 206");
+}
+
+#[test]
+fn engine_reports_expiry_and_resumes_after_refresh() {
+    // 30 s of 48 kHz stereo 16-bit = 5.76 MB: the second range request expires.
+    let frames = 30 * RATE;
+    let opts = ServerOpts { forbid_from: Some(1), fresh_token: Some("fresh".into()), ..ranged() };
+    let server = serve(ramp_wav_bytes(frames), opts);
+    let capture = Arc::new(Mutex::new(Vec::new()));
+    let (engine, events) = Engine::spawn(Box::new(NullOutput::new(Pace::Fast).capturing(capture.clone())));
+    engine.send(Command::SetNormalization(musicah::dsp::gain::Normalization { enabled: false, ..Default::default() }));
+    let mut s = stream(&server.url);
+    s.container_hint = Some("wav".into());
+    engine.load(MediaRequest { info: TrackInfo::new(TrackRef::Http(server.url.clone()), "long ramp"), input: MediaInput::Http(s) });
+    let mut expiries = 0;
+    loop {
+        match events.recv_timeout(Duration::from_secs(10)).expect("engine event") {
+            Event::StreamExpired { position, refresh } => {
+                expiries += 1;
+                // Expired after the first 4 MiB (~21.8 s), minus what is still buffered.
+                assert!(position > Duration::from_secs(15) && position < Duration::from_secs(22), "{position:?}");
+                let mut fresh = stream(&format!("{}?token=fresh", server.url));
+                fresh.container_hint = Some("wav".into());
+                refresh.refresh(fresh);
+            }
+            Event::Ended => break,
+            Event::Error(e) => panic!("{e}"),
+            _ => {}
+        }
+    }
+    assert_eq!(expiries, 1);
+    let out = capture.lock().unwrap();
+    assert_eq!(out.len() / 2, frames as usize, "every frame played once");
+    let last = out.as_chunks::<2>().0.last().unwrap();
+    assert_eq!(frame_of(last[0]), (frames - 1) % 30_000);
+}
