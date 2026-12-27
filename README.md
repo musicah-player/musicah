@@ -21,17 +21,19 @@ local files in one place, one queue and one library. No account needed.
 
 ## Requirements
 
-- [yt-dlp](https://github.com/yt-dlp/yt-dlp) and [Deno](https://deno.com) in
-  your `PATH`, for online music. Local files work without them.
 - A modern terminal. Covers are sharp where sixel graphics are supported (foot,
   Windows Terminal 1.22 or later) and drawn with blocks elsewhere.
 - Linux: PipeWire, ALSA, OpenSSL, SQLite and Opus.
 
-On Windows:
+Online music also needs [yt-dlp](https://github.com/yt-dlp/yt-dlp) and
+[Deno](https://deno.com), and **musicah takes care of them**. It uses the ones
+on your system when they are current. Otherwise it keeps its own copies in its
+data folder (about 100 MB each), downloaded from the official GitHub releases
+and checked against their SHA-256. It looks for a new yt-dlp once a day,
+because an old one stops working when YouTube changes something, and goes back
+to the previous one if the new one fails.
 
-```
-winget install yt-dlp.yt-dlp DenoLand.Deno
-```
+To rely only on your system, set `update_tools = false` in the settings.
 
 ## Build
 

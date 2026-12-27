@@ -18,7 +18,8 @@ use crossterm::event::{self, Event as TermEvent, KeyCode, KeyEvent, KeyEventKind
 use crossterm::terminal;
 
 use crate::catalog::Catalog;
-use crate::config::{Config, default_data_dir};
+use crate::config::{Config, default_data_dir, default_tools_dir};
+use crate::tools;
 use crate::download;
 use crate::engine::output::CpalOutput;
 use crate::engine::{Command, Engine, Event, PlaybackState, Status};
@@ -190,6 +191,13 @@ fn resolve_online_with_retries(
 
 /// Turns the target into a request: reads local tags, resolves online
 /// references and searches free text. May take seconds (yt-dlp).
+/// Online targets need yt-dlp.
+fn prepare_tools(target: &Target, config: &Config) {
+    if matches!(target, Target::Online(_) | Target::Query(_)) {
+        tools::prepare(default_tools_dir(), config.update_tools);
+    }
+}
+
 fn prepare(target: Target, config: &Config, ytdlp: &YtDlp) -> Result<Prepared, String> {
     let max_attempts = config.stream_resolve_attempts.max(1);
     let resolve = |track_ref: &TrackRef| -> Result<Prepared, String> {
@@ -429,6 +437,7 @@ fn run_download(args: DownloadArgs) -> ExitCode {
 
     let ytdlp = YtDlp::for_download();
     let target = classify(&args.target, Path::exists);
+    prepare_tools(&target, &config);
 
     let outcome = match target {
         Target::File(path) => {
@@ -531,6 +540,7 @@ fn play(args: PlayArgs) -> ExitCode {
     });
     let ytdlp = YtDlp::default();
     let target = classify(&args.target, Path::exists);
+    prepare_tools(&target, &config);
     let prepared = match prepare(target, &config, &ytdlp) {
         Ok(prepared) => prepared,
         Err(err) => {

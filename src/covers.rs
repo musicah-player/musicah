@@ -20,7 +20,6 @@ use lofty::file::TaggedFileExt;
 use ratatui::layout::Rect;
 use ratatui_image::picker::Picker;
 use ratatui_image::protocol::StatefulProtocol;
-use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
 use crate::config::default_cache_dir;
 use crate::logging;
@@ -356,12 +355,8 @@ pub fn upgrade_ytm_thumbnail_url(url: &str) -> Option<String> {
 }
 
 fn cover_agent_config() -> ureq::config::Config {
-    let tls = TlsConfig::builder()
-        .provider(TlsProvider::NativeTls)
-        .root_certs(RootCerts::PlatformVerifier)
-        .build();
     ureq::Agent::config_builder()
-        .tls_config(tls)
+        .tls_config(crate::source::http::tls_config())
         .timeout_global(Some(FETCH_TIMEOUT))
         .build()
 }
@@ -567,9 +562,9 @@ mod tests {
     }
 
     #[test]
-    fn cover_agent_uses_native_tls_provider() {
+    fn cover_agent_uses_the_shared_tls_settings() {
         let cfg = cover_agent_config();
-        assert_eq!(cfg.tls_config().provider(), TlsProvider::NativeTls);
+        assert_eq!(cfg.tls_config().provider(), crate::source::http::tls_config().provider());
     }
 
     #[test]

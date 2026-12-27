@@ -53,6 +53,9 @@ pub struct Config {
     /// Maximum attempts to fetch a working stream URL before reporting an error
     /// when starting an online track (clamped `1..=10`, default `5`).
     pub stream_resolve_attempts: u32,
+    /// Keep a current yt-dlp (and Deno, if missing) in the data directory
+    /// (default: `true`). `false` uses only what the system provides.
+    pub update_tools: bool,
 }
 
 impl Default for Config {
@@ -66,6 +69,7 @@ impl Default for Config {
             language: Language::default(),
             download_parallel: DEFAULT_DOWNLOAD_PARALLEL,
             stream_resolve_attempts: DEFAULT_STREAM_RESOLVE_ATTEMPTS,
+            update_tools: true,
         }
     }
 }
@@ -134,6 +138,7 @@ impl Config {
             language: file.language,
             download_parallel: file.download_parallel.clamp(1, 8),
             stream_resolve_attempts: file.stream_resolve_attempts.clamp(1, 10),
+            update_tools: file.update_tools,
         }
     }
 }
@@ -171,6 +176,11 @@ pub fn default_cache_dir() -> PathBuf {
 /// `%LOCALAPPDATA%\\musicah\\state` on Windows.
 pub fn default_state_dir() -> PathBuf {
     app_dir("XDG_STATE_HOME", ".local/state", "state")
+}
+
+/// Programs managed by musicah (see [`crate::tools`]).
+pub fn default_tools_dir() -> PathBuf {
+    default_data_dir().join("tools")
 }
 
 fn app_dir(xdg_var: &str, fallback_rel: &str, windows_name: &str) -> PathBuf {
@@ -253,6 +263,7 @@ struct ConfigFile {
     language: Language,
     download_parallel: usize,
     stream_resolve_attempts: u32,
+    update_tools: bool,
 }
 
 impl Default for ConfigFile {
@@ -272,6 +283,7 @@ impl From<&Config> for ConfigFile {
             language: config.language,
             download_parallel: config.download_parallel,
             stream_resolve_attempts: config.stream_resolve_attempts,
+            update_tools: config.update_tools,
         }
     }
 }
@@ -584,6 +596,7 @@ mod tests {
             language: Language::It,
             download_parallel: 6,
             stream_resolve_attempts: 7,
+            update_tools: false,
         };
         let input = config.to_toml_string().unwrap();
         assert_eq!(Config::from_toml_str(&input).unwrap(), config);

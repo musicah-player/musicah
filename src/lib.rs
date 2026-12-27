@@ -16,6 +16,7 @@ pub mod logging;
 pub mod mpris;
 pub mod queue;
 pub mod source;
+pub mod tools;
 pub mod track_details;
 pub mod tui;
 pub mod types;

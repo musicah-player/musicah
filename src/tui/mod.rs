@@ -21,7 +21,7 @@ use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use ratatui_image::picker::Picker;
 
-use crate::config::{Config, SessionState, default_data_dir};
+use crate::config::{Config, SessionState, default_data_dir, default_tools_dir};
 use crate::covers::{CoverKey, CoverLoader, CoverSlot};
 use crate::engine::output::CpalOutput;
 use crate::engine::{Command, Engine, Event, PlaybackState};
@@ -33,6 +33,7 @@ use crate::queue::RepeatMode;
 use crate::source::ytdlp::{
     is_retryable_stream_error, stream_retry_backoff, use_fallback_format_for_attempt,
 };
+use crate::tools::{self, ToolEvent};
 use crate::types::{TrackInfo, TrackRef};
 
 use downloader::{DownloadEvent, Downloader};
@@ -337,6 +338,7 @@ pub fn run() -> ExitCode {
     engine.send(Command::SetVolume(initial_volume));
     engine.send(Command::SetNormalization(config.normalization));
 
+    tools::start(default_tools_dir(), config.update_tools);
     let worker = Worker::spawn();
     let downloader = Downloader::spawn(config.music_dir.clone(), config.download_parallel);
     let mpris = MprisHandle::spawn();
@@ -899,6 +901,18 @@ pub fn run() -> ExitCode {
             }
         }
 
+        // 2a. News about yt-dlp.
+        while let Some(event) = tools::next_event() {
+            let t = i18n::text(state.language);
+            let message = match event {
+                ToolEvent::Installing => t.tools_installing.to_string(),
+                ToolEvent::Updated(version) => format!("{} {version}", t.tools_updated),
+                ToolEvent::InstallFailed(reason) => format!("{}: {reason}", t.tools_failed),
+                ToolEvent::RolledBack(version) => format!("{} {version}", t.tools_rolled_back),
+            };
+            set_toast_for(&mut state, &mut toast_until, message, FAILURE_TOAST_DURATION);
+        }
+
         // 2b. Drain loaded cover art for all three slots.
         while let Some(loaded) = covers.try_recv() {
             match loaded.slot {
@@ -1122,6 +1136,7 @@ pub fn run() -> ExitCode {
         show_meters: state.show_meters,
     };
     save_queue(&mut queue_saver, &state, &play_ctrl, &engine.status());
+    tools::stop();
     if let Err(err) = final_session.save_default() {
         logging::warn("session", &format!("cannot persist session state: {err}"));
     }

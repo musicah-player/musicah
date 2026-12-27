@@ -14,6 +14,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
+use crate::logging;
+use crate::tools;
 use crate::types::{HttpStream, MediaInput, SourceKind, TrackInfo, TrackRef};
 
 /// Default timeout for explicit offline downloads (5 minutes), separate from
@@ -66,7 +68,7 @@ pub struct DownloadedFile {
 impl Default for YtDlp {
     fn default() -> Self {
         YtDlp {
-            binary: "yt-dlp".to_string(),
+            binary: tools::YTDLP.to_string(),
             timeout: Duration::from_secs(30),
         }
     }
@@ -76,7 +78,7 @@ impl YtDlp {
     /// Configuration tuned for explicit offline downloads (longer timeout).
     pub fn for_download() -> Self {
         YtDlp {
-            binary: "yt-dlp".to_string(),
+            binary: tools::YTDLP.to_string(),
             timeout: DEFAULT_DOWNLOAD_TIMEOUT,
         }
     }
@@ -190,15 +192,25 @@ impl YtDlp {
     ) -> crate::Result<ResolvedTrack> {
         let (url, format) = target_url_and_format_with_fallback(track_ref, use_fallback_format)?;
 
-        let json = self.run_json(&[
-            "--no-playlist",
-            "--no-warnings",
-            "-J",
-            "--format",
-            format,
-            &url,
-        ])?;
-        parse_resolved_json(&json)
+        let args = ["--no-playlist", "--no-warnings", "-J", "--format", format, &url];
+        let error = match self.run_json(&args).and_then(|json| parse_resolved_json(&json)) {
+            Err(err) if self.binary == tools::YTDLP && tools::blames_ytdlp(&err.to_string()) => err,
+            result => return result,
+        };
+        // It may be this yt-dlp: another copy, if there is one, tells.
+        if let Some((command, version)) = tools::spare_command() {
+            logging::info("tools", &format!("trying the same track with yt-dlp {version}"));
+            let spare = self
+                .run_command(command, &args, false, None)
+                .and_then(json_output)
+                .and_then(|json| parse_resolved_json(&json));
+            if spare.is_ok() {
+                tools::reject_current();
+                return spare;
+            }
+        }
+        tools::request_check();
+        Err(error)
     }
 
     /// Searches YouTube or SoundCloud and returns clean track metadata.
@@ -223,20 +235,7 @@ impl YtDlp {
     }
 
     fn run_json(&self, args: &[&str]) -> crate::Result<String> {
-        let output = self.run(args)?;
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            let message = stderr.trim();
-            if message.contains("Requested format is not available") {
-                return Err(crate::Error::Unsupported("no supported audio format for this track"));
-            }
-            return Err(crate::Error::Media(if message.is_empty() {
-                format!("yt-dlp exited with {}", output.status)
-            } else {
-                format!("yt-dlp exited with {}: {message}", output.status)
-            }));
-        }
-        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+        self.run(args).and_then(json_output)
     }
 
     /// Runs `yt-dlp`, draining both pipes in reader threads while polling for
@@ -252,7 +251,16 @@ impl YtDlp {
         inherit_stdio: bool,
         cancel: Option<&AtomicBool>,
     ) -> crate::Result<ProcessOutput> {
-        let mut cmd = Command::new(&self.binary);
+        self.run_command(tools::command(&self.binary), args, inherit_stdio, cancel)
+    }
+
+    fn run_command(
+        &self,
+        mut cmd: Command,
+        args: &[&str],
+        inherit_stdio: bool,
+        cancel: Option<&AtomicBool>,
+    ) -> crate::Result<ProcessOutput> {
         cmd.args(args)
             .stdin(Stdio::null())
             .stdout(if inherit_stdio {
@@ -440,6 +448,23 @@ struct ProcessOutput {
     status: ExitStatus,
     stdout: Vec<u8>,
     stderr: Vec<u8>,
+}
+
+/// Standard output of a successful run, or what went wrong.
+fn json_output(output: ProcessOutput) -> crate::Result<String> {
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let message = stderr.trim();
+        if message.contains("Requested format is not available") {
+            return Err(crate::Error::Unsupported("no supported audio format for this track"));
+        }
+        return Err(crate::Error::Media(if message.is_empty() {
+            format!("yt-dlp exited with {}", output.status)
+        } else {
+            format!("yt-dlp exited with {}: {message}", output.status)
+        }));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 fn spawn_reader<R>(mut reader: R) -> thread::JoinHandle<Vec<u8>>

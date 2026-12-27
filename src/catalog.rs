@@ -12,13 +12,12 @@
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Read};
 use std::path::Path;
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{ExitStatus, Stdio};
 use std::sync::OnceLock;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
 use crate::config::DefaultSearchSource;
 use crate::library::AlbumInfo;
@@ -81,7 +80,7 @@ pub struct Catalog {
 impl Default for Catalog {
     fn default() -> Self {
         Self {
-            binary: "yt-dlp".to_string(),
+            binary: crate::tools::YTDLP.to_string(),
             timeout: Duration::from_secs(30),
         }
     }
@@ -336,7 +335,7 @@ impl Catalog {
     }
 
     fn run(&self, args: &[&str]) -> crate::Result<ProcessOutput> {
-        let mut child = Command::new(&self.binary)
+        let mut child = crate::tools::command(&self.binary)
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -404,12 +403,8 @@ impl Catalog {
 // ---------------------------------------------------------------------------
 
 fn innertube_agent_config() -> ureq::config::Config {
-    let tls = TlsConfig::builder()
-        .provider(TlsProvider::NativeTls)
-        .root_certs(RootCerts::PlatformVerifier)
-        .build();
     ureq::Agent::config_builder()
-        .tls_config(tls)
+        .tls_config(crate::source::http::tls_config())
         .timeout_global(Some(INNERTUBE_TIMEOUT))
         .build()
 }
@@ -1886,9 +1881,9 @@ mod tests {
     }"#;
 
     #[test]
-    fn innertube_agent_uses_native_tls_provider() {
+    fn innertube_agent_uses_the_shared_tls_settings() {
         let cfg = innertube_agent_config();
-        assert_eq!(cfg.tls_config().provider(), TlsProvider::NativeTls);
+        assert_eq!(cfg.tls_config().provider(), crate::source::http::tls_config().provider());
     }
 
     #[test]

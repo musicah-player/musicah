@@ -319,6 +319,10 @@ pub struct Text {
     pub fail_offline: &'static str,
     pub fail_generic: &'static str,
     pub fail_skipping: &'static str,
+    pub tools_installing: &'static str,
+    pub tools_updated: &'static str,
+    pub tools_failed: &'static str,
+    pub tools_rolled_back: &'static str,
     pub toast_offline_unavailable: &'static str,
     /// Labels indexed by [`HelpScope`].
     pub help_scopes: [&'static str; 8],
@@ -590,6 +594,10 @@ pub const EN: Text = Text {
     fail_offline: "no connection. Press Space to try again",
     fail_generic: "cannot be played",
     fail_skipping: "playing the next one",
+    tools_installing: "First start: getting yt-dlp, needed for online music…",
+    tools_updated: "yt-dlp updated to",
+    tools_failed: "Cannot get yt-dlp",
+    tools_rolled_back: "The latest yt-dlp has problems, back to",
     toast_offline_unavailable: "Only track lists can show downloads only",
     help_scopes: ["Playback", "Track", "List", "Queue", "Playlists", "Navigation", "Search", "General"],
     help: &[
@@ -879,6 +887,10 @@ pub const IT: Text = Text {
     fail_offline: "nessuna connessione. Premi Spazio per riprovare",
     fail_generic: "non riproducibile",
     fail_skipping: "passo al successivo",
+    tools_installing: "Primo avvio: scarico yt-dlp, serve per la musica online…",
+    tools_updated: "yt-dlp aggiornato alla versione",
+    tools_failed: "Impossibile scaricare yt-dlp",
+    tools_rolled_back: "L'ultimo yt-dlp ha problemi, torno alla versione",
     toast_offline_unavailable: "Solo le liste di brani si possono filtrare così",
     help_scopes: ["Riproduzione", "Brano", "Lista", "Coda", "Playlist", "Navigazione", "Ricerca", "Generale"],
     help: &[

@@ -9,7 +9,7 @@
 
 use std::io::Read;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -251,7 +251,7 @@ fn split_credit_line(line: &str) -> Option<(&str, &str)> {
 }
 
 fn fetch_soundcloud_details(url: &str) -> crate::Result<TrackDetails> {
-    let mut child = Command::new("yt-dlp")
+    let mut child = crate::tools::command(crate::tools::YTDLP)
         .args(["--dump-single-json", "--no-download", "--no-warnings", url])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
