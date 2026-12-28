@@ -1,0 +1,391 @@
+//! Texts of the interface in English and Italian.
+//!
+//! They are the fields of [`Text`], so a missing translation does not compile.
+
+mod en;
+mod it;
+
+use serde::{Deserialize, Serialize};
+
+use en::EN;
+use it::IT;
+
+/// Supported interface languages.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Language {
+    #[default]
+    #[serde(alias = "english", alias = "en_US", alias = "en-US")]
+    En,
+    #[serde(
+        alias = "italian",
+        alias = "italiano",
+        alias = "it_IT",
+        alias = "it-IT"
+    )]
+    It,
+}
+
+impl Language {
+    pub fn toggle(self) -> Self {
+        match self {
+            Language::En => Language::It,
+            Language::It => Language::En,
+        }
+    }
+
+    pub fn native_name(self) -> &'static str {
+        match self {
+            Language::En => "English",
+            Language::It => "Italiano",
+        }
+    }
+}
+
+/// A single row in the searchable `F1` help modal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HelpEntry {
+    pub keys: &'static str,
+    pub action: &'static str,
+    pub scope: HelpScope,
+}
+
+/// Help section: the ones about the focused pane are listed first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HelpScope {
+    Playback,
+    Track,
+    List,
+    Queue,
+    Playlist,
+    Navigation,
+    Search,
+    General,
+}
+
+impl HelpScope {
+    pub fn label(self, text: &Text) -> &'static str {
+        text.help_scopes[self as usize]
+    }
+}
+
+/// Complete static UI string table for one [`Language`].
+pub struct Text {
+    // Header
+    pub repeat_label: &'static str,
+    pub repeat_off: &'static str,
+    pub repeat_all: &'static str,
+    pub repeat_one: &'static str,
+    pub shuffle_label: &'static str,
+    pub on: &'static str,
+    pub off: &'static str,
+    pub f1_help: &'static str,
+
+    // Navigation / panes
+    pub pane_library: &'static str,
+    pub pane_playlists: &'static str,
+    pub pane_queue: &'static str,
+    pub nav_favorites: &'static str,
+    pub nav_saved_albums: &'static str,
+    pub nav_artists: &'static str,
+    pub nav_local_files: &'static str,
+    pub nav_recently_played: &'static str,
+    pub nav_most_played: &'static str,
+    pub nav_search: &'static str,
+
+    // Now playing / empty states
+    pub nothing_playing: &'static str,
+    pub press_slash_hint: &'static str,
+    pub empty_albums: &'static str,
+    pub empty_queue: &'static str,
+    pub unknown_artist: &'static str,
+    pub tracks_word: &'static str,
+    pub album_saved_badge: &'static str,
+    pub album_save_hint: &'static str,
+    pub source_local: &'static str,
+
+    // Search modes
+    pub search_best_all: &'static str,
+    pub search_ytm_songs: &'static str,
+    pub search_ytm_albums: &'static str,
+    pub search_youtube: &'static str,
+    pub search_soundcloud: &'static str,
+    pub search_library: &'static str,
+
+    // Modals
+    pub modal_search_title: &'static str,
+    pub modal_search_hint: &'static str,
+    pub modal_new_playlist_title: &'static str,
+    pub modal_new_playlist_prompt: &'static str,
+    pub modal_new_playlist_hint: &'static str,
+    pub modal_delete_playlist_title: &'static str,
+    pub modal_delete_playlist_prompt: &'static str,
+    pub modal_delete_playlist_hint: &'static str,
+    pub modal_import_title: &'static str,
+    pub modal_import_prompt: &'static str,
+    pub modal_import_hint: &'static str,
+    pub modal_add_to_playlist_prefix: &'static str,
+    pub modal_add_to_playlist_suffix: &'static str,
+    pub modal_help_title: &'static str,
+    pub modal_help_filter: &'static str,
+
+    // Track info modal
+    pub info_title: &'static str,
+    pub info_hint: &'static str,
+    pub info_loading_details: &'static str,
+    pub info_section_general: &'static str,
+    pub info_section_audio: &'static str,
+    pub info_section_credits: &'static str,
+    pub info_section_description: &'static str,
+    pub info_field_title: &'static str,
+    pub info_field_artist: &'static str,
+    pub info_field_album: &'static str,
+    pub info_field_track: &'static str,
+    pub info_field_year: &'static str,
+    pub info_field_duration: &'static str,
+    pub info_field_source: &'static str,
+    pub info_field_channel: &'static str,
+    pub info_field_genre: &'static str,
+    pub info_field_label: &'static str,
+    pub info_field_copyright: &'static str,
+    pub info_field_stats: &'static str,
+    pub info_field_library: &'static str,
+    pub info_field_location: &'static str,
+    pub info_field_format: &'static str,
+    pub info_field_bitrate: &'static str,
+    pub info_field_filesize: &'static str,
+    pub info_field_loudness: &'static str,
+    pub info_field_gain: &'static str,
+    pub info_field_license: &'static str,
+    pub info_plays: &'static str,
+    pub info_favorite: &'static str,
+    pub info_views: &'static str,
+    pub info_likes: &'static str,
+    pub info_reposts: &'static str,
+    pub info_not_measured: &'static str,
+    pub info_no_extra: &'static str,
+
+    // Busy / toast templates
+    pub busy_loading: &'static str,
+    pub busy_retrying: &'static str,
+    pub busy_searching_best: &'static str,
+    pub busy_searching_albums: &'static str,
+    pub busy_searching: &'static str,
+    pub busy_opening_album: &'static str,
+    pub busy_scanning: &'static str,
+    pub busy_importing: &'static str,
+    pub toast_refreshing_stream: &'static str,
+    pub toast_stream_refreshed: &'static str,
+    pub toast_refresh_failed: &'static str,
+    pub toast_audio_error: &'static str,
+    pub toast_db_error: &'static str,
+    pub toast_config_ignored: &'static str,
+    pub toast_found_tracks: &'static str,
+    pub toast_found_tracks_library: &'static str,
+    pub toast_found_albums: &'static str,
+    pub toast_scan_done: &'static str,
+    pub toast_scan_errors: &'static str,
+    pub toast_imported: &'static str,
+    pub toast_imported_skipped: &'static str,
+    pub toast_repeat: &'static str,
+    pub toast_shuffle: &'static str,
+    pub toast_saved_favorite: &'static str,
+    pub toast_removed_favorite: &'static str,
+    pub toast_saved_album: &'static str,
+    pub toast_removed_album: &'static str,
+    pub toast_queued: &'static str,
+    pub toast_play_next: &'static str,
+    pub toast_playlist_created: &'static str,
+    pub toast_playlist_deleted: &'static str,
+    pub toast_delete_cancelled: &'static str,
+    pub toast_removed_from_playlist: &'static str,
+    pub toast_added_to_playlist: &'static str,
+    pub toast_queue_cleared: &'static str,
+    pub toast_language_changed: &'static str,
+    pub toast_no_track_selected: &'static str,
+    pub toast_already_local: &'static str,
+    pub toast_already_downloaded: &'static str,
+    pub toast_already_queued_dl: &'static str,
+    pub toast_download_unsupported: &'static str,
+    pub toast_download_queued: &'static str,
+    pub toast_download_done_one: &'static str,
+    pub toast_download_done_many: &'static str,
+    pub toast_download_failed: &'static str,
+    pub library_search_prefix: &'static str,
+
+    // Help entries
+    // Artists, album actions, search pills & history
+    pub search_ytm_artists: &'static str,
+    pub pill_best: &'static str,
+    pub pill_songs: &'static str,
+    pub pill_albums: &'static str,
+    pub pill_artists: &'static str,
+    pub pill_library: &'static str,
+    pub busy_searching_artists: &'static str,
+    pub busy_opening_artist: &'static str,
+    pub busy_loading_more: &'static str,
+    pub busy_finding_artist: &'static str,
+    pub busy_finding_album: &'static str,
+    pub toast_found_artists: &'static str,
+    pub artist_top_songs: &'static str,
+    pub artist_albums: &'static str,
+    pub artist_singles: &'static str,
+    pub artist_show_all: &'static str,
+    pub artist_loading: &'static str,
+    pub empty_artists: &'static str,
+    pub toast_album_queued: &'static str,
+    pub toast_album_play_next: &'static str,
+    pub toast_artist_not_found: &'static str,
+    pub toast_album_not_found: &'static str,
+    pub toast_no_artist_info: &'static str,
+    pub toast_no_album_info: &'static str,
+
+    // Organization: sorting, filtering, playlist management, offline & history views
+    pub albums_word: &'static str,
+    pub sort_default: &'static str,
+    pub sort_title: &'static str,
+    pub sort_artist: &'static str,
+    pub sort_album: &'static str,
+    pub sort_duration: &'static str,
+    pub sort_plays: &'static str,
+    pub sort_recent: &'static str,
+    pub sort_year: &'static str,
+    pub filter_label: &'static str,
+    pub offline_only_badge: &'static str,
+    pub modal_filter_title: &'static str,
+    pub modal_filter_prompt: &'static str,
+    pub modal_filter_hint: &'static str,
+    pub modal_rename_playlist_title: &'static str,
+    pub modal_rename_playlist_prompt: &'static str,
+    pub modal_rename_playlist_hint: &'static str,
+    pub modal_save_queue_title: &'static str,
+    pub modal_save_queue_prompt: &'static str,
+    pub modal_save_queue_hint: &'static str,
+    pub toast_sort: &'static str,
+    pub toast_filter_cleared: &'static str,
+    pub toast_offline_on: &'static str,
+    pub toast_offline_off: &'static str,
+    pub toast_playlist_renamed: &'static str,
+    pub toast_playlist_reorder_blocked: &'static str,
+    pub toast_added_duplicate_suffix: &'static str,
+    pub toast_queue_empty: &'static str,
+    pub toast_queue_saved: &'static str,
+    pub toast_shuffle_playing: &'static str,
+    // Contextual hints, empty states and undo
+    pub key_enter: &'static str,
+    pub hint_play: &'static str,
+    pub hint_open: &'static str,
+    pub hint_queue: &'static str,
+    pub hint_playlist: &'static str,
+    pub hint_save_album: &'static str,
+    pub hint_remove: &'static str,
+    pub hint_move: &'static str,
+    pub hint_save: &'static str,
+    pub hint_clear: &'static str,
+    pub hint_undo: &'static str,
+    pub hint_back: &'static str,
+    pub hint_search: &'static str,
+    pub hint_new_playlist: &'static str,
+    pub hint_rename: &'static str,
+    pub hint_delete: &'static str,
+    pub hint_favorite: &'static str,
+    pub hint_all_keys: &'static str,
+    pub hint_scroll: &'static str,
+    pub hint_close: &'static str,
+    pub empty_favorites: &'static str,
+    pub empty_local: &'static str,
+    pub empty_history: &'static str,
+    pub empty_playlist: &'static str,
+    pub empty_results: &'static str,
+    pub empty_filtered: &'static str,
+    pub empty_offline: &'static str,
+    pub empty_playlists: &'static str,
+    pub modal_new_playlist_row: &'static str,
+    pub modal_picker_hint: &'static str,
+    pub help_no_match: &'static str,
+    pub toast_removed_from_queue: &'static str,
+    pub toast_undone: &'static str,
+    pub toast_nothing_to_undo: &'static str,
+    pub toast_meters: &'static str,
+    pub undo_suffix: &'static str,
+    pub info_field_dropouts: &'static str,
+    pub volume_label: &'static str,
+    pub track_one: &'static str,
+    pub album_one: &'static str,
+    pub hint_sections: &'static str,
+    pub fail_age: &'static str,
+    pub fail_protected: &'static str,
+    pub fail_unavailable: &'static str,
+    pub fail_offline: &'static str,
+    pub fail_generic: &'static str,
+    pub fail_skipping: &'static str,
+    pub tools_installing: &'static str,
+    pub tools_updated: &'static str,
+    pub tools_failed: &'static str,
+    pub tools_rolled_back: &'static str,
+    pub toast_offline_unavailable: &'static str,
+    /// Labels indexed by [`HelpScope`].
+    pub help_scopes: [&'static str; 8],
+    pub help: &'static [HelpEntry],
+    pub about: AboutText,
+}
+
+/// Labels of the information screen (`musicah --info`).
+pub struct AboutText {
+    pub author: &'static str,
+    pub build: &'static str,
+    pub system: &'static str,
+    pub audio: &'static str,
+    pub library: &'static str,
+    pub plays: &'static str,
+    pub top_artist: &'static str,
+    pub top_track: &'static str,
+    pub missing: &'static str,
+    pub managed: &'static str,
+    pub no_output: &'static str,
+    pub speakers: &'static str,
+    pub headphones: &'static str,
+    pub headset: &'static str,
+    pub built_in: &'static str,
+    pub network: &'static str,
+    pub virtual_output: &'static str,
+    pub stereo: &'static str,
+    pub channels: &'static str,
+    pub favorite_one: &'static str,
+    pub favorites: &'static str,
+    pub playlist_one: &'static str,
+    pub playlists: &'static str,
+    pub play_one: &'static str,
+    pub play_many: &'static str,
+    pub about_time: &'static str,
+    pub development: &'static str,
+    pub up_to_date: &'static str,
+    pub update_available: &'static str,
+    pub update_unknown: &'static str,
+}
+
+impl Text {
+    /// "1 track", "12 tracks".
+    pub fn tracks(&self, count: usize) -> String {
+        counted(count, self.track_one, self.tracks_word)
+    }
+
+    /// "1 album", "12 albums".
+    pub fn albums(&self, count: usize) -> String {
+        counted(count, self.album_one, self.albums_word)
+    }
+}
+
+pub(crate) fn counted(count: usize, one: &str, many: &str) -> String {
+    format!("{count} {}", if count == 1 { one } else { many })
+}
+
+pub fn text(lang: Language) -> &'static Text {
+    match lang {
+        Language::En => &EN,
+        Language::It => &IT,
+    }
+}
+
+#[cfg(test)]
+mod tests;
