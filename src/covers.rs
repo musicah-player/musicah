@@ -12,7 +12,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use image::imageops::FilterType;
 use image::{DynamicImage, GenericImageView};
@@ -31,6 +31,8 @@ pub const MAX_COVER_BYTES: usize = 5 * 1024 * 1024;
 const MAX_COVER_DIM: u32 = 512;
 const FETCH_TIMEOUT: Duration = Duration::from_secs(10);
 const RAM_CACHE_MAX: usize = 64;
+/// Size of the covers kept on disk.
+const DISK_CACHE_MAX: u64 = 200 * 1024 * 1024;
 
 /// Which UI region requested a cover image.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -84,6 +86,27 @@ impl Default for CoverCache {
 impl CoverCache {
     pub fn new(dir: PathBuf) -> Self {
         Self { dir }
+    }
+
+    /// Deletes the oldest covers beyond `max_bytes`.
+    fn prune(&self, max_bytes: u64) {
+        let mut files: Vec<(SystemTime, u64, PathBuf)> = fs::read_dir(&self.dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| {
+                let metadata = entry.metadata().ok().filter(fs::Metadata::is_file)?;
+                Some((metadata.modified().ok()?, metadata.len(), entry.path()))
+            })
+            .collect();
+        files.sort_by(|a, b| b.cmp(a));
+        let mut total = 0;
+        for (_, size, path) in files {
+            total += size;
+            if total > max_bytes {
+                let _ = fs::remove_file(path);
+            }
+        }
     }
 
     /// Deterministic cache file path for an arbitrary cover key (URL or path).
@@ -147,7 +170,13 @@ impl CoverCache {
 
     /// Extracts embedded picture art from a local audio file via `lofty`.
     fn load_embedded_local(&self, audio_path: &Path) -> crate::Result<Option<DynamicImage>> {
-        let key = format!("embedded:{}", audio_path.to_string_lossy());
+        // A changed file may have another cover.
+        let modified = fs::metadata(audio_path)
+            .and_then(|metadata| metadata.modified())
+            .ok()
+            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+            .unwrap_or_default();
+        let key = format!("embedded:{}:{}", modified.as_nanos(), audio_path.to_string_lossy());
         let cache = self.cache_path(&key);
         if let Ok(bytes) = fs::read(&cache)
             && let Ok(img) = decode_square(&bytes)
@@ -202,6 +231,7 @@ impl CoverLoader {
         let _ = thread::Builder::new()
             .name("musicah-covers".into())
             .spawn(move || {
+                cache.prune(DISK_CACHE_MAX);
                 let mut ram_cache: HashMap<CoverKey, DynamicImage> = HashMap::new();
 
                 while let Ok(first) = job_rx.recv() {
@@ -582,5 +612,20 @@ mod tests {
         assert_eq!(img.height(), 32);
 
         let _ = fs::remove_dir_all(&cache.dir);
+    }
+
+    #[test]
+    fn old_covers_are_deleted_beyond_the_limit() {
+        let dir = std::env::temp_dir().join(format!("musicah-covers-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        for (age, name) in ["new", "middle", "old"].iter().enumerate() {
+            let file = fs::File::create(dir.join(name)).unwrap();
+            file.set_len(100).unwrap();
+            file.set_modified(SystemTime::now() - Duration::from_secs(age as u64 * 60)).unwrap();
+        }
+        CoverCache::new(dir.clone()).prune(250);
+        assert!(dir.join("new").exists() && dir.join("middle").exists());
+        assert!(!dir.join("old").exists());
+        fs::remove_dir_all(dir).unwrap();
     }
 }

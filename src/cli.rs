@@ -126,9 +126,7 @@ fn classify(target: &OsStr, exists: impl Fn(&Path) -> bool) -> Target {
             return Target::Online(TrackRef::YouTube(id));
         }
         if host == "soundcloud.com" || host.ends_with(".soundcloud.com") {
-            // Drop tracking parameters (`?si=…`, `?utm_…`): the page URL is the id.
-            let page = text.split(['?', '#']).next().unwrap_or(&text).trim_end_matches('/');
-            return Target::Online(TrackRef::SoundCloud(page.to_string()));
+            return Target::Online(TrackRef::soundcloud(&text));
         }
         return Target::Url(text.into_owned());
     }
@@ -574,7 +572,7 @@ fn play(args: PlayArgs) -> ExitCode {
     let max_attempts = config.stream_resolve_attempts.max(1);
     let mut attempts_used = prepared.attempts_used;
 
-    let (engine, events) = Engine::spawn(Box::new(CpalOutput::new()));
+    let (engine, events) = Engine::spawn(Box::new(CpalOutput::on_device(config.audio_device.as_deref())));
     engine.send(Command::SetVolume(args.volume.unwrap_or(config.volume)));
     let mut normalization = config.normalization;
     normalization.enabled &= args.normalize;

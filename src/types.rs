@@ -33,6 +33,21 @@ pub enum TrackRef {
 }
 
 impl TrackRef {
+    /// A SoundCloud page, always spelled the same way: the address is what
+    /// identifies the track.
+    pub fn soundcloud(url: &str) -> Self {
+        let url = url.trim();
+        let page = url.split(['?', '#']).next().unwrap_or_default().trim_end_matches('/');
+        let rest = page.split_once("://").map_or(page, |(_, rest)| rest);
+        let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+        TrackRef::SoundCloud(match host.to_ascii_lowercase().as_str() {
+            "soundcloud.com" | "www.soundcloud.com" | "m.soundcloud.com" => {
+                format!("https://soundcloud.com/{path}")
+            }
+            _ => url.to_string(),
+        })
+    }
+
     /// The source this reference belongs to.
     pub fn kind(&self) -> SourceKind {
         match self {
@@ -162,4 +177,23 @@ pub struct StreamFormat {
     pub channels: u16,
     /// Bits per sample of the source (lossless codecs only).
     pub bits_per_sample: Option<u32>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn soundcloud_pages_have_one_spelling() {
+        let page = TrackRef::SoundCloud("https://soundcloud.com/artist/track".into());
+        for url in [
+            "https://soundcloud.com/artist/track",
+            "http://www.soundcloud.com/artist/track/",
+            "https://m.soundcloud.com/artist/track?si=abc&utm_source=x",
+        ] {
+            assert_eq!(TrackRef::soundcloud(url), page, "{url}");
+        }
+        let api = "https://api.soundcloud.com/tracks/3?secret_token=s-x";
+        assert_eq!(TrackRef::soundcloud(api), TrackRef::SoundCloud(api.into()));
+    }
 }

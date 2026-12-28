@@ -54,6 +54,7 @@ say_setup() {
       E_CURL='Serve curl oppure wget.'; E_SHA='Serve sha256sum oppure shasum.'
       E_DOWNLOAD='Download non riuscito:'; E_CHECK='Il file scaricato non corrisponde al suo SHA-256: non installo nulla.'
       E_LIBS='Mancano queste librerie, installale e riprova:'; E_WRITE='Non riesco a scrivere in' ;;
+      E_GLIBC="Questo sistema è troppo vecchio: serve glibc"
     *)
       T_TAGLINE='YouTube Music, SoundCloud and your files, in the terminal'
       T_SYSTEM='System'; T_DOWNLOAD='Downloading musicah'; T_CHECK='File verified (SHA-256)'
@@ -65,6 +66,7 @@ say_setup() {
       E_CURL='curl or wget is needed.'; E_SHA='sha256sum or shasum is needed.'
       E_DOWNLOAD='Download failed:'; E_CHECK='The downloaded file does not match its SHA-256: nothing was installed.'
       E_LIBS='These libraries are missing, install them and try again:'; E_WRITE='Cannot write to' ;;
+      E_GLIBC="This system is too old: it needs glibc"
   esac
 }
 
@@ -163,7 +165,11 @@ main() {
 
   chmod 755 "$TMP/$file"
   if command -v ldd >/dev/null 2>&1; then
-    missing=$(ldd "$TMP/$file" 2>&1 | awk '/not found/ { print $1 }' | sort -u | tr '\n' ' ')
+    libs=$(ldd "$TMP/$file" 2>&1)
+    # "version `GLIBC_2.39' not found (required by …)": the system is too old.
+    glibc=$(printf '%s\n' "$libs" | sed -n "s/.*version .GLIBC_\([0-9.]*\)' not found.*/\1/p" | sort -t . -k 2n | tail -n 1)
+    [ -z "$glibc" ] || fail "$E_GLIBC $glibc"
+    missing=$(printf '%s\n' "$libs" | awk '/=> not found/ { print $1 }' | sort -u | tr '\n' ' ')
     [ -z "$missing" ] || fail "$E_LIBS $missing"
     ok "$T_LIBS"
   fi

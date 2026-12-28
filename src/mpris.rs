@@ -386,8 +386,13 @@ impl PlayerInterface {
         let _ = self.tx.send(MprisAction::Seek(offset));
     }
 
-    fn set_position(&self, _track_id: OwnedObjectPath, position: i64) {
-        if position >= 0 {
+    fn set_position(&self, track_id: OwnedObjectPath, position: i64) {
+        // A request about a track that is already over says nothing about this one.
+        let is_current = self
+            .snapshot()
+            .track
+            .is_some_and(|track| track_object_path(&track.track_ref) == track_id.as_str());
+        if is_current && position >= 0 {
             let _ = self
                 .tx
                 .send(MprisAction::SetPosition(Duration::from_micros(position as u64)));

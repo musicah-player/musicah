@@ -37,8 +37,8 @@ pub const DEFAULT_STREAM_RESOLVE_ATTEMPTS: u32 = 5;
 pub struct Config {
     /// Local music folder for offline tracks (default: `~/Music`).
     pub music_dir: PathBuf,
-    /// Optional PipeWire/output device name (`None` = system default; stored in
-    /// config now, wired to `CpalOutput` later).
+    /// Output device to play on, by name or part of it (`None` = the system's
+    /// choice). `musicah --info` lists the names.
     pub audio_device: Option<String>,
     /// Initial linear volume clamped to `0.0..=1.0` (default: `0.85`).
     pub volume: f32,

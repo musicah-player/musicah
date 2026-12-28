@@ -171,7 +171,7 @@ fn classify(line: &str, title_hint: Option<String>, base_dir: Option<&Path>) -> 
 
     if let Some(url) = soundcloud_url(line) {
         return PlaylistEntry::DirectRef {
-            track_ref: TrackRef::SoundCloud(url),
+            track_ref: TrackRef::soundcloud(&url),
             title_hint,
         };
     }
@@ -462,7 +462,7 @@ https://example.com/audio?id=1
                     "https://soundcloud.com/artist/track".to_owned()
                 )),
                 direct(TrackRef::SoundCloud(
-                    "http://soundcloud.com/artist/other".to_owned()
+                    "https://soundcloud.com/artist/other".to_owned()
                 )),
                 direct(TrackRef::Http("https://example.com/audio?id=1".to_owned())),
             ]

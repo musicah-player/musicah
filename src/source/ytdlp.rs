@@ -736,7 +736,7 @@ fn track_ref(root: &Value) -> crate::Result<TrackRef> {
     if webpage_lower.contains("soundcloud.com") || extractor.contains("soundcloud") {
         let url = webpage
             .ok_or_else(|| crate::Error::Media("SoundCloud JSON has no webpage_url".to_string()))?;
-        return Ok(TrackRef::SoundCloud(url));
+        return Ok(TrackRef::soundcloud(&url));
     }
 
     if let Some(id) = id_text(root, "id").filter(|id| is_youtube_id(id)) {
@@ -775,7 +775,7 @@ fn soundcloud_search_entry(entry: &Value) -> Option<TrackInfo> {
     let title = text(entry, "track")
         .or_else(|| text(entry, "title"))
         .unwrap_or_else(|| webpage_url.clone());
-    let mut info = TrackInfo::new(TrackRef::SoundCloud(webpage_url), title);
+    let mut info = TrackInfo::new(TrackRef::soundcloud(&webpage_url), title);
     fill_metadata(&mut info, entry);
     Some(info)
 }

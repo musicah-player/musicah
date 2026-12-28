@@ -15,6 +15,7 @@ pub use cpal::{DeviceType, InterfaceType};
 use super::render::Renderer;
 use super::ring::RingShared;
 use crate::error::{Error, Result};
+use crate::logging;
 
 /// Format of an output stream. Samples are always interleaved `f32`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,6 +44,8 @@ pub trait OutputStream {}
 /// cpal's default host.
 pub struct CpalOutput {
     host: cpal::Host,
+    /// Name of the device to use instead of the system's choice.
+    device: Option<String>,
 }
 
 impl CpalOutput {
@@ -51,7 +54,29 @@ impl CpalOutput {
         let host = cpal::host_from_id(cpal::HostId::PipeWire).unwrap_or_else(|_| cpal::default_host());
         #[cfg(not(target_os = "linux"))]
         let host = cpal::default_host();
-        CpalOutput { host }
+        CpalOutput { host, device: None }
+    }
+
+    /// Plays on the device whose name contains `name`, in any case, as long as
+    /// there is one; otherwise on the system's choice.
+    pub fn on_device(name: Option<&str>) -> Self {
+        let device = name.map(str::trim).filter(|name| !name.is_empty()).map(str::to_lowercase);
+        CpalOutput { device, ..Self::new() }
+    }
+
+    fn find_device(&self) -> Option<cpal::Device> {
+        if let Some(wanted) = &self.device {
+            let found = self.host.output_devices().into_iter().flatten().find(|device| {
+                device
+                    .description()
+                    .is_ok_and(|description| description.name().to_lowercase().contains(wanted))
+            });
+            if found.is_some() {
+                return found;
+            }
+            logging::warn("output", &format!("no output called \"{wanted}\", using the default one"));
+        }
+        self.host.default_output_device()
     }
 }
 
@@ -70,8 +95,7 @@ impl OutputStream for CpalStream {}
 impl OutputBackend for CpalOutput {
     fn open(&mut self, spec: StreamSpec, mut renderer: Renderer, shared: Arc<RingShared>) -> Result<Box<dyn OutputStream>> {
         let device = self
-            .host
-            .default_output_device()
+            .find_device()
             .ok_or_else(|| Error::Output("no default output device".into()))?;
         let config = cpal::StreamConfig {
             channels: spec.channels,
@@ -104,7 +128,7 @@ impl OutputBackend for CpalOutput {
     }
 
     fn describe(&self) -> String {
-        let device = self.host.default_output_device().and_then(|d| d.id().ok());
+        let device = self.find_device().and_then(|d| d.id().ok());
         format!("{:?} / {:?}", self.host.id(), device)
     }
 }
