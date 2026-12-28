@@ -1,0 +1,11 @@
+name: Idea
+description: Something that musicah could do, or do better
+labels: [enhancement]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like to do?
+      description: The problem it solves matters more than how to solve it.
+    validations:
+      required: true

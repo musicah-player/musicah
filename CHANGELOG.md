@@ -1,0 +1,18 @@
+# Changelog
+
+## 0.1.0
+
+The first public version.
+
+- Plays YouTube Music, YouTube, SoundCloud and local files, with one search and one
+  queue
+- Favorites, playlists, saved albums, history and most played tracks, kept on your
+  computer
+- Artist pages and full albums
+- Gapless playback, loudness normalization and live level meters
+- Covers in the terminal, sharp where sixel graphics are supported
+- Downloads for offline listening, in the original format
+- Media keys and desktop controls on Linux
+- Keeps yt-dlp and Deno current by itself
+- English and Italian
+- Installers for Linux and Windows

@@ -1,0 +1,32 @@
+name: Something does not work
+description: A crash, a wrong sound, a track that does not start
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happens
+      description: And what you expected instead. Which keys did you press just before?
+    validations:
+      required: true
+  - type: textarea
+    id: info
+    attributes:
+      label: Output of `musicah --info`
+      description: It shows your most played artist and track too. Remove those lines if you prefer.
+      render: text
+    validations:
+      required: true
+  - type: input
+    id: terminal
+    attributes:
+      label: Terminal
+      placeholder: foot, Windows Terminal, kitty...
+  - type: textarea
+    id: log
+    attributes:
+      label: Last lines of the log
+      description: |
+        `~/.local/state/musicah/musicah.log` on Linux, `%LOCALAPPDATA%\musicah\state\musicah.log` on Windows.
+        It can contain titles of tracks: have a look before pasting it.
+      render: text
