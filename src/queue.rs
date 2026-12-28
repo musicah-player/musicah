@@ -7,6 +7,7 @@
 //! [`Queue::advance_auto`] / [`Queue::next_manual`] when playback actually
 //! moves on.
 
+use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::types::TrackInfo;
@@ -25,16 +26,15 @@ pub enum RepeatMode {
 
 /// An ordered playback queue with repeat and shuffle support.
 ///
-/// `items` always contains the tracks in current playback order. `original`
-/// keeps the unshuffled order so shuffle can be turned off without losing the
-/// user's queue order. Parallel `ids` give each entry a stable identity, which
-/// keeps `current_index` pointing at the same track across reorders (and also
-/// handles duplicate tracks correctly).
+/// `items` always contains the tracks in current playback order. Parallel `ids`
+/// give each entry a stable identity, which keeps `current_index` pointing at
+/// the same track across reorders (and also handles duplicate tracks
+/// correctly). `original_ids` is the unshuffled order, to go back to when
+/// shuffle is turned off.
 #[derive(Clone, Debug, Default)]
 pub struct Queue {
     items: Vec<TrackInfo>,
     ids: Vec<u64>,
-    original: Vec<TrackInfo>,
     original_ids: Vec<u64>,
     current: Option<usize>,
     /// Set while the playing track is no longer in the queue (removed or
@@ -135,8 +135,10 @@ impl Queue {
             let resume_id = self
                 .resume_at
                 .and_then(|index| self.ids.get(index).copied());
-            self.items.clone_from(&self.original);
+            let mut tracks: HashMap<u64, TrackInfo> =
+                self.ids.drain(..).zip(self.items.drain(..)).collect();
             self.ids.clone_from(&self.original_ids);
+            self.items = self.ids.iter().filter_map(|id| tracks.remove(id)).collect();
             self.current = current_id.and_then(|id| self.position_of(id));
             if let Some(id) = resume_id {
                 self.resume_at = self.position_of(id);
@@ -152,7 +154,6 @@ impl Queue {
     pub fn set_tracks(&mut self, tracks: Vec<TrackInfo>, start_index: usize) -> Option<&TrackInfo> {
         let ids: Vec<u64> = (0..tracks.len()).map(|_| self.allocate_id()).collect();
 
-        self.original = tracks.clone();
         self.original_ids = ids.clone();
         self.items = tracks;
         self.ids = ids;
@@ -189,9 +190,8 @@ impl Queue {
     /// selection.
     pub fn push(&mut self, track: TrackInfo) {
         let id = self.allocate_id();
-        self.items.push(track.clone());
+        self.items.push(track);
         self.ids.push(id);
-        self.original.push(track);
         self.original_ids.push(id);
     }
 
@@ -217,14 +217,13 @@ impl Queue {
                 self.original_ids
                     .iter()
                     .position(|&item| item == previous_id)
-                    .map_or(self.original.len(), |position| position + 1)
+                    .map_or(self.original_ids.len(), |position| position + 1)
             }
             None => 0,
         };
         let id = self.allocate_id();
-        self.items.insert(index, track.clone());
+        self.items.insert(index, track);
         self.ids.insert(index, id);
-        self.original.insert(original_index, track);
         self.original_ids.insert(original_index, id);
         index
     }
@@ -282,19 +281,8 @@ impl Queue {
     /// Unlike [`Queue::advance_auto`], this ignores [`RepeatMode::One`] and
     /// only wraps around in [`RepeatMode::All`].
     pub fn next_manual(&mut self) -> Option<&TrackInfo> {
-        let Some(current) = self.current else {
-            let next = self.next_after_removed()?;
-            return self.set_current(next);
-        };
-        if current + 1 < self.items.len() {
-            self.current = Some(current + 1);
-            self.current()
-        } else if self.repeat == RepeatMode::All && !self.items.is_empty() {
-            self.current = Some(0);
-            self.current()
-        } else {
-            None
-        }
+        let next = self.next_index()?;
+        self.set_current(next)
     }
 
     /// Moves to the previous track on an explicit user action.
@@ -317,55 +305,25 @@ impl Queue {
         }
     }
 
-    /// Removes the track at `index`, adjusting the current selection.
-    ///
-    /// When the current track is removed the next track becomes current; if it
-    /// was the last entry, the previous track is selected instead. Removing
-    /// the only track clears the current selection.
-    pub fn remove(&mut self, index: usize) -> Option<TrackInfo> {
+    /// Removes the entry at `index`. If it is the current one, its track keeps
+    /// playing and the entry that followed it is what comes next. Returns the
+    /// track and whether it was the current one.
+    pub fn remove_keep_playing(&mut self, index: usize) -> Option<(TrackInfo, bool)> {
         if index >= self.items.len() {
             return None;
         }
-
         let track = self.items.remove(index);
-        let removed_id = self.ids.remove(index);
-        if let Some(position) = self
-            .original_ids
-            .iter()
-            .position(|&item| item == removed_id)
-        {
-            self.original_ids.remove(position);
-            self.original.remove(position);
-        }
+        let removed = self.ids.remove(index);
+        self.original_ids.retain(|&id| id != removed);
 
-        if let Some(current) = self.current {
-            if index < current {
-                self.current = Some(current - 1);
-            } else if index == current {
-                self.current = if self.items.is_empty() {
-                    None
-                } else {
-                    Some(index.min(self.items.len() - 1))
-                };
-            }
-        }
-
-        Some(track)
-    }
-
-    /// Like [`Self::remove`], but removing the current track leaves the queue
-    /// without one: the track keeps playing and the entry that followed it is
-    /// what comes next. Returns the track and whether it was the current one.
-    pub fn remove_keep_playing(&mut self, index: usize) -> Option<(TrackInfo, bool)> {
         let was_current = self.current == Some(index);
-        let track = self.remove(index)?;
         if was_current {
             self.current = None;
             self.resume_at = Some(index);
-        } else if let Some(next) = self.resume_at
-            && index < next
+        } else if let Some(after) = self.current.as_mut().or(self.resume_at.as_mut())
+            && index < *after
         {
-            self.resume_at = Some(next - 1);
+            *after -= 1;
         }
         Some((track, was_current))
     }
@@ -388,9 +346,7 @@ impl Queue {
         self.ids.insert(to, id);
 
         if !self.shuffle {
-            let original_track = self.original.remove(from);
             let original_id = self.original_ids.remove(from);
-            self.original.insert(to, original_track);
             self.original_ids.insert(to, original_id);
         }
 
@@ -450,10 +406,6 @@ impl Queue {
         let mut sorted = original_order.clone();
         sorted.sort_unstable();
         if shuffle && sorted.iter().copied().eq(0..self.items.len()) {
-            self.original = original_order
-                .iter()
-                .map(|&i| self.items[i].clone())
-                .collect();
             self.original_ids = original_order.iter().map(|&i| self.ids[i]).collect();
         }
         self.shuffle = shuffle;
@@ -464,45 +416,29 @@ impl Queue {
         self.resume_at = None;
         self.items.clear();
         self.ids.clear();
-        self.original.clear();
         self.original_ids.clear();
         self.current = None;
     }
 
     /// Index that natural playback should move to next, if any.
     fn auto_next_index(&self) -> Option<usize> {
-        let Some(current) = self.current else {
-            return self.next_after_removed();
-        };
-        match self.repeat {
-            RepeatMode::One => Some(current),
-            RepeatMode::All => {
-                if current + 1 < self.items.len() {
-                    Some(current + 1)
-                } else if self.items.is_empty() {
-                    None
-                } else {
-                    Some(0)
-                }
-            }
-            RepeatMode::Off => {
-                if current + 1 < self.items.len() {
-                    Some(current + 1)
-                } else {
-                    None
-                }
-            }
+        if self.repeat == RepeatMode::One && self.current.is_some() {
+            return self.current;
         }
+        self.next_index()
     }
 
-    /// What follows a playing track that is no longer in the queue.
-    fn next_after_removed(&self) -> Option<usize> {
-        let next = self.resume_at?;
+    /// The entry after the current one, or after the playing track that is no
+    /// longer in the queue.
+    fn next_index(&self) -> Option<usize> {
+        let next = match self.current {
+            Some(current) => current + 1,
+            None => self.resume_at?,
+        };
         if next < self.items.len() {
-            Some(next)
-        } else {
-            (self.repeat == RepeatMode::All && !self.items.is_empty()).then_some(0)
+            return Some(next);
         }
+        (self.repeat == RepeatMode::All && !self.items.is_empty()).then_some(0)
     }
 
     fn position_of(&self, id: u64) -> Option<usize> {
@@ -726,42 +662,21 @@ mod tests {
     }
 
     #[test]
-    fn remove_adjusts_current_before_at_after_and_last_remaining() {
+    fn removing_other_tracks_keeps_the_current_one() {
         let mut queue = Queue::new();
         queue.set_tracks(tracks(&["a", "b", "c", "d"]), 1);
-        assert_eq!(queue.current().unwrap().title, "b");
 
-        // After the current track: current is unchanged.
-        assert_eq!(queue.remove(2).unwrap().title, "c");
-        assert_eq!(queue.current().unwrap().title, "b");
+        let removed = |queue: &mut Queue, index| {
+            let (track, was_current) = queue.remove_keep_playing(index)?;
+            Some((track.title, was_current))
+        };
+        assert_eq!(removed(&mut queue, 2), Some(("c".into(), false)));
         assert_eq!(queue.current_index(), Some(1));
-
-        // Before the current track: current shifts left but stays the same.
-        assert_eq!(queue.remove(0).unwrap().title, "a");
+        assert_eq!(removed(&mut queue, 0), Some(("a".into(), false)));
+        assert_eq!(queue.current_index(), Some(0));
         assert_eq!(queue.current().unwrap().title, "b");
-        assert_eq!(queue.current_index(), Some(0));
-
-        // At the current track: the next track becomes current.
-        assert_eq!(queue.remove(0).unwrap().title, "b");
-        assert_eq!(queue.current().unwrap().title, "d");
-        assert_eq!(queue.current_index(), Some(0));
-
-        // Last remaining item: the queue is empty and has no current track.
-        assert_eq!(queue.remove(0).unwrap().title, "d");
-        assert!(queue.is_empty());
-        assert_eq!(queue.current(), None);
-        assert_eq!(queue.current_index(), None);
-        assert_eq!(queue.remove(0), None);
-    }
-
-    #[test]
-    fn removing_current_last_track_selects_previous() {
-        let mut queue = Queue::new();
-        queue.set_tracks(tracks(&["a", "b"]), 1);
-
-        assert_eq!(queue.remove(1).unwrap().title, "b");
-        assert_eq!(queue.current().unwrap().title, "a");
-        assert_eq!(queue.current_index(), Some(0));
+        assert_eq!(removed(&mut queue, 9), None);
+        assert_titles(&queue, &["b", "d"]);
     }
 
     #[test]
@@ -821,13 +736,6 @@ mod tests {
         assert_eq!(queue.current().unwrap().title, picked);
     }
 
-    fn named(titles: &[&str]) -> Vec<TrackInfo> {
-        titles
-            .iter()
-            .map(|t| TrackInfo::new(crate::types::TrackRef::YouTube((*t).into()), *t))
-            .collect()
-    }
-
     fn titles(queue: &Queue) -> Vec<&str> {
         queue.items().iter().map(|t| t.title.as_str()).collect()
     }
@@ -835,7 +743,7 @@ mod tests {
     #[test]
     fn removing_the_playing_track_does_not_skip_the_following_one() {
         let mut queue = Queue::new();
-        queue.set_tracks(named(&["a", "b", "c"]), 0);
+        queue.set_tracks(tracks(&["a", "b", "c"]), 0);
         let (removed, was_current) = queue.remove_keep_playing(0).unwrap();
         assert!(was_current && removed.title == "a");
         assert_eq!(queue.current_index(), None);
@@ -844,29 +752,29 @@ mod tests {
         assert_eq!(queue.advance_auto().unwrap().title, "c");
 
         // Undo while "a" is still playing makes it current again.
-        queue.set_tracks(named(&["a", "b", "c"]), 1);
+        queue.set_tracks(tracks(&["a", "b", "c"]), 1);
         queue.remove_keep_playing(1);
-        queue.push_next(named(&["x"]).remove(0));
+        queue.push_next(tracks(&["x"]).remove(0));
         assert_eq!(titles(&queue), ["a", "x", "c"]);
-        assert_eq!(queue.restore_removed(1, named(&["b"]).remove(0), true), 1);
+        assert_eq!(queue.restore_removed(1, tracks(&["b"]).remove(0), true), 1);
         assert_eq!(titles(&queue), ["a", "b", "x", "c"]);
         assert_eq!(queue.current().unwrap().title, "b");
 
         // Undo after moving on keeps the new current track.
         queue.remove_keep_playing(0);
         queue.next_manual();
-        queue.restore_removed(0, named(&["a"]).remove(0), false);
+        queue.restore_removed(0, tracks(&["a"]).remove(0), false);
         assert_eq!(queue.current().unwrap().title, "x");
     }
 
     #[test]
     fn cleared_queue_plays_later_additions_and_can_be_restored() {
         let mut queue = Queue::new();
-        queue.set_tracks(named(&["a", "b"]), 0);
+        queue.set_tracks(tracks(&["a", "b"]), 0);
         let before = queue.clone();
         queue.clear_keep_playing();
         assert_eq!(queue.peek_next(), None);
-        queue.push(named(&["new"]).remove(0));
+        queue.push(tracks(&["new"]).remove(0));
         assert_eq!(queue.peek_next().unwrap().title, "new");
 
         let mut untouched = queue.clone();
@@ -882,7 +790,7 @@ mod tests {
     #[test]
     fn snapshot_round_trip_keeps_shuffle_reversible() {
         let mut queue = Queue::new();
-        queue.set_tracks(named(&["a", "b", "c", "d"]), 1);
+        queue.set_tracks(tracks(&["a", "b", "c", "d"]), 1);
         queue.set_shuffle_with_seed(true, 7);
         let shuffled: Vec<String> = titles(&queue).iter().map(|t| t.to_string()).collect();
 
