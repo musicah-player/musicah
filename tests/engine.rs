@@ -251,3 +251,11 @@ fn absurd_formats_are_refused() {
     engine.load(request(path, GainInfo::default()));
     wait_for(&events, "LoadFailed", |e| matches!(e, Event::LoadFailed { .. }));
 }
+
+#[test]
+fn a_track_without_audio_is_an_error() {
+    let (engine, events, _capture) = engine_with_capture();
+    engine.load(request(ramp_wav("empty.wav", 0), GainInfo::default()));
+    wait_for(&events, "Error", |e| matches!(e, Event::Error(_)));
+    wait_for(&events, "Ended", |e| matches!(e, Event::Ended));
+}

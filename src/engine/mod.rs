@@ -60,7 +60,8 @@ pub enum Command {
 /// Notifications from the engine.
 #[derive(Clone, Debug)]
 pub enum Event {
-    Loaded { info: Box<TrackInfo>, format: StreamFormat, duration: Option<Duration>, gain_db: f32 },
+    /// The track of `Command::Load { id, .. }` plays.
+    Loaded { id: u64, info: Box<TrackInfo>, format: StreamFormat, duration: Option<Duration>, gain_db: f32 },
     /// The track of `Command::Load { id, .. }` could not be started.
     LoadFailed { id: u64, message: String },
     /// Seek done; the position is the one requested (sample-accurate).

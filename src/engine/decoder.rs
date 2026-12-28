@@ -152,6 +152,8 @@ struct Track {
     skip_frames: u64,
     /// The demuxer has no more packets.
     input_done: bool,
+    /// Something was decoded.
+    has_audio: bool,
     /// Download state, for network inputs.
     net: Option<Arc<dyn NetSource>>,
     /// Measures loudness when the track has none; dropped on seek or error,
@@ -177,6 +179,7 @@ impl Track {
             gain,
             skip_frames: 0,
             input_done: false,
+            has_audio: false,
             net,
             meter,
         }
@@ -509,7 +512,7 @@ impl Player {
     fn start_loaded(&mut self, id: u64, opened: OpenedTrack, paused: bool) {
         self.output_failures = 0;
         self.drop_track();
-        if let Err(e) = self.start_track(opened, paused, false) {
+        if let Err(e) = self.start_track(opened, paused, Some(id)) {
             self.load_failed(id, e.to_string());
         }
     }
@@ -545,8 +548,9 @@ impl Player {
 
     /// Starts `opened` now: reuses the stream when the format matches
     /// (flush), otherwise reopens it at the track's native rate (PipeWire
-    /// resamples if it must). `advanced`: the engine moved on by itself.
-    fn start_track(&mut self, opened: OpenedTrack, paused: bool, advanced: bool) -> Result<()> {
+    /// resamples if it must). `load` is the command it answers, if the engine
+    /// did not move on by itself.
+    fn start_track(&mut self, opened: OpenedTrack, paused: bool, load: Option<u64>) -> Result<()> {
         self.pending.clear();
         self.pending_pos = 0;
         let spec = opened.spec();
@@ -579,10 +583,9 @@ impl Player {
             s.state = if paused { PlaybackState::Paused } else { PlaybackState::Playing };
         }
         let info = Box::new(info);
-        self.emit(if advanced {
-            Event::Advanced { info, format, duration, gain_db }
-        } else {
-            Event::Loaded { info, format, duration, gain_db }
+        self.emit(match load {
+            Some(id) => Event::Loaded { id, info, format, duration, gain_db },
+            None => Event::Advanced { info, format, duration, gain_db },
         });
         Ok(())
     }
@@ -791,6 +794,8 @@ impl Player {
             Ok(seeked) => {
                 track.decoder.reset();
                 track.input_done = false;
+                // Nothing may be left to decode after the new position.
+                track.has_audio = true;
                 // A partial measurement would be wrong: give up on this play.
                 track.meter = None;
                 let required = track.ts_to_frames(seeked.required_ts);
@@ -857,13 +862,9 @@ impl Player {
         };
         let packet = match reader.next_packet() {
             Ok(Some(p)) => p,
-            Ok(None) | Err(SymError::ResetRequired) => {
-                track.end_input(true);
-                return Next::Continue;
-            }
+            Ok(None) | Err(SymError::ResetRequired) => return self.end_of_packets(),
             Err(SymError::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
-                track.end_input(true);
-                return Next::Continue;
+                return self.end_of_packets();
             }
             // Closed by a command that is about to arrive.
             Err(_) if track.closed() => return Next::Wait(NET_POLL),
@@ -895,6 +896,7 @@ impl Player {
         }
         self.pending.resize(buf.samples_interleaved(), 0.0);
         buf.copy_to_slice_interleaved(&mut self.pending);
+        track.has_audio |= buf.frames() > 0;
         let skip = track.skip_frames.min(buf.frames() as u64);
         track.skip_frames -= skip;
         self.pending_pos = skip as usize * track.channels;
@@ -906,6 +908,16 @@ impl Player {
             track.meter = None;
         }
         gain::apply(fresh, track.gain);
+        Next::Continue
+    }
+
+    fn end_of_packets(&mut self) -> Next {
+        if let Some(track) = &mut self.track {
+            track.end_input(true);
+            if !track.has_audio {
+                self.emit(Event::Error("there is no audio in this track".into()));
+            }
+        }
         Next::Continue
     }
 
@@ -930,7 +942,7 @@ impl Player {
                 return Next::Wait(DRAIN_POLL);
             }
             let paused = self.controls.paused();
-            if let Err(e) = self.start_track(next, paused, true) {
+            if let Err(e) = self.start_track(next, paused, None) {
                 self.stop(false);
                 self.emit(Event::Error(e.to_string()));
             }
