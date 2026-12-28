@@ -107,7 +107,7 @@ pub struct Text {
     // Search modes
     pub search_best_all: &'static str,
     pub search_ytm_songs: &'static str,
-    pub search_ytm_albums_ytdlp: &'static str,
+    pub search_ytm_albums: &'static str,
     pub search_youtube: &'static str,
     pub search_soundcloud: &'static str,
     pub search_library: &'static str,

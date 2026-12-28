@@ -35,7 +35,7 @@ pub const EN: Text = Text {
 
     search_best_all: "Best · All sources",
     search_ytm_songs: "YouTube Music · Songs",
-    search_ytm_albums_ytdlp: "YouTube Music · Albums",
+    search_ytm_albums: "YouTube Music · Albums",
     search_youtube: "YouTube",
     search_soundcloud: "SoundCloud",
     search_library: "Local / saved library",
