@@ -83,7 +83,9 @@ fn show(logo: Option<&Logo>, t: &Text) -> io::Result<()> {
     let (columns, rows) =
         crossterm::terminal::size().map_or((80, 24), |(w, h)| (w as usize, h as usize));
     let (sender, receiver) = mpsc::channel();
-    thread::spawn(move || sender.send(gather()));
+    thread::spawn(move || {
+        let _ = sender.send(gather());
+    });
 
     writeln!(out)?;
     let mut text: Option<Vec<Line>> = None;

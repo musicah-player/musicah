@@ -140,10 +140,12 @@ fn missing_file_reports_an_error() {
     assert_eq!(engine.status().state, PlaybackState::Stopped);
 }
 
+type OpenStream = (Renderer, Arc<RingShared>);
+
 /// Output played by hand: nothing is heard until the test asks for it.
 #[derive(Clone, Default)]
 struct ManualOutput {
-    streams: Arc<Mutex<Vec<(Renderer, Arc<RingShared>)>>>,
+    streams: Arc<Mutex<Vec<OpenStream>>>,
     running: Arc<AtomicBool>,
 }
 
