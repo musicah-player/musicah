@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
+use crate::json::{largest_thumbnail, non_empty, text};
 use crate::links;
 use crate::types::{HttpStream, MediaInput, SourceKind, TrackInfo, TrackRef};
 
@@ -103,7 +104,7 @@ pub fn parse_search_json(json: &str, source: SourceKind) -> crate::Result<Vec<Tr
             continue;
         }
         let info = match source {
-            SourceKind::YouTube => youtube_search_entry(entry),
+            SourceKind::YouTube => youtube_entry(entry),
             SourceKind::SoundCloud => soundcloud_search_entry(entry),
             _ => None,
         };
@@ -273,7 +274,8 @@ pub(super) fn track_ref(root: &Value) -> crate::Result<TrackRef> {
     ))
 }
 
-fn youtube_search_entry(entry: &Value) -> Option<TrackInfo> {
+/// A result of a search, or a track of an album.
+pub(crate) fn youtube_entry(entry: &Value) -> Option<TrackInfo> {
     let id = id_text(entry, "id")
         .filter(|id| links::is_youtube_id(id))
         .or_else(|| {
@@ -313,63 +315,27 @@ fn fill_metadata(info: &mut TrackInfo, value: &Value) {
     info.cover = cover(value);
 }
 
-fn artist(value: &Value) -> Option<String> {
-    if let Some(artist) = text(value, "artist") {
-        return Some(artist);
-    }
-    if let Some(Value::Array(artists)) = value.get("artists") {
-        for artist in artists {
-            let name = match artist {
-                Value::String(name) => {
-                    let name = name.trim();
-                    (!name.is_empty()).then(|| name.to_string())
-                }
-                Value::Object(artist) => artist
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|name| !name.is_empty())
-                    .map(ToOwned::to_owned),
-                _ => None,
-            };
-            if let Some(name) = name {
-                return Some(name);
-            }
-        }
-    }
-    text(value, "uploader").or_else(|| text(value, "channel"))
+pub(crate) fn artist(value: &Value) -> Option<String> {
+    text(value, "artist")
+        .or_else(|| {
+            let artists = value.get("artists")?.as_array()?;
+            artists.iter().find_map(|artist| match artist {
+                Value::String(name) => non_empty(name),
+                _ => text(artist, "name"),
+            })
+        })
+        .or_else(|| text(value, "uploader"))
+        .or_else(|| text(value, "channel"))
 }
 
 fn duration(value: &Value) -> Option<Duration> {
     let seconds = value.get("duration").and_then(Value::as_f64)?;
-    if !seconds.is_finite() || seconds < 0.0 {
-        return None;
-    }
-    Duration::try_from_secs_f64(seconds).ok()
+    let duration = Duration::try_from_secs_f64(seconds).ok()?;
+    (!duration.is_zero()).then_some(duration)
 }
 
-fn cover(value: &Value) -> Option<String> {
-    if let Some(thumbnail) = text(value, "thumbnail") {
-        return Some(thumbnail);
-    }
-
-    let thumbnails = value.get("thumbnails").and_then(Value::as_array)?;
-    let mut best: Option<(String, u64)> = None;
-    for thumbnail in thumbnails {
-        let Some(url) = text(thumbnail, "url") else {
-            continue;
-        };
-        let width = thumbnail.get("width").and_then(Value::as_u64).unwrap_or(0);
-        let height = thumbnail.get("height").and_then(Value::as_u64).unwrap_or(0);
-        let area = width.saturating_mul(height);
-        if best
-            .as_ref()
-            .is_none_or(|(_, best_area)| area >= *best_area)
-        {
-            best = Some((url, area));
-        }
-    }
-    best.map(|(url, _)| url)
+pub(crate) fn cover(value: &Value) -> Option<String> {
+    text(value, "thumbnail").or_else(|| largest_thumbnail(value.get("thumbnails")?))
 }
 
 fn http_headers(value: &Value) -> Vec<(String, String)> {
@@ -388,21 +354,9 @@ fn http_headers(value: &Value) -> Vec<(String, String)> {
     headers
 }
 
-fn text(value: &Value, key: &str) -> Option<String> {
-    value
-        .get(key)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|text| !text.is_empty())
-        .map(ToOwned::to_owned)
-}
-
 fn id_text(value: &Value, key: &str) -> Option<String> {
     match value.get(key)? {
-        Value::String(text) => {
-            let text = text.trim();
-            (!text.is_empty()).then(|| text.to_string())
-        }
+        Value::String(text) => non_empty(text),
         Value::Number(number) => Some(number.to_string()),
         _ => None,
     }

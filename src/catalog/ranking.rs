@@ -1,5 +1,6 @@
 //! Putting local, YouTube and SoundCloud results in one order.
 
+use std::cmp::Reverse;
 use std::collections::HashSet;
 use std::path::Path;
 
@@ -101,42 +102,24 @@ pub fn merge_and_rank_best(
 ) -> Vec<TrackInfo> {
     let tokens = tokenize(query);
 
-    let mut combined: Vec<(TrackInfo, usize)> = Vec::new();
-    let mut seq = 0usize;
-    for list in [local, ytm, sc] {
-        for track in list {
-            combined.push((track, seq));
-            seq += 1;
-        }
-    }
+    let mut combined: Vec<TrackInfo> = local.into_iter().chain(ytm).chain(sc).collect();
 
     // Track which normalized titles already have a non-preview full-length version.
     let full_titles: HashSet<String> = combined
         .iter()
-        .filter(|(t, _)| !is_soundcloud_preview(t))
-        .map(|(t, _)| normalize_key(&t.title))
+        .filter(|t| !is_soundcloud_preview(t))
+        .map(|t| normalize_key(&t.title))
         .collect();
 
-    // Sort best candidates first so deduplication always keeps the winner.
-    combined.sort_by(|(a, seq_a), (b, seq_b)| {
-        let rel_a = relevance_score(&tokens, a);
-        let rel_b = relevance_score(&tokens, b);
-        let tier_a = quality_tier(a);
-        let tier_b = quality_tier(b);
-
-        // Strong relevance matches (all query tokens matched) beat partial ones;
-        // among equally relevant tracks, the best audio quality comes first
-        rel_b
-            .cmp(&rel_a)
-            .then_with(|| tier_a.cmp(&tier_b))
-            .then_with(|| seq_a.cmp(seq_b))
-    });
+    // The best ones first, so that the copies dropped below are the worse ones:
+    // what matches more of the query, then the better audio quality.
+    combined.sort_by_cached_key(|t| (Reverse(relevance_score(&tokens, t)), quality_tier(t)));
 
     let mut seen_refs: HashSet<TrackRef> = HashSet::new();
     let mut seen_keys: HashSet<(String, String)> = HashSet::new();
     let mut out = Vec::with_capacity(limit);
 
-    for (track, _) in combined {
+    for track in combined {
         if is_soundcloud_preview(&track) && full_titles.contains(&normalize_key(&track.title)) {
             continue;
         }

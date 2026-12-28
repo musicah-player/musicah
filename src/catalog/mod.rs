@@ -10,6 +10,7 @@ mod ranking;
 
 pub use ranking::{is_lossless_local, is_soundcloud_preview};
 
+use std::collections::BTreeMap;
 use std::thread;
 use std::time::Duration;
 
@@ -21,12 +22,9 @@ use crate::logging;
 use crate::source::ytdlp::YtDlp;
 use crate::types::{SourceKind, TrackInfo};
 
-use fallback::normalize_album_target;
 use innertube::{
-    INNERTUBE_ARTISTS_PARAMS, fetch_ytm_album_innertube, normalize_artist_id,
     parse_innertube_artist_discography_json, parse_innertube_artist_page_json,
-    parse_innertube_artist_songs_json, parse_innertube_artists_json, post_innertube_browse,
-    post_innertube_search, search_ytm_albums_innertube, search_ytm_songs_innertube,
+    parse_innertube_artist_songs_json,
 };
 use ranking::{combine_sources, filter_local_tracks};
 
@@ -94,11 +92,11 @@ impl Catalog {
         let limit = limit.clamp(1, 50);
         match source {
             SearchSource::YouTubeMusic => {
-                let tracks = found_or_logged(search_ytm_songs_innertube(query, limit));
+                let tracks = found_or_logged(innertube::search_songs(query, limit));
                 if !tracks.is_empty() {
                     return Ok(tracks);
                 }
-                self.search_ytm_songs_ytdlp(query, limit)
+                self.search_songs_ytdlp(query, limit)
             }
             SearchSource::YouTube => self.ytdlp.search(SourceKind::YouTube, query, limit),
             SearchSource::SoundCloud => self.ytdlp.search(SourceKind::SoundCloud, query, limit),
@@ -139,12 +137,11 @@ impl Catalog {
     /// Searches for albums, without their tracks: see [`Self::fetch_ytm_album`].
     pub fn search_ytm_albums(&self, query: &str, limit: usize) -> crate::Result<Vec<AlbumInfo>> {
         let limit = limit.clamp(1, 20);
-        let albums = found_or_logged(search_ytm_albums_innertube(query, limit));
+        let albums = found_or_logged(innertube::search_albums(query, limit));
         if !albums.is_empty() {
             return Ok(albums);
         }
-        let full = self.search_ytm_albums_ytdlp(query, limit.min(6))?;
-        Ok(full.into_iter().map(|a| a.album).collect())
+        self.search_albums_ytdlp(query, limit.min(6))
     }
 
     /// Searches for artists on YouTube Music.
@@ -153,20 +150,13 @@ impl Catalog {
         query: &str,
         limit: usize,
     ) -> crate::Result<Vec<ArtistSummary>> {
-        let limit = limit.clamp(1, 30);
-        let body = post_innertube_search(query, INNERTUBE_ARTISTS_PARAMS)?;
-        let mut artists = parse_innertube_artists_json(&body)?;
-        artists.truncate(limit);
-        Ok(artists)
+        innertube::search_artists(query, limit.clamp(1, 30))
     }
 
-    /// Fetches a complete artist page (top songs, albums, singles/EPs, and lazy
-    /// "show all" endpoints) from YouTube Music InnerTube by channel ID
-    /// (`UC...`, `ytm:UC...`) or URL.
-    pub fn fetch_ytm_artist(&self, browse_id_or_url: &str) -> crate::Result<ArtistPage> {
-        let browse_id = normalize_artist_id(browse_id_or_url);
-        let body = post_innertube_browse(&browse_id, None)?;
-        parse_innertube_artist_page_json(&browse_id, &body)
+    /// Fetches the page of an artist from its id (`ytm:UC...`).
+    pub fn fetch_ytm_artist(&self, id: &str) -> crate::Result<ArtistPage> {
+        let id = id.strip_prefix("ytm:").unwrap_or(id);
+        parse_innertube_artist_page_json(id, &innertube::browse(id, None)?)
     }
 
     /// Expands an artist's "Top songs" shelf via its [`ArtistMoreRef`] (`VL...`).
@@ -175,7 +165,7 @@ impl Catalog {
         more: &ArtistMoreRef,
         fallback_artist: Option<&str>,
     ) -> crate::Result<Vec<TrackInfo>> {
-        let body = post_innertube_browse(&more.browse_id, more.params.as_deref())?;
+        let body = innertube::browse(&more.browse_id, more.params.as_deref())?;
         parse_innertube_artist_songs_json(&body, fallback_artist)
     }
 
@@ -185,24 +175,22 @@ impl Catalog {
         more: &ArtistMoreRef,
         fallback_artist: Option<&str>,
     ) -> crate::Result<Vec<AlbumInfo>> {
-        let body = post_innertube_browse(&more.browse_id, more.params.as_deref())?;
+        let body = innertube::browse(&more.browse_id, more.params.as_deref())?;
         parse_innertube_artist_discography_json(&body, fallback_artist)
     }
 
-    /// Fetches the whole tracklist of an album from YouTube Music by browse
-    /// ID (`MPREb_...`), playlist ID (`OLAK5uy_...`), or full URL.
-    ///
-    /// Only `MPREb_...` IDs can be asked to InnerTube; the others need yt-dlp.
-    pub fn fetch_ytm_album(&self, browse_id_or_url: &str) -> crate::Result<AlbumWithTracks> {
-        let (browse_id, _) = normalize_album_target(browse_id_or_url);
-        if browse_id.starts_with("MPREb_") {
-            match fetch_ytm_album_innertube(&browse_id) {
+    /// Fetches the whole tracklist of an album from its id (`ytm:MPREb_...` or
+    /// `ytm:OLAK5uy_...`). Only the first kind can be asked for directly.
+    pub fn fetch_ytm_album(&self, id: &str) -> crate::Result<AlbumWithTracks> {
+        let id = id.strip_prefix("ytm:").unwrap_or(id);
+        if id.starts_with("MPREb_") {
+            match innertube::fetch_album(id) {
                 Ok(album) if !album.tracks.is_empty() => return Ok(album),
                 Ok(_) => {}
                 Err(err) => log_fallback(&err),
             }
         }
-        self.fetch_ytm_album_ytdlp(browse_id_or_url)
+        self.fetch_album_ytdlp(id)
     }
 }
 
@@ -219,6 +207,30 @@ fn log_fallback(err: &crate::Error) {
         "catalog",
         &format!("YouTube Music failed, trying yt-dlp: {err}"),
     );
+}
+
+/// Puts an album and its tracks together, and fills in what each knows about the
+/// other. An album that does not name its artist gets the most common one.
+fn complete_album(mut album: AlbumInfo, mut tracks: Vec<TrackInfo>) -> AlbumWithTracks {
+    if album.artist.is_none() {
+        let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+        for artist in tracks.iter().filter_map(|track| track.artist.as_deref()) {
+            *counts.entry(artist).or_default() += 1;
+        }
+        let most_common = counts.into_iter().rev().max_by_key(|(_, count)| *count);
+        album.artist = most_common.map(|(artist, _)| artist.to_string());
+    }
+    for (number, track) in (1..).zip(&mut tracks) {
+        track.album = Some(album.title.clone());
+        track.track_number.get_or_insert(number);
+        if track.artist.is_none() {
+            track.artist.clone_from(&album.artist);
+        }
+        if track.cover.is_none() {
+            track.cover.clone_from(&album.cover);
+        }
+    }
+    AlbumWithTracks { album, tracks }
 }
 
 fn strip_album_prefix(title: &str) -> String {

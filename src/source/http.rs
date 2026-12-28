@@ -454,7 +454,7 @@ impl super::NetSource for NetBuffer {
 
 /// TLS settings of every connection: OpenSSL on Linux, rustls on Windows, and
 /// always the certificates trusted by the system.
-pub(crate) fn tls_config() -> TlsConfig {
+fn tls_config() -> TlsConfig {
     let provider = if cfg!(windows) {
         TlsProvider::Rustls
     } else {
@@ -472,6 +472,16 @@ pub(crate) fn agent() -> Agent {
         .timeout_connect(Some(Duration::from_secs(10)))
         .timeout_resolve(Some(Duration::from_secs(10)))
         .timeout_per_read(Some(Duration::from_secs(15)))
+        .tls_config(tls_config())
+        .build()
+        .new_agent()
+}
+
+/// For small answers: `timeout` covers the whole request, and an error status is
+/// an error.
+pub(crate) fn agent_with_timeout(timeout: Duration) -> Agent {
+    Agent::config_builder()
+        .timeout_global(Some(timeout))
         .tls_config(tls_config())
         .build()
         .new_agent()

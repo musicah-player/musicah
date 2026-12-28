@@ -1,16 +1,14 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use super::fallback::{
-    encode_query_component, parse_ytm_album_browse_ids, parse_ytm_album_json, parse_ytm_songs_json,
-};
+use super::fallback::{encode_query_component, parse_album_ids, parse_album_json};
 use super::innertube::{
-    innertube_agent_config, parse_innertube_album_browse_json, parse_innertube_albums_json,
+    parse_innertube_album_browse_json, parse_innertube_albums_json,
     parse_innertube_artist_page_json, parse_innertube_artists_json, parse_innertube_songs_json,
 };
 use super::ranking::{combine_sources, is_soundcloud_preview, merge_and_rank_best};
 use super::*;
-use crate::source::ytdlp::YtDlp;
+use crate::source::ytdlp::{YtDlp, parse_search_json};
 use crate::types::{TrackInfo, TrackRef};
 
 const YTM_ALBUMS_SEARCH: &str = r#"{
@@ -117,15 +115,6 @@ const INNERTUBE_ALBUMS_FIXTURE: &str = r#"{
     }"#;
 
 #[test]
-fn innertube_agent_uses_the_shared_tls_settings() {
-    let cfg = innertube_agent_config();
-    assert_eq!(
-        cfg.tls_config().provider(),
-        crate::source::http::tls_config().provider()
-    );
-}
-
-#[test]
 fn encodes_query_components() {
     assert_eq!(
         encode_query_component("Deftones White Pony"),
@@ -217,13 +206,13 @@ fn best_search_ranks_lossless_local_above_ytm_and_filters_sc_previews() {
 
 #[test]
 fn parses_album_browse_ids_deduplicated() {
-    let ids = parse_ytm_album_browse_ids(YTM_ALBUMS_SEARCH).unwrap();
+    let ids = parse_album_ids(YTM_ALBUMS_SEARCH).unwrap();
     assert_eq!(ids, vec!["MPREb_tdKpHxZ4C9Z", "MPREb_3KUPrTklLY3"]);
 }
 
 #[test]
 fn parses_ytm_album_tracklist_and_infers_artist() {
-    let parsed = parse_ytm_album_json("MPREb_tdKpHxZ4C9Z", YTM_WHITE_PONY).unwrap();
+    let parsed = parse_album_json("MPREb_tdKpHxZ4C9Z", YTM_WHITE_PONY).unwrap();
     assert_eq!(parsed.album.id, "ytm:MPREb_tdKpHxZ4C9Z");
     assert_eq!(parsed.album.title, "White Pony");
     assert_eq!(parsed.album.artist.as_deref(), Some("Deftones"));
@@ -252,7 +241,7 @@ fn parses_ytm_album_tracklist_and_infers_artist() {
 
 #[test]
 fn parses_ytm_songs_tolerating_null_fields() {
-    let tracks = parse_ytm_songs_json(YTM_SONGS_SEARCH).unwrap();
+    let tracks = parse_search_json(YTM_SONGS_SEARCH, SourceKind::YouTube).unwrap();
     assert_eq!(tracks.len(), 2);
     assert_eq!(tracks[0].track_ref, TrackRef::YouTube("amettZzvED8".into()));
     assert_eq!(tracks[0].title, "Change (In the House of Flies)");
@@ -538,7 +527,7 @@ fn a_missing_ytdlp_is_reported() {
         ..YtDlp::default()
     });
     assert!(matches!(
-        catalog.fetch_ytm_album_ytdlp("MPREb_tdKpHxZ4C9Z"),
+        catalog.fetch_album_ytdlp("MPREb_tdKpHxZ4C9Z"),
         Err(crate::Error::NoYtDlp(_))
     ));
 }

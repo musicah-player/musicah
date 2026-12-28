@@ -12,7 +12,8 @@ use lofty::file::{AudioFile, TaggedFileExt};
 use lofty::tag::{Accessor, ItemKey};
 use serde_json::Value;
 
-use crate::source::http::tls_config;
+use crate::json::{non_empty, text};
+use crate::source::http::agent_with_timeout;
 use crate::source::ytdlp::YtDlp;
 use crate::types::TrackRef;
 
@@ -66,12 +67,7 @@ fn fetch_youtube_details(video_id: &str) -> crate::Result<TrackDetails> {
             }
         }
     });
-    let agent = ureq::Agent::config_builder()
-        .tls_config(tls_config())
-        .timeout_global(Some(HTTP_TIMEOUT))
-        .build()
-        .new_agent();
-    let mut response = agent
+    let mut response = agent_with_timeout(HTTP_TIMEOUT)
         .post(INNERTUBE_PLAYER_URL)
         .header("Content-Type", "application/json")
         .header("User-Agent", "Mozilla/5.0")
@@ -100,21 +96,11 @@ pub fn parse_youtube_player_json(root: &Value) -> TrackDetails {
         .or_else(|| root.pointer("/microformat/microformatDataRenderer"));
 
     d.channel = mf
-        .and_then(|m| m.get("ownerChannelName"))
-        .and_then(Value::as_str)
-        .or_else(|| vd.and_then(|v| v.get("author")).and_then(Value::as_str))
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToOwned::to_owned);
-
+        .and_then(|m| text(m, "ownerChannelName"))
+        .or_else(|| text(vd?, "author"));
     d.view_count = vd.and_then(|v| v.get("viewCount")).and_then(json_u64);
     d.like_count = mf.and_then(|m| m.get("likeCount")).and_then(json_u64);
-    d.genre = mf
-        .and_then(|m| m.get("category"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToOwned::to_owned);
+    d.genre = mf.and_then(|m| text(m, "category"));
     d.release_date = mf
         .and_then(|m| m.get("publishDate"))
         .and_then(Value::as_str)
@@ -133,9 +119,7 @@ pub fn parse_youtube_player_json(root: &Value) -> TrackDetails {
 /// Extracts distributor/label, copyright, release date, and structured
 /// `Role: Name` credits from YouTube auto-generated / Music descriptions.
 pub fn parse_youtube_description(desc: &str, out: &mut TrackDetails) {
-    let mut credits_order: Vec<String> = Vec::new();
-    let mut credits_map: std::collections::HashMap<String, Vec<String>> =
-        std::collections::HashMap::new();
+    let mut credits: Vec<(&str, Vec<&str>)> = Vec::new();
     let mut extra_lines: Vec<String> = Vec::new();
     let mut saw_provided = false;
 
@@ -170,12 +154,11 @@ pub fn parse_youtube_description(desc: &str, out: &mut TrackDetails) {
         }
         if let Some((role_raw, person_raw)) = split_credit_line(line) {
             if !role_raw.eq_ignore_ascii_case("Unknown") {
-                let entry = credits_map.entry(role_raw.to_string()).or_insert_with(|| {
-                    credits_order.push(role_raw.to_string());
-                    Vec::new()
-                });
-                if !entry.iter().any(|n| n.eq_ignore_ascii_case(person_raw)) {
-                    entry.push(person_raw.to_string());
+                match credits.iter_mut().find(|(role, _)| *role == role_raw) {
+                    Some((_, names))
+                        if names.iter().any(|n| n.eq_ignore_ascii_case(person_raw)) => {}
+                    Some((_, names)) => names.push(person_raw),
+                    None => credits.push((role_raw, vec![person_raw])),
                 }
             }
             continue;
@@ -188,25 +171,18 @@ pub fn parse_youtube_description(desc: &str, out: &mut TrackDetails) {
         extra_lines.push(line.to_string());
     }
 
-    for role in credits_order {
-        if let Some(names) = credits_map.remove(&role) {
-            out.credits.push((role, names.join(", ")));
-        }
-    }
+    out.credits.extend(
+        credits
+            .into_iter()
+            .map(|(role, names)| (role.to_string(), names.join(", "))),
+    );
 
     // If it was an auto-generated music track with structured credits and only
     // 1 short leftover line (the repeated album title), skip redundant notes.
     if !(saw_provided && !out.credits.is_empty() && extra_lines.len() <= 1)
         && !extra_lines.is_empty()
     {
-        let joined = extra_lines.join("\n");
-        let truncated = if joined.chars().count() > 800 {
-            let cut: String = joined.chars().take(800).collect();
-            format!("{cut}…")
-        } else {
-            joined
-        };
-        out.description = Some(truncated);
+        out.description = Some(shorten(extra_lines.join("\n")));
     }
 }
 
@@ -252,27 +228,20 @@ fn fetch_soundcloud_details(url: &str) -> crate::Result<TrackDetails> {
 /// Parses `yt-dlp` SoundCloud track JSON into [`TrackDetails`].
 pub fn parse_soundcloud_json(root: &Value) -> TrackDetails {
     TrackDetails {
-        channel: str_field(root, "uploader"),
-        genre: str_field(root, "genre"),
-        license: str_field(root, "license"),
-        release_date: str_field(root, "upload_date").map(|raw| format_yyyymmdd(&raw)),
+        channel: text(root, "uploader"),
+        genre: text(root, "genre"),
+        license: text(root, "license"),
+        release_date: text(root, "upload_date").map(|raw| format_yyyymmdd(&raw)),
         view_count: root.get("view_count").and_then(json_u64),
         like_count: root.get("like_count").and_then(json_u64),
         repost_count: root.get("repost_count").and_then(json_u64),
-        audio_codec: str_field(root, "acodec"),
+        audio_codec: text(root, "acodec"),
         bitrate_kbps: root
             .get("abr")
             .and_then(Value::as_f64)
             .filter(|v| *v > 0.0)
             .map(|v| v.round() as u32),
-        description: str_field(root, "description").map(|s| {
-            if s.chars().count() > 800 {
-                let cut: String = s.chars().take(800).collect();
-                format!("{cut}…")
-            } else {
-                s
-            }
-        }),
+        description: text(root, "description").map(shorten),
         ..TrackDetails::default()
     }
 }
@@ -295,32 +264,20 @@ pub fn read_local_details(path: &Path) -> crate::Result<TrackDetails> {
     d.channels = props.channels();
 
     if let Some(tag) = tagged.primary_tag().or_else(|| tagged.first_tag()) {
-        d.genre = tag
-            .genre()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty());
-        d.release_date = tag.date().map(|dt| dt.year.to_string()).or_else(|| {
-            tag.get_string(ItemKey::Year)
-                .or_else(|| tag.get_string(ItemKey::RecordingDate))
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToOwned::to_owned)
-        });
-        d.label = tag
-            .get_string(ItemKey::Publisher)
-            .or_else(|| tag.get_string(ItemKey::Label))
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToOwned::to_owned);
+        let first = |keys: [ItemKey; 2]| {
+            let mut values = keys.into_iter().filter_map(|key| tag.get_string(key));
+            values.find_map(non_empty)
+        };
+        d.genre = tag.genre().and_then(|genre| non_empty(&genre));
+        d.release_date = tag
+            .date()
+            .map(|date| date.year.to_string())
+            .or_else(|| first([ItemKey::Year, ItemKey::RecordingDate]));
+        d.label = first([ItemKey::Publisher, ItemKey::Label]);
         d.copyright = tag
             .get_string(ItemKey::CopyrightMessage)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToOwned::to_owned);
-        d.description = tag
-            .comment()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty());
+            .and_then(non_empty);
+        d.description = tag.comment().and_then(|comment| non_empty(&comment));
 
         for (key, role) in [
             (ItemKey::Composer, "Composer"),
@@ -346,12 +303,12 @@ pub fn read_local_details(path: &Path) -> crate::Result<TrackDetails> {
     Ok(d)
 }
 
-fn str_field(v: &Value, key: &str) -> Option<String> {
-    v.get(key)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToOwned::to_owned)
+/// Long descriptions would fill the window.
+fn shorten(text: String) -> String {
+    match text.char_indices().nth(800) {
+        Some((end, _)) => format!("{}…", &text[..end]),
+        None => text,
+    }
 }
 
 fn json_u64(v: &Value) -> Option<u64> {

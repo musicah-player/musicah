@@ -10,6 +10,7 @@ pub mod engine;
 pub mod error;
 pub(crate) mod i18n;
 pub(crate) mod import;
+pub(crate) mod json;
 pub(crate) mod library;
 pub(crate) mod links;
 pub(crate) mod logging;

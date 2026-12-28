@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -17,9 +18,11 @@ use lofty::file::TaggedFileExt;
 use ratatui::layout::Rect;
 use ratatui_image::picker::Picker;
 use ratatui_image::protocol::StatefulProtocol;
+use ureq::Agent;
 
 use crate::logging;
 use crate::paths::default_cache_dir;
+use crate::source::http::agent_with_timeout;
 use crate::types::{TrackInfo, TrackRef};
 
 /// Maximum cover image download size (5 MiB).
@@ -400,17 +403,10 @@ pub fn upgrade_ytm_thumbnail_url(url: &str) -> Option<String> {
     Some(format!("{}=w544-h544{rest}", &url[..eq]))
 }
 
-fn cover_agent_config() -> ureq::config::Config {
-    ureq::Agent::config_builder()
-        .tls_config(crate::source::http::tls_config())
-        .timeout_global(Some(FETCH_TIMEOUT))
-        .build()
-}
-
 fn fetch_image_bytes(url: &str) -> crate::Result<Vec<u8>> {
-    let agent = cover_agent_config().new_agent();
+    static AGENT: LazyLock<Agent> = LazyLock::new(|| agent_with_timeout(FETCH_TIMEOUT));
 
-    let response = agent
+    let response = AGENT
         .get(url)
         .call()
         .map_err(|err| crate::Error::Io(std::io::Error::other(format!("cover fetch: {err}"))))?;
@@ -594,15 +590,6 @@ mod tests {
         let img = cache.load_url(url).unwrap();
         assert_eq!(img.width(), 64);
         assert_eq!(img.height(), 64);
-    }
-
-    #[test]
-    fn cover_agent_uses_the_shared_tls_settings() {
-        let cfg = cover_agent_config();
-        assert_eq!(
-            cfg.tls_config().provider(),
-            crate::source::http::tls_config().provider()
-        );
     }
 
     #[test]

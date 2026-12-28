@@ -15,7 +15,9 @@ use crate::source::StreamRefresh;
 use crate::tools;
 use crate::types::{MediaInput, SourceKind, TrackInfo, TrackRef};
 
-use parse::{parse_download_metadata_line, parse_resolved_json, parse_search_json};
+pub(crate) use parse::{artist, cover, parse_search_json, youtube_entry};
+
+use parse::{parse_download_metadata_line, parse_resolved_json};
 use process::{RunOptions, bytes_written, failure, json_output};
 
 /// How long an offline download may go without writing anything. There is no
