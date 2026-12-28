@@ -215,3 +215,12 @@ fn mark_album_saved(state: &mut AppState, album_id: &str, saved: bool) {
         _ => {}
     }
 }
+
+/// Saves the highlighted album, or the one that is open; or removes it.
+pub(in crate::tui) fn toggle_saved(state: &mut AppState, library: &Library) {
+    if state.highlighted_album().is_some() {
+        toggle_highlighted_album_saved(state, library);
+    } else {
+        toggle_album_saved(state, library);
+    }
+}

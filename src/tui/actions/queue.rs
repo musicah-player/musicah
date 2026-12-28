@@ -4,7 +4,7 @@ use crate::i18n;
 use crate::library::Library;
 use crate::tui::library_views::{refresh_playlist_view, reload_playlists};
 use crate::tui::playback::start_track;
-use crate::tui::state::{AppState, NavItem, Pane, UndoAction};
+use crate::tui::state::{AppState, NavItem, Overlay, Pane, UndoAction};
 use crate::types::TrackInfo;
 
 use super::KeyCtx;
@@ -125,4 +125,49 @@ pub(in crate::tui) fn undo_last(state: &mut AppState, library: &Library) {
         }
     };
     state.set_toast(format!("{}: {restored}", t.toast_undone));
+}
+
+/// Adds the selected track or album to the queue: at the end, or right after
+/// the current track.
+pub(in crate::tui) fn enqueue_selected(
+    state: &mut AppState,
+    ctx: &mut KeyCtx<'_>,
+    play_next: bool,
+) {
+    let t = i18n::text(state.language);
+    if let Some(track) = state.selected_track().cloned() {
+        let title = track.title.clone();
+        let prefix = if play_next {
+            state.queue.push_next(track);
+            t.toast_play_next
+        } else {
+            state.queue.push(track);
+            t.toast_queued
+        };
+        state.set_toast(format!("{prefix}: {title}"));
+    } else if let Some(album) = state.highlighted_album() {
+        enqueue_album(state, ctx, album, play_next, false);
+    }
+}
+
+/// Moves the selected entry of the queue one place down (`1`) or up (`-1`).
+pub(in crate::tui) fn move_queue_item(state: &mut AppState, delta: isize) {
+    let from = state.queue_selected;
+    if let Some(to) = from.checked_add_signed(delta)
+        && to < state.queue.len()
+        && state.queue.move_item(from, to)
+    {
+        state.queue_selected = to;
+    }
+}
+
+/// Asks for the name of the playlist to save the queue as.
+pub(in crate::tui) fn request_save_queue(state: &mut AppState) {
+    if state.queue.is_empty() {
+        state.set_toast(i18n::text(state.language).toast_queue_empty);
+    } else {
+        state.overlay = Overlay::SaveQueueAsPlaylist {
+            name: String::new(),
+        };
+    }
 }

@@ -2,24 +2,20 @@
 
 pub(super) mod overlay;
 
-use std::collections::HashSet;
-
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use crate::i18n::{self, Text};
+use crate::i18n;
 use crate::queue::RepeatMode;
-use crate::tui::library_views::go_back;
 use crate::tui::playback::{seek_by, start_track, step_engine_volume, toggle_play};
-use crate::tui::sort::SortKey;
-use crate::tui::state::{ActivityKind, AppState, MainView, Overlay, Pane};
-use crate::tui::worker::Job;
+use crate::tui::state::{AppState, Overlay, Pane};
 
 use super::actions::{
-    KeyCtx, activate_selection, clear_queue, download_selected, enqueue_album, go_to_album,
-    go_to_artist, open_nav_item, open_track_info, remove_selected_playlist_entry,
+    KeyCtx, activate_selection, change_sort, clear_queue, download_selected, enqueue_selected,
+    go_back_or_clear_filter, go_to_album, go_to_artist, move_queue_item, open_filter,
+    open_nav_item, open_playlist_picker, open_track_info, remove_selected_playlist_entry,
     remove_selected_queue_item, reorder_playlist_entry, request_delete_playlist,
-    request_rename_playlist, shuffle_play_selection, switch_language, toggle_album_saved,
-    toggle_favorite_selected, toggle_highlighted_album_saved, undo_last,
+    request_rename_playlist, request_save_queue, scan_music, shuffle_play_selection,
+    switch_language, toggle_favorite_selected, toggle_offline_only, toggle_saved, undo_last,
 };
 use overlay::handle_overlay_key;
 
@@ -109,7 +105,6 @@ fn handle_global_key(key: KeyEvent, state: &mut AppState, ctx: &mut KeyCtx<'_>) 
 
 /// Navigation inside panes and actions on the selected track / list / queue.
 fn handle_list_key(key: KeyEvent, state: &mut AppState, ctx: &mut KeyCtx<'_>) {
-    let t = i18n::text(state.language);
     let library = ctx.library;
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
     match key.code {
@@ -122,103 +117,25 @@ fn handle_list_key(key: KeyEvent, state: &mut AppState, ctx: &mut KeyCtx<'_>) {
         KeyCode::Char('k') | KeyCode::Up => state.move_selection(-1),
         KeyCode::Char('g') => state.jump_top(),
         KeyCode::Char('G') => state.jump_bottom(),
-        KeyCode::Backspace | KeyCode::Esc => {
-            if state.pane == Pane::Main {
-                if state.clear_view_filter() {
-                    state.set_toast(t.toast_filter_cleared);
-                } else {
-                    go_back(ctx.library, state);
-                }
-            }
-        }
+        KeyCode::Backspace | KeyCode::Esc => go_back_or_clear_filter(state, library),
         KeyCode::Enter => activate_selection(state, ctx),
         KeyCode::Char('Z') => shuffle_play_selection(state, ctx),
 
         // Sorting & filtering
-        KeyCode::Char('o') => {
-            let is_album_list = matches!(state.main_view, MainView::AlbumList { .. });
-            if let Some(spec) = state.cycle_sort() {
-                let label = format_sort_toast(spec.key, spec.dir, is_album_list, t);
-                state.set_toast(format!("{}: {label}", t.toast_sort));
-            }
-        }
-        KeyCode::Char('O') => {
-            let is_album_list = matches!(state.main_view, MainView::AlbumList { .. });
-            if let Some(spec) = state.invert_sort() {
-                let label = format_sort_toast(spec.key, spec.dir, is_album_list, t);
-                state.set_toast(format!("{}: {label}", t.toast_sort));
-            }
-        }
-        KeyCode::Char('f') => {
-            if !matches!(state.main_view, MainView::Artist { .. }) {
-                // A view arriving now would change what is being filtered.
-                state.abandon_page();
-                state.pane = Pane::Main;
-                state.overlay = Overlay::FilterList {
-                    query: state.view_filter.clone(),
-                    previous: state.view_filter.clone(),
-                };
-            }
-        }
-        KeyCode::Char('F') => {
-            if !state.offline_only && !state.supports_offline_filter() {
-                state.set_toast(t.toast_offline_unavailable);
-                return;
-            }
-            let enabled = state.toggle_offline_only();
-            state.set_toast(if enabled {
-                t.toast_offline_on
-            } else {
-                t.toast_offline_off
-            });
-        }
+        KeyCode::Char('o') => change_sort(state, AppState::cycle_sort),
+        KeyCode::Char('O') => change_sort(state, AppState::invert_sort),
+        KeyCode::Char('f') => open_filter(state),
+        KeyCode::Char('F') => toggle_offline_only(state),
 
         KeyCode::Char('s') => toggle_favorite_selected(state, library),
         KeyCode::Char('D') => download_selected(state, ctx),
-        KeyCode::Char('b') => {
-            if state.highlighted_album().is_some() {
-                toggle_highlighted_album_saved(state, library);
-            } else {
-                toggle_album_saved(state, library);
-            }
-        }
+        KeyCode::Char('b') => toggle_saved(state, library),
         KeyCode::Char(c @ ('a' | 'A')) if state.pane == Pane::Main => {
-            let play_next = c == 'A';
-            if let Some(track) = state.selected_track().cloned() {
-                let title = track.title.clone();
-                let prefix = if play_next {
-                    state.queue.push_next(track);
-                    t.toast_play_next
-                } else {
-                    state.queue.push(track);
-                    t.toast_queued
-                };
-                state.set_toast(format!("{prefix}: {title}"));
-            } else if let Some(album) = state.highlighted_album() {
-                enqueue_album(state, ctx, album, play_next, false);
-            }
+            enqueue_selected(state, ctx, c == 'A')
         }
         KeyCode::Char('v') => go_to_artist(state, ctx),
         KeyCode::Char('V') => go_to_album(state, ctx),
-        KeyCode::Char('m') => {
-            if let Some(track) = state.selected_track().cloned() {
-                let existing_playlists: HashSet<i64> = state
-                    .playlists
-                    .iter()
-                    .filter(|pl| {
-                        library
-                            .playlist_contains_track(pl.id, &track.track_ref)
-                            .unwrap_or(false)
-                    })
-                    .map(|pl| pl.id)
-                    .collect();
-                state.overlay = Overlay::AddToPlaylist {
-                    track: Box::new(track),
-                    selected: 0,
-                    existing_playlists,
-                };
-            }
-        }
+        KeyCode::Char('m') => open_playlist_picker(state, library),
         KeyCode::Char('n') => {
             state.overlay = Overlay::NewPlaylist {
                 name: String::new(),
@@ -231,12 +148,7 @@ fn handle_list_key(key: KeyEvent, state: &mut AppState, ctx: &mut KeyCtx<'_>) {
                 path: String::new(),
             };
         }
-        KeyCode::Char('R') => {
-            let dir = ctx.config.music_dir.clone();
-            let message = format!("{} {}…", t.busy_scanning, dir.display());
-            let activity = state.begin_activity(ActivityKind::Library, message);
-            ctx.worker.send_for(activity, Job::ScanLocal { dir });
-        }
+        KeyCode::Char('R') => scan_music(state, ctx),
         KeyCode::Char('d') | KeyCode::Delete => match state.pane {
             Pane::Library => request_delete_playlist(state),
             Pane::Main => remove_selected_playlist_entry(state, library),
@@ -248,27 +160,9 @@ fn handle_list_key(key: KeyEvent, state: &mut AppState, ctx: &mut KeyCtx<'_>) {
         KeyCode::Char('c') if state.pane == Pane::Queue => {
             clear_queue(state);
         }
-        KeyCode::Char('w') if state.pane == Pane::Queue => {
-            if state.queue.is_empty() {
-                state.set_toast(t.toast_queue_empty);
-            } else {
-                state.overlay = Overlay::SaveQueueAsPlaylist {
-                    name: String::new(),
-                };
-            }
-        }
-        KeyCode::Char('J') if state.pane == Pane::Queue => {
-            let from = state.queue_selected;
-            if from + 1 < state.queue.len() && state.queue.move_item(from, from + 1) {
-                state.queue_selected = from + 1;
-            }
-        }
-        KeyCode::Char('K') if state.pane == Pane::Queue => {
-            let from = state.queue_selected;
-            if from > 0 && state.queue.move_item(from, from - 1) {
-                state.queue_selected = from - 1;
-            }
-        }
+        KeyCode::Char('w') if state.pane == Pane::Queue => request_save_queue(state),
+        KeyCode::Char('J') if state.pane == Pane::Queue => move_queue_item(state, 1),
+        KeyCode::Char('K') if state.pane == Pane::Queue => move_queue_item(state, -1),
         KeyCode::Char('J') if state.pane == Pane::Main => {
             reorder_playlist_entry(state, library, 1);
         }
@@ -276,20 +170,6 @@ fn handle_list_key(key: KeyEvent, state: &mut AppState, ctx: &mut KeyCtx<'_>) {
             reorder_playlist_entry(state, library, -1);
         }
         _ => {}
-    }
-}
-
-fn format_sort_toast(
-    key: SortKey,
-    dir: crate::tui::sort::SortDir,
-    is_album_list: bool,
-    t: &Text,
-) -> String {
-    let label = key.label(is_album_list, t);
-    if key == SortKey::Default {
-        label.to_string()
-    } else {
-        format!("{label} {}", dir.arrow())
     }
 }
 

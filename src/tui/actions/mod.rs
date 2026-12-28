@@ -4,23 +4,23 @@
 //! they can be tested without a terminal, an engine or other threads.
 
 mod albums;
+mod list;
 mod playlists;
 mod queue;
 mod tracks;
 
-pub(super) use albums::enqueue_album;
-pub(in crate::tui) use albums::{
-    album_queued_toast, enqueue_tracks, toggle_album_saved, toggle_highlighted_album_saved,
-};
-pub(in crate::tui) use playlists::{
+pub(super) use albums::{album_queued_toast, enqueue_tracks, toggle_saved};
+pub(super) use list::{change_sort, go_back_or_clear_filter, open_filter, toggle_offline_only};
+pub(super) use playlists::{
     confirm_delete_playlist, confirm_rename_playlist, confirm_save_queue_as_playlist,
-    create_playlist, remove_selected_playlist_entry, reorder_playlist_entry,
+    create_playlist, open_playlist_picker, remove_selected_playlist_entry, reorder_playlist_entry,
     request_delete_playlist, request_rename_playlist,
 };
-pub(super) use queue::shuffle_play_selection;
-pub(in crate::tui) use queue::{clear_queue, remove_selected_queue_item, undo_last};
-pub(in crate::tui) use tracks::toggle_favorite_selected;
-pub(super) use tracks::{download_selected, go_to_album, go_to_artist};
+pub(super) use queue::{
+    clear_queue, enqueue_selected, move_queue_item, remove_selected_queue_item, request_save_queue,
+    shuffle_play_selection, undo_last,
+};
+pub(super) use tracks::{download_selected, go_to_album, go_to_artist, toggle_favorite_selected};
 
 use crate::config::Config;
 use crate::covers::{CoverLoader, CoverSlot};
@@ -318,6 +318,15 @@ pub(super) fn activate_selection(state: &mut AppState, ctx: &mut KeyCtx<'_>) {
             }
         }
     }
+}
+
+/// Looks for new, changed and deleted files in the music folder.
+pub(in crate::tui) fn scan_music(state: &mut AppState, ctx: &mut KeyCtx<'_>) {
+    let t = i18n::text(state.language);
+    let dir = ctx.config.music_dir.clone();
+    let message = format!("{} {}…", t.busy_scanning, dir.display());
+    let activity = state.begin_activity(ActivityKind::Library, message);
+    ctx.worker.send_for(activity, Job::ScanLocal { dir });
 }
 
 #[cfg(test)]

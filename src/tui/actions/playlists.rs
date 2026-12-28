@@ -1,5 +1,7 @@
 //! Actions on playlists.
 
+use std::collections::HashSet;
+
 use crate::i18n;
 use crate::library::Library;
 use crate::tui::library_views::{
@@ -225,4 +227,26 @@ pub(in crate::tui) fn confirm_save_queue_as_playlist(
         }
         Err(err) => state.set_toast(format!("{}: {err}", t.toast_db_error)),
     }
+}
+
+/// Lets the user choose a playlist for the selected track.
+pub(in crate::tui) fn open_playlist_picker(state: &mut AppState, library: &Library) {
+    let Some(track) = state.selected_track().cloned() else {
+        return;
+    };
+    let existing_playlists: HashSet<i64> = state
+        .playlists
+        .iter()
+        .filter(|pl| {
+            library
+                .playlist_contains_track(pl.id, &track.track_ref)
+                .unwrap_or(false)
+        })
+        .map(|pl| pl.id)
+        .collect();
+    state.overlay = Overlay::AddToPlaylist {
+        track: Box::new(track),
+        selected: 0,
+        existing_playlists,
+    };
 }
