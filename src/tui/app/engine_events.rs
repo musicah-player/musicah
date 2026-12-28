@@ -2,7 +2,6 @@
 
 use std::time::Instant;
 
-use crate::covers::CoverSlot;
 use crate::engine::{Command, Event};
 use crate::logging;
 use crate::source::StreamRefresh;
@@ -62,9 +61,6 @@ impl App {
         self.active_ref = Some(info.track_ref.clone());
         self.mid_refreshes = 0;
         self.last_mid_refresh = None;
-        self.cover_protocols.now_playing = None;
-        self.covers
-            .request_track(CoverSlot::NowPlaying, info.clone());
         // The preload was used, or the engine dropped it.
         self.preload_for = None;
     }

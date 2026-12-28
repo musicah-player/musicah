@@ -16,7 +16,6 @@ use super::text::truncate_chars;
 
 /// Resizable cover art protocols rendered in the TUI.
 pub struct CoverProtocols {
-    pub now_playing: Option<StatefulProtocol>,
     pub preview: Option<StatefulProtocol>,
     pub preview_title: Option<String>,
     pub preview_subtitle: Option<String>,
@@ -27,7 +26,6 @@ pub struct CoverProtocols {
 impl Default for CoverProtocols {
     fn default() -> Self {
         Self {
-            now_playing: None,
             preview: None,
             preview_title: None,
             preview_subtitle: None,

@@ -248,15 +248,6 @@ impl App {
 
     fn on_cover(&mut self, loaded: CoverLoaded) {
         match loaded.slot {
-            CoverSlot::NowPlaying => {
-                if self
-                    .active_ref
-                    .as_ref()
-                    .is_some_and(|r| CoverKey::Track(r.clone()) == loaded.key)
-                {
-                    self.cover_protocols.now_playing = loaded.protocol;
-                }
-            }
             CoverSlot::Preview => {
                 if self.last_preview_key.as_ref() == Some(&loaded.key) {
                     self.cover_protocols.preview = loaded.protocol;

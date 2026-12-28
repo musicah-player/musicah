@@ -36,8 +36,6 @@ const DISK_CACHE_MAX: u64 = 200 * 1024 * 1024;
 /// Which UI region requested a cover image.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CoverSlot {
-    /// Small square cover in the Now Playing panel.
-    NowPlaying,
     /// Resizable square preview cover under the Queue when scrolling tracks.
     Preview,
     /// Large square cover inside the Track Info modal.
@@ -248,9 +246,8 @@ impl CoverLoader {
                         insert_job(&mut latest, next);
                     }
 
-                    // Process NowPlaying & Detail before Preview so playback
-                    // and open modals stay crisp first.
-                    for slot in [CoverSlot::NowPlaying, CoverSlot::Detail, CoverSlot::Preview] {
+                    // An open window is what the user is looking at.
+                    for slot in [CoverSlot::Detail, CoverSlot::Preview] {
                         let Some(job) = latest.remove(&slot) else {
                             continue;
                         };
