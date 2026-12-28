@@ -110,4 +110,8 @@ jobs:
           # The part of the changelog about this version.
           awk -v title="## $version" 'index($0, title) == 1 { on = 1; next } /^## / { on = 0 } on' CHANGELOG.md > notes.md
           test -s notes.md || { echo "CHANGELOG.md says nothing about $version"; exit 1; }
+          # A draft left by an earlier run is replaced; a published release never is.
+          if [ "$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft)" = true ]; then
+            gh release delete "$GITHUB_REF_NAME" --yes
+          fi
           gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "musicah $version" --notes-file notes.md dist/*
