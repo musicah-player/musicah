@@ -6,7 +6,6 @@
 
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::time::Instant;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
@@ -33,7 +32,7 @@ use super::views::{
 };
 use super::worker::{Job, Worker};
 use super::{
-    PlayControl, attach_stored_gain, seek_by, set_toast, start_track, step_engine_volume,
+    PlayControl, attach_stored_gain, seek_by, start_track, step_engine_volume,
     toggle_play,
 };
 
@@ -47,7 +46,6 @@ pub(super) struct KeyCtx<'a> {
     pub cover_protocols: &'a mut CoverProtocols,
     pub config: &'a Config,
     pub play_ctrl: &'a mut PlayControl,
-    pub toast_until: &'a mut Option<Instant>,
     pub session_language_override: &'a mut Option<Language>,
 }
 
@@ -116,10 +114,7 @@ fn handle_global_key(key: KeyEvent, state: &mut AppState, ctx: &mut KeyCtx<'_>) 
                 RepeatMode::All => t.repeat_all,
                 RepeatMode::One => t.repeat_one,
             };
-            set_toast(
-                state,
-                ctx.toast_until,
-                format!("{}: {mode_str}", t.toast_repeat),
+            state.set_toast(format!("{}: {mode_str}", t.toast_repeat),
             );
         }
         KeyCode::Char('z') => {
@@ -127,19 +122,13 @@ fn handle_global_key(key: KeyEvent, state: &mut AppState, ctx: &mut KeyCtx<'_>) 
             state.queue.set_shuffle(next);
             state.queue_selected = state.queue.current_index().unwrap_or(0);
             let label = if next { t.on } else { t.off };
-            set_toast(
-                state,
-                ctx.toast_until,
-                format!("{}: {label}", t.toast_shuffle),
+            state.set_toast(format!("{}: {label}", t.toast_shuffle),
             );
         }
         KeyCode::Char('M') => {
             state.show_meters = !state.show_meters;
             let label = if state.show_meters { t.on } else { t.off };
-            set_toast(
-                state,
-                ctx.toast_until,
-                format!("{}: {label}", t.toast_meters),
+            state.set_toast(format!("{}: {label}", t.toast_meters),
             );
         }
         _ => return false,
@@ -155,7 +144,7 @@ fn handle_list_key(key: KeyEvent, state: &mut AppState, ctx: &mut KeyCtx<'_>) {
     match key.code {
         KeyCode::Char('d') if ctrl => state.move_selection(10),
         KeyCode::Char('u') if ctrl => state.move_selection(-10),
-        KeyCode::Char('u') => undo_last(state, library, ctx.toast_until),
+        KeyCode::Char('u') => undo_last(state, library),
         KeyCode::PageDown => state.move_selection(10),
         KeyCode::PageUp => state.move_selection(-10),
         KeyCode::Char('j') | KeyCode::Down => state.move_selection(1),
@@ -165,7 +154,7 @@ fn handle_list_key(key: KeyEvent, state: &mut AppState, ctx: &mut KeyCtx<'_>) {
         KeyCode::Backspace | KeyCode::Esc => {
             if state.pane == Pane::Main {
                 if state.clear_view_filter() {
-                    set_toast(state, ctx.toast_until, t.toast_filter_cleared);
+                    state.set_toast(t.toast_filter_cleared);
                 } else {
                     go_back(ctx.library, state);
                 }
@@ -179,14 +168,14 @@ fn handle_list_key(key: KeyEvent, state: &mut AppState, ctx: &mut KeyCtx<'_>) {
             let is_album_list = matches!(state.main_view, MainView::AlbumList { .. });
             if let Some(spec) = state.cycle_sort() {
                 let label = format_sort_toast(spec.key, spec.dir, is_album_list, t);
-                set_toast(state, ctx.toast_until, format!("{}: {label}", t.toast_sort));
+                state.set_toast(format!("{}: {label}", t.toast_sort));
             }
         }
         KeyCode::Char('O') => {
             let is_album_list = matches!(state.main_view, MainView::AlbumList { .. });
             if let Some(spec) = state.invert_sort() {
                 let label = format_sort_toast(spec.key, spec.dir, is_album_list, t);
-                set_toast(state, ctx.toast_until, format!("{}: {label}", t.toast_sort));
+                state.set_toast(format!("{}: {label}", t.toast_sort));
             }
         }
         KeyCode::Char('f') => {
@@ -202,14 +191,11 @@ fn handle_list_key(key: KeyEvent, state: &mut AppState, ctx: &mut KeyCtx<'_>) {
         }
         KeyCode::Char('F') => {
             if !state.offline_only && !state.supports_offline_filter() {
-                set_toast(state, ctx.toast_until, t.toast_offline_unavailable);
+                state.set_toast(t.toast_offline_unavailable);
                 return;
             }
             let enabled = state.toggle_offline_only();
-            set_toast(
-                state,
-                ctx.toast_until,
-                if enabled {
+            state.set_toast(if enabled {
                     t.toast_offline_on
                 } else {
                     t.toast_offline_off
@@ -217,13 +203,13 @@ fn handle_list_key(key: KeyEvent, state: &mut AppState, ctx: &mut KeyCtx<'_>) {
             );
         }
 
-        KeyCode::Char('s') => toggle_favorite_selected(state, library, ctx.toast_until),
+        KeyCode::Char('s') => toggle_favorite_selected(state, library),
         KeyCode::Char('D') => download_selected(state, ctx),
         KeyCode::Char('b') => {
             if highlighted_album(state).is_some() {
-                toggle_highlighted_album_saved(state, library, ctx.toast_until);
+                toggle_highlighted_album_saved(state, library);
             } else {
-                toggle_album_saved(state, library, ctx.toast_until);
+                toggle_album_saved(state, library);
             }
         }
         KeyCode::Char(c @ ('a' | 'A')) if state.pane == Pane::Main => {
@@ -237,7 +223,7 @@ fn handle_list_key(key: KeyEvent, state: &mut AppState, ctx: &mut KeyCtx<'_>) {
                     state.queue.push(track);
                     t.toast_queued
                 };
-                set_toast(state, ctx.toast_until, format!("{prefix}: {title}"));
+                state.set_toast(format!("{prefix}: {title}"));
             } else if let Some(album) = highlighted_album(state) {
                 enqueue_album(state, ctx, album, play_next, false);
             }
@@ -283,18 +269,18 @@ fn handle_list_key(key: KeyEvent, state: &mut AppState, ctx: &mut KeyCtx<'_>) {
         }
         KeyCode::Char('d') | KeyCode::Delete => match state.pane {
             Pane::Library => request_delete_playlist(state),
-            Pane::Main => remove_selected_playlist_entry(state, library, ctx.toast_until),
-            Pane::Queue => remove_selected_queue_item(state, ctx.toast_until),
+            Pane::Main => remove_selected_playlist_entry(state, library),
+            Pane::Queue => remove_selected_queue_item(state),
         },
         KeyCode::Char('x') if state.pane == Pane::Queue => {
-            remove_selected_queue_item(state, ctx.toast_until);
+            remove_selected_queue_item(state);
         }
         KeyCode::Char('c') if state.pane == Pane::Queue => {
-            clear_queue(state, ctx.toast_until);
+            clear_queue(state);
         }
         KeyCode::Char('w') if state.pane == Pane::Queue => {
             if state.queue.is_empty() {
-                set_toast(state, ctx.toast_until, t.toast_queue_empty);
+                state.set_toast(t.toast_queue_empty);
             } else {
                 state.overlay = Overlay::SaveQueueAsPlaylist {
                     name: String::new(),
@@ -314,10 +300,10 @@ fn handle_list_key(key: KeyEvent, state: &mut AppState, ctx: &mut KeyCtx<'_>) {
             }
         }
         KeyCode::Char('J') if state.pane == Pane::Main => {
-            reorder_playlist_entry(state, library, ctx.toast_until, 1);
+            reorder_playlist_entry(state, library, 1);
         }
         KeyCode::Char('K') if state.pane == Pane::Main => {
-            reorder_playlist_entry(state, library, ctx.toast_until, -1);
+            reorder_playlist_entry(state, library, -1);
         }
         _ => {}
     }
@@ -377,7 +363,6 @@ pub(super) fn request_rename_playlist(state: &mut AppState) {
 pub(super) fn reorder_playlist_entry(
     state: &mut AppState,
     library: &Library,
-    toast_until: &mut Option<Instant>,
     delta: isize,
 ) {
     let t = i18n::text(state.language);
@@ -385,7 +370,7 @@ pub(super) fn reorder_playlist_entry(
         return;
     };
     if !state.is_natural_playlist_order() {
-        set_toast(state, toast_until, t.toast_playlist_reorder_blocked);
+        state.set_toast(t.toast_playlist_reorder_blocked);
         return;
     }
     let len = state.main_len();
@@ -413,13 +398,13 @@ pub(super) fn reorder_playlist_entry(
     match library.move_playlist_position(pid, from_pos, to_pos) {
         Ok(true) => {
             if let Err(err) = refresh_playlist_view(library, state) {
-                set_toast(state, toast_until, format!("{}: {err}", t.toast_db_error));
+                state.set_toast(format!("{}: {err}", t.toast_db_error));
             } else {
                 state.main_selected = to.min(state.main_len().saturating_sub(1));
             }
         }
         Ok(false) => {}
-        Err(err) => set_toast(state, toast_until, format!("{}: {err}", t.toast_db_error)),
+        Err(err) => state.set_toast(format!("{}: {err}", t.toast_db_error)),
     }
 }
 
@@ -437,18 +422,12 @@ fn shuffle_play_selection(state: &mut AppState, ctx: &mut KeyCtx<'_>) {
                 Ok(tracks) => {
                     let infos: Vec<TrackInfo> = tracks.into_iter().map(|tr| tr.info).collect();
                     if let Some(first) = state.replace_queue_shuffled(infos) {
-                        set_toast(
-                            state,
-                            ctx.toast_until,
-                            format!("{}: {}", t.toast_shuffle_playing, pl.name),
+                        state.set_toast(format!("{}: {}", t.toast_shuffle_playing, pl.name),
                         );
                         start_track(library, ctx.worker, state, ctx.play_ctrl, first);
                     }
                 }
-                Err(err) => set_toast(
-                    state,
-                    ctx.toast_until,
-                    format!("{}: {err}", t.toast_db_error),
+                Err(err) => state.set_toast(format!("{}: {err}", t.toast_db_error),
                 ),
             }
         }
@@ -462,7 +441,7 @@ fn shuffle_play_selection(state: &mut AppState, ctx: &mut KeyCtx<'_>) {
                 return;
             }
             if let Some(first) = state.replace_queue_shuffled(all) {
-                set_toast(state, ctx.toast_until, t.toast_shuffle_playing);
+                state.set_toast(t.toast_shuffle_playing);
                 start_track(library, ctx.worker, state, ctx.play_ctrl, first);
             }
         }
@@ -476,10 +455,7 @@ fn switch_language(state: &mut AppState, ctx: &mut KeyCtx<'_>) {
     *ctx.session_language_override = Some(next_lang);
     state.retitle_standard_views();
     let nt = i18n::text(next_lang);
-    set_toast(
-        state,
-        ctx.toast_until,
-        format!("{}: {}", nt.toast_language_changed, next_lang.native_name()),
+    state.set_toast(format!("{}: {}", nt.toast_language_changed, next_lang.native_name()),
     );
 }
 
@@ -488,7 +464,7 @@ fn open_track_info(state: &mut AppState, ctx: &mut KeyCtx<'_>) {
     let t = i18n::text(state.language);
     let status = ctx.engine.status();
     let Some(mut track) = state.inspectable_track(status.track.as_ref()).cloned() else {
-        set_toast(state, ctx.toast_until, t.toast_no_track_selected);
+        state.set_toast(t.toast_no_track_selected);
         return;
     };
     let stored = ctx.library.get_track(&track.track_ref).ok().flatten();
@@ -511,7 +487,6 @@ fn open_track_info(state: &mut AppState, ctx: &mut KeyCtx<'_>) {
 pub(super) fn toggle_favorite_selected(
     state: &mut AppState,
     library: &Library,
-    toast_until: &mut Option<Instant>,
 ) {
     let t = i18n::text(state.language);
     let Some(track) = state.selected_track().cloned() else {
@@ -520,22 +495,16 @@ pub(super) fn toggle_favorite_selected(
     match library.toggle_favorite(&track) {
         Ok(true) => {
             state.favorite_refs.insert(track.track_ref.clone());
-            set_toast(
-                state,
-                toast_until,
-                format!("{}: {}", t.toast_saved_favorite, track.title),
+            state.set_toast(format!("{}: {}", t.toast_saved_favorite, track.title),
             );
         }
         Ok(false) => {
             state.favorite_refs.remove(&track.track_ref);
-            set_toast(
-                state,
-                toast_until,
-                format!("{}: {}", t.toast_removed_favorite, track.title),
+            state.set_toast(format!("{}: {}", t.toast_removed_favorite, track.title),
             );
             refresh_favorites_view(library, state);
         }
-        Err(err) => set_toast(state, toast_until, format!("{}: {err}", t.toast_db_error)),
+        Err(err) => state.set_toast(format!("{}: {err}", t.toast_db_error)),
     }
 }
 
@@ -545,22 +514,22 @@ fn download_selected(state: &mut AppState, ctx: &mut KeyCtx<'_>) {
         return;
     };
     match &track.track_ref {
-        TrackRef::Local(_) => set_toast(state, ctx.toast_until, t.toast_already_local),
-        TrackRef::Http(_) => set_toast(state, ctx.toast_until, t.toast_download_unsupported),
+        TrackRef::Local(_) => state.set_toast(t.toast_already_local),
+        TrackRef::Http(_) => state.set_toast(t.toast_download_unsupported),
         TrackRef::YouTube(_) | TrackRef::SoundCloud(_) => {
             let already_on_disk = state
                 .downloaded_refs
                 .get(&track.track_ref)
                 .is_some_and(|p| p.is_file());
             if already_on_disk {
-                set_toast(state, ctx.toast_until, t.toast_already_downloaded);
+                state.set_toast(t.toast_already_downloaded);
                 return;
             }
             state.downloaded_refs.remove(&track.track_ref);
             attach_stored_gain(ctx.library, &mut track, None);
             match ctx.downloader.enqueue(track.clone()) {
                 EnqueueResult::AlreadyQueued => {
-                    set_toast(state, ctx.toast_until, t.toast_already_queued_dl);
+                    state.set_toast(t.toast_already_queued_dl);
                 }
                 EnqueueResult::Enqueued => {
                     if state.pending_downloads.is_empty() {
@@ -570,10 +539,7 @@ fn download_selected(state: &mut AppState, ctx: &mut KeyCtx<'_>) {
                     }
                     state.pending_downloads.insert(track.track_ref.clone());
                     state.download_batch_total += 1;
-                    set_toast(
-                        state,
-                        ctx.toast_until,
-                        format!("{}: {}", t.toast_download_queued, track.title),
+                    state.set_toast(format!("{}: {}", t.toast_download_queued, track.title),
                     );
                 }
             }
@@ -585,7 +551,6 @@ fn download_selected(state: &mut AppState, ctx: &mut KeyCtx<'_>) {
 pub(super) fn toggle_album_saved(
     state: &mut AppState,
     library: &Library,
-    toast_until: &mut Option<Instant>,
 ) {
     let t = i18n::text(state.language);
     let MainView::TrackList {
@@ -612,9 +577,9 @@ pub(super) fn toggle_album_saved(
                 t.toast_removed_album
             };
             let msg = format!("{prefix}: {}", updated.title);
-            set_toast(state, toast_until, msg);
+            state.set_toast(msg);
         }
-        Err(err) => set_toast(state, toast_until, format!("{}: {err}", t.toast_db_error)),
+        Err(err) => state.set_toast(format!("{}: {err}", t.toast_db_error)),
     }
 }
 
@@ -634,7 +599,6 @@ pub(super) fn request_delete_playlist(state: &mut AppState) {
 pub(super) fn confirm_delete_playlist(
     state: &mut AppState,
     library: &Library,
-    toast_until: &mut Option<Instant>,
     id: i64,
     name: &str,
 ) {
@@ -646,13 +610,10 @@ pub(super) fn confirm_delete_playlist(
             if was_visible {
                 load_favorites_view(library, state);
             }
-            set_toast(
-                state,
-                toast_until,
-                format!("{}: {name}", t.toast_playlist_deleted),
+            state.set_toast(format!("{}: {name}", t.toast_playlist_deleted),
             );
         }
-        Err(err) => set_toast(state, toast_until, format!("{}: {err}", t.toast_db_error)),
+        Err(err) => state.set_toast(format!("{}: {err}", t.toast_db_error)),
     }
 }
 
@@ -662,7 +623,6 @@ pub(super) fn confirm_delete_playlist(
 pub(super) fn remove_selected_playlist_entry(
     state: &mut AppState,
     library: &Library,
-    toast_until: &mut Option<Instant>,
 ) {
     let t = i18n::text(state.language);
     let Some(pid) = state.current_playlist_id() else {
@@ -680,7 +640,7 @@ pub(super) fn remove_selected_playlist_entry(
         Ok(true) => {
             reload_playlists(library, state);
             if let Err(err) = refresh_playlist_view(library, state) {
-                set_toast(state, toast_until, format!("{}: {err}", t.toast_db_error));
+                state.set_toast(format!("{}: {err}", t.toast_db_error));
                 return;
             }
             let msg = format!(
@@ -692,14 +652,14 @@ pub(super) fn remove_selected_playlist_entry(
                 position,
                 track: Box::new(info),
             });
-            set_toast(state, toast_until, msg);
+            state.set_toast(msg);
         }
         Ok(false) => {}
-        Err(err) => set_toast(state, toast_until, format!("{}: {err}", t.toast_db_error)),
+        Err(err) => state.set_toast(format!("{}: {err}", t.toast_db_error)),
     }
 }
 
-pub(super) fn remove_selected_queue_item(state: &mut AppState, toast_until: &mut Option<Instant>) {
+pub(super) fn remove_selected_queue_item(state: &mut AppState) {
     let t = i18n::text(state.language);
     let index = state.queue_selected;
     if let Some((track, was_current)) = state.queue.remove_keep_playing(index) {
@@ -713,24 +673,21 @@ pub(super) fn remove_selected_queue_item(state: &mut AppState, toast_until: &mut
             track: Box::new(track),
             was_current,
         });
-        set_toast(state, toast_until, msg);
+        state.set_toast(msg);
     }
 }
 
-pub(super) fn clear_queue(state: &mut AppState, toast_until: &mut Option<Instant>) {
+pub(super) fn clear_queue(state: &mut AppState) {
     let t = i18n::text(state.language);
     if state.queue.is_empty() {
-        set_toast(state, toast_until, t.toast_queue_empty);
+        state.set_toast(t.toast_queue_empty);
         return;
     }
     let cleared = Box::new(state.queue.clone());
     state.queue.clear_keep_playing();
     state.queue_selected = 0;
     state.push_undo(UndoAction::QueueCleared(cleared));
-    set_toast(
-        state,
-        toast_until,
-        format!("{} ({})", t.toast_queue_cleared, t.undo_suffix),
+    state.set_toast(format!("{} ({})", t.toast_queue_cleared, t.undo_suffix),
     );
 }
 
@@ -738,12 +695,11 @@ pub(super) fn clear_queue(state: &mut AppState, toast_until: &mut Option<Instant
 pub(super) fn undo_last(
     state: &mut AppState,
     library: &Library,
-    toast_until: &mut Option<Instant>,
 ) {
     let t = i18n::text(state.language);
     let restored = match state.undo.pop() {
         None => {
-            set_toast(state, toast_until, t.toast_nothing_to_undo);
+            state.set_toast(t.toast_nothing_to_undo);
             return;
         }
         Some(UndoAction::QueueRemoved {
@@ -772,7 +728,7 @@ pub(super) fn undo_last(
                     position,
                     track,
                 });
-                set_toast(state, toast_until, format!("{}: {err}", t.toast_db_error));
+                state.set_toast(format!("{}: {err}", t.toast_db_error));
                 return;
             }
             reload_playlists(library, state);
@@ -782,10 +738,7 @@ pub(super) fn undo_last(
             track.title
         }
     };
-    set_toast(
-        state,
-        toast_until,
-        format!("{}: {restored}", t.toast_undone),
+    state.set_toast(format!("{}: {restored}", t.toast_undone),
     );
 }
 
@@ -799,7 +752,6 @@ fn types_text(key: KeyEvent) -> bool {
 fn handle_overlay_key(key: KeyEvent, state: &mut AppState, ctx: &mut KeyCtx<'_>) {
     let t = i18n::text(state.language);
     let library = ctx.library;
-    let toast_until = &mut *ctx.toast_until;
     if !types_text(key) {
         return;
     }
@@ -807,7 +759,7 @@ fn handle_overlay_key(key: KeyEvent, state: &mut AppState, ctx: &mut KeyCtx<'_>)
     match &mut state.overlay {
         Overlay::None => {}
         Overlay::ConfirmDeletePlaylist { .. } => {
-            handle_confirm_delete_key(key, state, library, toast_until);
+            handle_confirm_delete_key(key, state, library);
         }
         Overlay::Search {
             query,
@@ -835,7 +787,7 @@ fn handle_overlay_key(key: KeyEvent, state: &mut AppState, ctx: &mut KeyCtx<'_>)
                 state.overlay = Overlay::None;
                 state.remember_search(&q);
                 if !q.is_empty() {
-                    run_search(state, library, ctx.worker, toast_until, q, selected_mode);
+                    run_search(state, library, ctx.worker, q, selected_mode);
                 }
             }
             _ => {}
@@ -851,7 +803,7 @@ fn handle_overlay_key(key: KeyEvent, state: &mut AppState, ctx: &mut KeyCtx<'_>)
                 let add_track = add_track.take();
                 state.overlay = Overlay::None;
                 if !clean.is_empty() {
-                    create_playlist(state, library, toast_until, &clean, add_track.as_deref());
+                    create_playlist(state, library, &clean, add_track.as_deref());
                 }
             }
             _ => {}
@@ -867,7 +819,7 @@ fn handle_overlay_key(key: KeyEvent, state: &mut AppState, ctx: &mut KeyCtx<'_>)
                 let clean = name.trim().to_string();
                 state.overlay = Overlay::None;
                 if !clean.is_empty() {
-                    confirm_rename_playlist(state, library, toast_until, pid, &clean);
+                    confirm_rename_playlist(state, library, pid, &clean);
                 }
             }
             _ => {}
@@ -882,7 +834,7 @@ fn handle_overlay_key(key: KeyEvent, state: &mut AppState, ctx: &mut KeyCtx<'_>)
                 let clean = name.trim().to_string();
                 state.overlay = Overlay::None;
                 if !clean.is_empty() {
-                    confirm_save_queue_as_playlist(state, library, toast_until, &clean);
+                    confirm_save_queue_as_playlist(state, library, &clean);
                 }
             }
             _ => {}
@@ -993,10 +945,10 @@ fn handle_overlay_key(key: KeyEvent, state: &mut AppState, ctx: &mut KeyCtx<'_>)
                                     t.toast_added_to_playlist, pl.name, track.title
                                 )
                             };
-                            set_toast(state, toast_until, msg);
+                            state.set_toast(msg);
                         }
                         Err(err) => {
-                            set_toast(state, toast_until, format!("{}: {err}", t.toast_db_error));
+                            state.set_toast(format!("{}: {err}", t.toast_db_error));
                         }
                     }
                 }
@@ -1042,7 +994,6 @@ fn handle_overlay_key(key: KeyEvent, state: &mut AppState, ctx: &mut KeyCtx<'_>)
 pub(super) fn create_playlist(
     state: &mut AppState,
     library: &Library,
-    toast_until: &mut Option<Instant>,
     name: &str,
     first_track: Option<&TrackInfo>,
 ) {
@@ -1061,13 +1012,12 @@ pub(super) fn create_playlist(
         }
         (Ok(()), None) => format!("{}: {name}", t.toast_playlist_created),
     };
-    set_toast(state, toast_until, msg);
+    state.set_toast(msg);
 }
 
 pub(super) fn confirm_rename_playlist(
     state: &mut AppState,
     library: &Library,
-    toast_until: &mut Option<Instant>,
     id: i64,
     new_name: &str,
 ) {
@@ -1076,26 +1026,22 @@ pub(super) fn confirm_rename_playlist(
         Ok(true) => {
             reload_playlists(library, state);
             state.retitle_playlist(id, &playlist_title(new_name));
-            set_toast(
-                state,
-                toast_until,
-                format!("{}: {new_name}", t.toast_playlist_renamed),
+            state.set_toast(format!("{}: {new_name}", t.toast_playlist_renamed),
             );
         }
         Ok(false) => {}
-        Err(err) => set_toast(state, toast_until, format!("{}: {err}", t.toast_db_error)),
+        Err(err) => state.set_toast(format!("{}: {err}", t.toast_db_error)),
     }
 }
 
 pub(super) fn confirm_save_queue_as_playlist(
     state: &mut AppState,
     library: &Library,
-    toast_until: &mut Option<Instant>,
     name: &str,
 ) {
     let t = i18n::text(state.language);
     if state.queue.is_empty() {
-        set_toast(state, toast_until, t.toast_queue_empty);
+        state.set_toast(t.toast_queue_empty);
         return;
     }
     match library.create_playlist(name) {
@@ -1104,18 +1050,15 @@ pub(super) fn confirm_save_queue_as_playlist(
             let count = items.len();
             for tr in &items {
                 if let Err(err) = library.add_track_to_playlist(pid, tr) {
-                    set_toast(state, toast_until, format!("{}: {err}", t.toast_db_error));
+                    state.set_toast(format!("{}: {err}", t.toast_db_error));
                     return;
                 }
             }
             reload_playlists(library, state);
-            set_toast(
-                state,
-                toast_until,
-                format!("{}: \"{name}\" ({})", t.toast_queue_saved, t.tracks(count)),
+            state.set_toast(format!("{}: \"{name}\" ({})", t.toast_queue_saved, t.tracks(count)),
             );
         }
-        Err(err) => set_toast(state, toast_until, format!("{}: {err}", t.toast_db_error)),
+        Err(err) => state.set_toast(format!("{}: {err}", t.toast_db_error)),
     }
 }
 
@@ -1125,7 +1068,6 @@ pub(super) fn handle_confirm_delete_key(
     key: KeyEvent,
     state: &mut AppState,
     library: &Library,
-    toast_until: &mut Option<Instant>,
 ) {
     let Overlay::ConfirmDeletePlaylist { id, name, .. } = &state.overlay else {
         return;
@@ -1134,12 +1076,12 @@ pub(super) fn handle_confirm_delete_key(
     match key.code {
         KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter => {
             state.overlay = Overlay::None;
-            confirm_delete_playlist(state, library, toast_until, id, &name);
+            confirm_delete_playlist(state, library, id, &name);
         }
         KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Char('q') | KeyCode::Esc => {
             state.overlay = Overlay::None;
             let t = i18n::text(state.language);
-            set_toast(state, toast_until, t.toast_delete_cancelled);
+            state.set_toast(t.toast_delete_cancelled);
         }
         _ => {}
     }
@@ -1149,7 +1091,6 @@ fn run_search(
     state: &mut AppState,
     library: &Library,
     worker: &Worker,
-    toast_until: &mut Option<Instant>,
     q: String,
     mode: SearchMode,
 ) {
@@ -1188,10 +1129,7 @@ fn run_search(
                         summaries,
                     );
                     state.pane = Pane::Main;
-                    set_toast(
-                        state,
-                        toast_until,
-                        format!("{}: {count}", t.toast_found_albums),
+                    state.set_toast(format!("{}: {count}", t.toast_found_albums),
                     );
                 }
                 Ok(found) => {
@@ -1202,13 +1140,10 @@ fn run_search(
                         TrackRow::from_library_tracks(found),
                     );
                     state.pane = Pane::Main;
-                    set_toast(
-                        state,
-                        toast_until,
-                        format!("{}: {count}", t.toast_found_tracks_library),
+                    state.set_toast(format!("{}: {count}", t.toast_found_tracks_library),
                     );
                 }
-                Err(err) => set_toast(state, toast_until, format!("{}: {err}", t.toast_db_error)),
+                Err(err) => state.set_toast(format!("{}: {err}", t.toast_db_error)),
             }
         }
         SearchMode::YouTubeMusicAlbums => {
@@ -1268,10 +1203,7 @@ fn open_nav_item(state: &mut AppState, ctx: &mut KeyCtx<'_>, item: NavItem) {
         NavItem::Playlist(pl) => match open_playlist_view(library, state, &pl) {
             Ok(()) => state.pane = Pane::Main,
             Err(err) => {
-                set_toast(
-                    state,
-                    ctx.toast_until,
-                    format!("{}: {err}", t.toast_db_error),
+                state.set_toast(format!("{}: {err}", t.toast_db_error),
                 );
             }
         },
@@ -1427,7 +1359,6 @@ pub(super) fn enqueue_tracks(state: &mut AppState, tracks: Vec<TrackInfo>, play_
 
 pub(super) fn album_queued_toast(
     state: &mut AppState,
-    toast_until: &mut Option<Instant>,
     title: &str,
     count: usize,
     play_next: bool,
@@ -1438,10 +1369,7 @@ pub(super) fn album_queued_toast(
     } else {
         t.toast_album_queued
     };
-    set_toast(
-        state,
-        toast_until,
-        format!("{prefix}: {title} ({})", t.tracks(count)),
+    state.set_toast(format!("{prefix}: {title} ({})", t.tracks(count)),
     );
 }
 
@@ -1467,16 +1395,13 @@ fn enqueue_album(
             let count = tracks.len();
             if shuffle_play {
                 if let Some(first) = state.replace_queue_shuffled(tracks) {
-                    set_toast(
-                        state,
-                        ctx.toast_until,
-                        format!("{}: {}", t.toast_shuffle_playing, info.title),
+                    state.set_toast(format!("{}: {}", t.toast_shuffle_playing, info.title),
                     );
                     start_track(ctx.library, ctx.worker, state, ctx.play_ctrl, first);
                 }
             } else {
                 enqueue_tracks(state, tracks, play_next);
-                album_queued_toast(state, ctx.toast_until, &info.title, count, play_next);
+                album_queued_toast(state, &info.title, count, play_next);
             }
         }
         None => {
@@ -1503,7 +1428,6 @@ fn enqueue_album(
 pub(super) fn toggle_highlighted_album_saved(
     state: &mut AppState,
     library: &Library,
-    toast_until: &mut Option<Instant>,
 ) {
     let t = i18n::text(state.language);
     let Some((info, tracks)) = highlighted_album(state) else {
@@ -1520,7 +1444,7 @@ pub(super) fn toggle_highlighted_album_saved(
         library.upsert_album(&album, tracks.as_deref().unwrap_or(&[]))
     };
     if let Err(err) = result {
-        set_toast(state, toast_until, format!("{}: {err}", t.toast_db_error));
+        state.set_toast(format!("{}: {err}", t.toast_db_error));
         return;
     }
     mark_album_saved(state, &info.id, new_saved);
@@ -1529,7 +1453,7 @@ pub(super) fn toggle_highlighted_album_saved(
     } else {
         t.toast_removed_album
     };
-    set_toast(state, toast_until, format!("{prefix}: {}", info.title));
+    state.set_toast(format!("{prefix}: {}", info.title));
 }
 
 /// Updates the saved flag of an album everywhere it is shown; un-saving in
@@ -1589,7 +1513,7 @@ fn go_to_artist(state: &mut AppState, ctx: &mut KeyCtx<'_>) {
         .and_then(|tr| tr.artist)
         .filter(|a| !a.trim().is_empty())
     else {
-        set_toast(state, ctx.toast_until, t.toast_no_artist_info);
+        state.set_toast(t.toast_no_artist_info);
         return;
     };
     let message = format!("{} {name}…", t.busy_finding_artist);
@@ -1601,11 +1525,11 @@ fn go_to_artist(state: &mut AppState, ctx: &mut KeyCtx<'_>) {
 fn go_to_album(state: &mut AppState, ctx: &mut KeyCtx<'_>) {
     let t = i18n::text(state.language);
     let Some(track) = go_to_source(state, ctx) else {
-        set_toast(state, ctx.toast_until, t.toast_no_album_info);
+        state.set_toast(t.toast_no_album_info);
         return;
     };
     let Some(title) = track.album.clone().filter(|a| !a.trim().is_empty()) else {
-        set_toast(state, ctx.toast_until, t.toast_no_album_info);
+        state.set_toast(t.toast_no_album_info);
         return;
     };
     let message = format!("{} {title}…", t.busy_finding_album);
@@ -1667,14 +1591,13 @@ mod tests {
             Overlay::ConfirmDeletePlaylist { id: pid, .. } if pid == id
         ));
         // Unrelated keys keep the dialog open and delete nothing.
-        let mut toast = None;
-        handle_confirm_delete_key(key(KeyCode::Char('x')), &mut state, &library, &mut toast);
+        handle_confirm_delete_key(key(KeyCode::Char('x')), &mut state, &library);
         assert!(matches!(
             state.overlay,
             Overlay::ConfirmDeletePlaylist { .. }
         ));
 
-        handle_confirm_delete_key(key(KeyCode::Esc), &mut state, &library, &mut toast);
+        handle_confirm_delete_key(key(KeyCode::Esc), &mut state, &library);
         assert_eq!(state.overlay, Overlay::None);
         assert_eq!(library.list_playlists().unwrap().len(), 1);
     }
@@ -1692,8 +1615,7 @@ mod tests {
         select_playlist_nav(&mut state, id);
 
         request_delete_playlist(&mut state);
-        let mut toast = None;
-        handle_confirm_delete_key(key(KeyCode::Char('y')), &mut state, &library, &mut toast);
+        handle_confirm_delete_key(key(KeyCode::Char('y')), &mut state, &library);
 
         assert_eq!(state.overlay, Overlay::None);
         assert!(library.list_playlists().unwrap().is_empty());
@@ -1722,8 +1644,7 @@ mod tests {
         }
         state.pane = Pane::Main;
         state.main_selected = 0; // visually "C", stored at position 2
-        let mut toast = None;
-        remove_selected_playlist_entry(&mut state, &library, &mut toast);
+        remove_selected_playlist_entry(&mut state, &library);
 
         let left: Vec<String> = library
             .list_playlist_tracks(id)
@@ -1746,8 +1667,7 @@ mod tests {
         );
         state.pane = Pane::Main;
         state.nav_selected = 0; // Favorites highlighted in the nav pane
-        let mut toast = None;
-        toggle_favorite_selected(&mut state, &library, &mut toast);
+        toggle_favorite_selected(&mut state, &library);
 
         assert_eq!(state.track_list_kind(), Some(&TrackListKind::Results));
         assert!(!state.is_favorite(&track.track_ref));
@@ -1761,8 +1681,7 @@ mod tests {
         }
         load_favorites_view(&library, &mut state);
         state.pane = Pane::Main;
-        let mut toast = None;
-        toggle_favorite_selected(&mut state, &library, &mut toast);
+        toggle_favorite_selected(&mut state, &library);
         assert_eq!(state.main_len(), 1);
         assert_eq!(state.track_list_kind(), Some(&TrackListKind::Favorites));
     }
@@ -1779,8 +1698,7 @@ mod tests {
             saved: false,
         };
         state.enter_album(album.clone(), vec![yt("hzRltUL5M3k", "Change")]);
-        let mut toast = None;
-        toggle_album_saved(&mut state, &library, &mut toast);
+        toggle_album_saved(&mut state, &library);
 
         assert!(matches!(
             state.track_list_kind(),
@@ -1854,8 +1772,7 @@ mod tests {
             }],
         );
         state.pane = Pane::Main;
-        let mut toast = None;
-        toggle_highlighted_album_saved(&mut state, &library, &mut toast);
+        toggle_highlighted_album_saved(&mut state, &library);
 
         let (stored, tracks) = library.get_album(&cached.id).unwrap().unwrap();
         assert!(stored.saved);
@@ -1878,8 +1795,7 @@ mod tests {
             .unwrap();
         load_saved_albums_view(&library, &mut state);
         state.pane = Pane::Main;
-        let mut toast = None;
-        toggle_highlighted_album_saved(&mut state, &library, &mut toast);
+        toggle_highlighted_album_saved(&mut state, &library);
         assert_eq!(state.main_len(), 1);
         assert_eq!(library.list_saved_albums().unwrap().len(), 1);
     }
@@ -1905,8 +1821,7 @@ mod tests {
         state.push_view(MainView::artist(page));
         state.pane = Pane::Main;
         assert!(highlighted_album(&state).is_some());
-        let mut toast = None;
-        toggle_highlighted_album_saved(&mut state, &library, &mut toast);
+        toggle_highlighted_album_saved(&mut state, &library);
         assert!(
             library
                 .list_saved_albums()
@@ -1933,8 +1848,7 @@ mod tests {
         state.pane = Pane::Main;
 
         // Rename updates both DB and visible title.
-        let mut toast = None;
-        confirm_rename_playlist(&mut state, &library, &mut toast, pid, "Renamed");
+        confirm_rename_playlist(&mut state, &library, pid, "Renamed");
         assert_eq!(library.list_playlists().unwrap()[0].name, "Renamed");
         if let MainView::TrackList { title, .. } = &state.main_view {
             assert_eq!(title, "☰ Renamed");
@@ -1944,7 +1858,7 @@ mod tests {
 
         // Reorder works in natural order.
         state.main_selected = 0;
-        reorder_playlist_entry(&mut state, &library, &mut toast, 1);
+        reorder_playlist_entry(&mut state, &library, 1);
         assert_eq!(state.main_selected, 1);
         let stored_titles: Vec<String> = library
             .list_playlist_tracks(pid)
@@ -1956,7 +1870,7 @@ mod tests {
 
         // Reorder is blocked when sorted.
         state.cycle_sort();
-        reorder_playlist_entry(&mut state, &library, &mut toast, -1);
+        reorder_playlist_entry(&mut state, &library, -1);
         assert!(
             state
                 .toast
@@ -1967,7 +1881,7 @@ mod tests {
         // Save queue as playlist persists all queued items.
         state.queue.push(yt("ccccccccccc", "Queued 1"));
         state.queue.push(yt("ddddddddddd", "Queued 2"));
-        confirm_save_queue_as_playlist(&mut state, &library, &mut toast, "From Queue");
+        confirm_save_queue_as_playlist(&mut state, &library, "From Queue");
         let playlists = library.list_playlists().unwrap();
         let created = playlists
             .iter()
@@ -1979,24 +1893,23 @@ mod tests {
     #[test]
     fn queue_removals_and_clear_can_be_undone() {
         let (mut state, library) = setup();
-        let mut toast = None;
         state.replace_queue(vec![yt("a", "A"), yt("b", "B"), yt("c", "C")], 0);
 
-        remove_selected_queue_item(&mut state, &mut toast);
+        remove_selected_queue_item(&mut state);
         assert_eq!(state.queue.peek_next().unwrap().title, "B");
-        clear_queue(&mut state, &mut toast);
+        clear_queue(&mut state);
         assert!(state.queue.is_empty());
 
-        undo_last(&mut state, &library, &mut toast);
+        undo_last(&mut state, &library);
         assert_eq!(state.queue.len(), 2);
-        undo_last(&mut state, &library, &mut toast);
+        undo_last(&mut state, &library);
         assert_eq!(state.queue.len(), 3);
         assert_eq!(state.queue.current().unwrap().title, "A");
-        undo_last(&mut state, &library, &mut toast);
+        undo_last(&mut state, &library);
         assert_eq!(state.toast.as_deref(), Some("Nothing to undo"));
 
         // A new queue makes older queue removals meaningless.
-        clear_queue(&mut state, &mut toast);
+        clear_queue(&mut state);
         state.replace_queue(vec![yt("x", "X")], 0);
         assert!(state.undo.is_empty());
     }
@@ -2004,7 +1917,6 @@ mod tests {
     #[test]
     fn removed_playlist_entry_returns_to_its_place() {
         let (mut state, library) = setup();
-        let mut toast = None;
         let id = library.create_playlist("Mix").unwrap();
         for tr in [yt("a", "A"), yt("b", "B"), yt("c", "C")] {
             library.add_track_to_playlist(id, &tr).unwrap();
@@ -2015,9 +1927,9 @@ mod tests {
         state.pane = Pane::Main;
         state.main_selected = 1;
 
-        remove_selected_playlist_entry(&mut state, &library, &mut toast);
+        remove_selected_playlist_entry(&mut state, &library);
         assert_eq!(state.main_len(), 2);
-        undo_last(&mut state, &library, &mut toast);
+        undo_last(&mut state, &library);
         let titles: Vec<String> = state
             .current_track_infos()
             .into_iter()
@@ -2029,11 +1941,9 @@ mod tests {
     #[test]
     fn new_playlist_can_start_with_a_track() {
         let (mut state, library) = setup();
-        let mut toast = None;
         create_playlist(
             &mut state,
             &library,
-            &mut toast,
             "Fresh",
             Some(&yt("a", "A")),
         );
@@ -2059,7 +1969,7 @@ mod tests {
         state.apply_view_transform();
         assert_eq!(state.main_len(), 1);
 
-        toggle_album_saved(&mut state, &library, &mut None);
+        toggle_album_saved(&mut state, &library);
 
         let (_, stored) = library.get_album(&album.id).unwrap().expect("album");
         assert_eq!(stored.len(), 2);
@@ -2081,20 +1991,20 @@ mod tests {
         open_playlist_view(&library, &mut state, &pl).unwrap();
         state.pane = Pane::Main;
 
-        remove_selected_playlist_entry(&mut state, &library, &mut None);
+        remove_selected_playlist_entry(&mut state, &library);
         state.push_view(MainView::track_list(
             "Album",
             TrackListKind::Results,
             Vec::new(),
         ));
-        undo_last(&mut state, &library, &mut None);
+        undo_last(&mut state, &library);
         go_back(&library, &mut state);
         assert_eq!(
             state.selected_row().unwrap().info.title,
             "B",
             "same row as before"
         );
-        remove_selected_playlist_entry(&mut state, &library, &mut None);
+        remove_selected_playlist_entry(&mut state, &library);
 
         let left: Vec<String> = library
             .list_playlist_tracks(id)

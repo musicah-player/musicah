@@ -6,7 +6,7 @@
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::catalog::{AlbumWithTracks, ArtistPage, ArtistSummary};
 use crate::config::SearchSource;
@@ -526,6 +526,8 @@ pub enum Overlay {
 /// Most removals that `u` can take back.
 const MAX_UNDO: usize = 20;
 
+const TOAST_DURATION: Duration = Duration::from_secs(4);
+
 /// What happens to a background activity, and to its result, when the user
 /// opens another view in the meantime.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -616,6 +618,7 @@ pub struct AppState {
     /// What is going on with `starting`.
     pub starting_message: Option<String>,
     pub toast: Option<String>,
+    toast_until: Option<Instant>,
     pub should_quit: bool,
 }
 
@@ -656,6 +659,7 @@ impl AppState {
             starting_message: None,
             starting: None,
             toast: None,
+            toast_until: None,
             should_quit: false,
         };
         state.rebuild_nav();
@@ -727,6 +731,23 @@ impl AppState {
     pub fn abandon_play(&mut self) {
         self.activities
             .retain(|activity| activity.kind != ActivityKind::Play);
+    }
+
+    pub fn set_toast(&mut self, message: impl Into<String>) {
+        self.set_toast_for(message, TOAST_DURATION);
+    }
+
+    pub fn set_toast_for(&mut self, message: impl Into<String>, duration: Duration) {
+        self.toast = Some(message.into());
+        self.toast_until = Some(Instant::now() + duration);
+    }
+
+    /// Hides the toast when its time is over.
+    pub fn expire_toast(&mut self, now: Instant) {
+        if self.toast_until.is_some_and(|until| now >= until) {
+            self.toast = None;
+            self.toast_until = None;
+        }
     }
 
     /// The latest activity in progress.

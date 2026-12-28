@@ -54,7 +54,6 @@ use worker::{ArtistMore, Job, JobResult, NotFoundKind, Reply, Worker};
 
 const ACTIVE_TICK_RATE: Duration = Duration::from_millis(50);
 const IDLE_TICK_RATE: Duration = Duration::from_millis(250);
-const DEFAULT_TOAST_DURATION: Duration = Duration::from_secs(4);
 const FAILURE_TOAST_DURATION: Duration = Duration::from_secs(8);
 /// Unplayable tracks skipped in a row before giving up.
 const MAX_SKIPPED_FAILURES: usize = 5;
@@ -402,7 +401,6 @@ pub fn run() -> ExitCode {
     let mut meters = MeterState::default();
     // Next track last sent for preloading (pre-resolve, then engine Preload).
     let mut preload_for: Option<TrackRef> = None;
-    let mut toast_until: Option<Instant> = None;
     let mut last_download_error: Option<String> = None;
 
     if let Some(err) = config_error {
@@ -410,7 +408,7 @@ pub fn run() -> ExitCode {
         let reason = err.to_string();
         let reason = reason.lines().next().unwrap_or_default();
         let msg = format!("{}: {reason}", t.toast_config_ignored);
-        set_toast_for(&mut state, &mut toast_until, msg, FAILURE_TOAST_DURATION);
+        state.set_toast_for(msg, FAILURE_TOAST_DURATION);
     }
 
     while !state.should_quit {
@@ -488,7 +486,7 @@ pub fn run() -> ExitCode {
                     if consecutive_mid_refreshes < config.stream_resolve_attempts {
                         consecutive_mid_refreshes += 1;
                         last_mid_refresh = Some(Instant::now());
-                        set_toast(&mut state, &mut toast_until, t.toast_refreshing_stream);
+                        state.set_toast(t.toast_refreshing_stream);
                         worker.send(Job::RefreshExpired {
                             generation: play_ctrl.generation,
                             track_ref,
@@ -509,7 +507,6 @@ pub fn run() -> ExitCode {
                                 &worker,
                                 &mut state,
                                 &mut play_ctrl,
-                                &mut toast_until,
                             );
                         }
                         None => logging::warn("engine", "a track no longer wanted did not load"),
@@ -520,7 +517,7 @@ pub fn run() -> ExitCode {
                     play_ctrl.broken = true;
                     if play_ctrl.pending.is_none() {
                         let msg = format!("{}: {message}", t.toast_audio_error);
-                        set_toast(&mut state, &mut toast_until, msg);
+                        state.set_toast(msg);
                     }
                 }
                 Event::SeekFailed(message) => {
@@ -565,7 +562,6 @@ pub fn run() -> ExitCode {
                             &worker,
                             &mut state,
                             &mut play_ctrl,
-                            &mut toast_until,
                         );
                     }
                 }
@@ -580,13 +576,10 @@ pub fn run() -> ExitCode {
                     }
                 }
                 JobResult::Refreshed(Ok(())) => {
-                    set_toast(&mut state, &mut toast_until, t.toast_stream_refreshed);
+                    state.set_toast(t.toast_stream_refreshed);
                 }
                 JobResult::Refreshed(Err(err)) => {
-                    set_toast(
-                        &mut state,
-                        &mut toast_until,
-                        format!("{}: {err}", t.toast_refresh_failed),
+                    state.set_toast(format!("{}: {err}", t.toast_refresh_failed),
                     );
                 }
                 JobResult::SongsFound {
@@ -598,10 +591,7 @@ pub fn run() -> ExitCode {
                     let title = format!("{} — {query}", mode.label(state.language));
                     state.show_tracks(title, TrackListKind::Results, TrackRow::from_infos(tracks));
                     state.pane = Pane::Main;
-                    set_toast(
-                        &mut state,
-                        &mut toast_until,
-                        format!("{}: {count}", t.toast_found_tracks),
+                    state.set_toast(format!("{}: {count}", t.toast_found_tracks),
                     );
                 }
                 JobResult::AlbumListFound { query, albums } => {
@@ -621,10 +611,7 @@ pub fn run() -> ExitCode {
                     );
                     state.show_albums(title, AlbumListKind::Results, summaries);
                     state.pane = Pane::Main;
-                    set_toast(
-                        &mut state,
-                        &mut toast_until,
-                        format!("{}: {count}", t.toast_found_albums),
+                    state.set_toast(format!("{}: {count}", t.toast_found_albums),
                     );
                 }
                 JobResult::AlbumFetched(full) => {
@@ -646,10 +633,7 @@ pub fn run() -> ExitCode {
                     );
                     state.show_artists(title, ArtistListKind::Results, artists);
                     state.pane = Pane::Main;
-                    set_toast(
-                        &mut state,
-                        &mut toast_until,
-                        format!("{}: {count}", t.toast_found_artists),
+                    state.set_toast(format!("{}: {count}", t.toast_found_artists),
                     );
                 }
                 JobResult::ArtistFetched(page) => {
@@ -674,7 +658,7 @@ pub fn run() -> ExitCode {
                             // Give the "Show all" row back.
                             state.update_artist_page(&artist_id, section, |_| {});
                             logging::warn("worker", &msg);
-                            set_toast(&mut state, &mut toast_until, msg);
+                            state.set_toast(msg);
                             continue;
                         }
                     };
@@ -716,10 +700,7 @@ pub fn run() -> ExitCode {
                     let count = full.tracks.len();
                     if shuffle_play {
                         if let Some(first) = state.replace_queue_shuffled(full.tracks) {
-                            set_toast(
-                                &mut state,
-                                &mut toast_until,
-                                format!("{}: {}", t.toast_shuffle_playing, album.title),
+                            state.set_toast(format!("{}: {}", t.toast_shuffle_playing, album.title),
                             );
                             start_track(&library, &worker, &mut state, &mut play_ctrl, first);
                         }
@@ -727,7 +708,6 @@ pub fn run() -> ExitCode {
                         keys::enqueue_tracks(&mut state, full.tracks, play_next);
                         keys::album_queued_toast(
                             &mut state,
-                            &mut toast_until,
                             &album.title,
                             count,
                             play_next,
@@ -739,7 +719,7 @@ pub fn run() -> ExitCode {
                         NotFoundKind::Artist => t.toast_artist_not_found,
                         NotFoundKind::Album => t.toast_album_not_found,
                     };
-                    set_toast(&mut state, &mut toast_until, msg);
+                    state.set_toast(msg);
                 }
                 JobResult::TrackDetailsFetched { track_ref, details } => {
                     if let Overlay::TrackInfo {
@@ -769,7 +749,7 @@ pub fn run() -> ExitCode {
                     if errors > 0 {
                         msg.push_str(&format!(" ({errors} {})", t.toast_scan_errors));
                     }
-                    set_toast(&mut state, &mut toast_until, msg);
+                    state.set_toast(msg);
                 }
                 JobResult::PlaylistImported {
                     id,
@@ -789,11 +769,11 @@ pub fn run() -> ExitCode {
                         t.tracks(tracks),
                         t.toast_imported_skipped
                     );
-                    set_toast(&mut state, &mut toast_until, msg);
+                    state.set_toast(msg);
                 }
                 JobResult::Error(msg) => {
                     logging::warn("worker", &msg);
-                    set_toast(&mut state, &mut toast_until, msg);
+                    state.set_toast(msg);
                 }
             }
         }
@@ -861,7 +841,7 @@ pub fn run() -> ExitCode {
                                 t.toast_download_done_many, t.toast_scan_errors
                             )
                         };
-                        set_toast(&mut state, &mut toast_until, msg);
+                        state.set_toast(msg);
                         state.download_batch_total = 0;
                         state.download_batch_done = 0;
                         state.download_batch_failed = 0;
@@ -880,10 +860,7 @@ pub fn run() -> ExitCode {
                 ToolEvent::InstallFailed(reason) => format!("{}: {reason}", t.tools_failed),
                 ToolEvent::RolledBack(version) => format!("{} {version}", t.tools_rolled_back),
             };
-            set_toast_for(
-                &mut state,
-                &mut toast_until,
-                message,
+            state.set_toast_for(message,
                 FAILURE_TOAST_DURATION,
             );
         }
@@ -987,12 +964,7 @@ pub fn run() -> ExitCode {
             }
         }
 
-        if let Some(until) = toast_until
-            && Instant::now() >= until
-        {
-            state.toast = None;
-            toast_until = None;
-        }
+        state.expire_toast(Instant::now());
 
         // 3. Publish MPRIS state, update live meters, sync preview cover, and draw frame.
         let mut status = engine.status();
@@ -1093,7 +1065,6 @@ pub fn run() -> ExitCode {
                         cover_protocols: &mut cover_protocols,
                         config: &config,
                         play_ctrl: &mut play_ctrl,
-                        toast_until: &mut toast_until,
                         session_language_override: &mut session_language_override,
                     };
                     handle_key(key, &mut state, &mut ctx);
@@ -1238,7 +1209,6 @@ fn apply_failure_outcome(
     worker: &Worker,
     state: &mut AppState,
     play_ctrl: &mut PlayControl,
-    toast_until: &mut Option<Instant>,
 ) {
     let t = i18n::text(state.language);
     match outcome {
@@ -1286,7 +1256,7 @@ fn apply_failure_outcome(
                 Some(next) => start_track(library, worker, state, play_ctrl, next),
                 None => play_ctrl.failures = 0,
             }
-            set_toast_for(state, toast_until, toast, FAILURE_TOAST_DURATION);
+            state.set_toast_for(toast, FAILURE_TOAST_DURATION);
         }
     }
 }
@@ -1366,20 +1336,6 @@ fn step_engine_volume(engine: &Engine, delta_pct: i32) {
     let current = engine.status().volume;
     let pct = ((current * 100.0).round() as i32 + delta_pct).clamp(0, 100);
     engine.send(Command::SetVolume(pct as f32 / 100.0));
-}
-
-fn set_toast(state: &mut AppState, until: &mut Option<Instant>, msg: impl Into<String>) {
-    set_toast_for(state, until, msg, DEFAULT_TOAST_DURATION);
-}
-
-fn set_toast_for(
-    state: &mut AppState,
-    until: &mut Option<Instant>,
-    msg: impl Into<String>,
-    duration: Duration,
-) {
-    state.toast = Some(msg.into());
-    *until = Some(Instant::now() + duration);
 }
 
 /// Restores terminal alternate screen and raw mode even on panic.
