@@ -17,10 +17,10 @@ use crate::source::ytdlp::YtDlp;
 use crate::types::{GainOrigin, TrackInfo, TrackRef};
 use crate::{Error, Result};
 
-/// Maximum number of characters for the `"Artist - Title"` portion of a
-/// filename before appending ` [id8].ext`. Keeps filenames comfortably below
-/// the 255-byte POSIX limit even with multibyte UTF-8 characters.
+/// Limits for the `"Artist - Title"` part of a file name. File systems allow
+/// 255 bytes (or UTF-16 units) in total, ` [id8].ext` included.
 const MAX_BASE_CHARS: usize = 120;
+const MAX_BASE_BYTES: usize = 230;
 
 /// Successful offline download ready to be registered in the SQLite library.
 #[derive(Clone, Debug, PartialEq)]
@@ -255,7 +255,7 @@ pub fn build_filename_stem(info: &TrackInfo) -> String {
         (None, true) => "track".to_string(),
     };
 
-    let base = truncate_chars_trim(&base, MAX_BASE_CHARS);
+    let base = truncate_name(&base);
     let base = if base.is_empty() {
         "track".to_string()
     } else {
@@ -319,8 +319,14 @@ fn sanitize_extension(ext: &str) -> String {
         .collect()
 }
 
-fn truncate_chars_trim(s: &str, max_chars: usize) -> String {
-    let mut out: String = s.chars().take(max_chars).collect();
+fn truncate_name(name: &str) -> String {
+    let mut out = String::new();
+    for ch in name.chars().take(MAX_BASE_CHARS) {
+        if out.len() + ch.len_utf8() > MAX_BASE_BYTES {
+            break;
+        }
+        out.push(ch);
+    }
     while out.ends_with([' ', '.']) {
         out.pop();
     }
@@ -438,5 +444,18 @@ mod tests {
         )
         .unwrap_err();
         assert!(matches!(err, Error::Unsupported(_)));
+    }
+
+    #[test]
+    fn long_names_fit_the_file_system_in_every_script() {
+        for letter in ['a', '\u{e8}', '\u{97f3}', '\u{1f3b5}'] {
+            let info = TrackInfo::new(
+                TrackRef::YouTube("dQw4w9WgXcQ".into()),
+                letter.to_string().repeat(300),
+            );
+            let name = build_filename(&info, "webm");
+            assert!(name.len() <= 255, "{letter}: {} bytes", name.len());
+            assert!(name.ends_with(" [dQw4w9Wg].webm"), "{name}");
+        }
     }
 }
