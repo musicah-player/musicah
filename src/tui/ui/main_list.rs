@@ -17,7 +17,7 @@ use crate::types::TrackRef;
 
 use super::meters::{MeterState, draw_meter_bar};
 use super::now_playing::draw_now_playing;
-use super::rows::{DownloadMark, format_album_row, format_artist_row, format_track_row};
+use super::rows::{DownloadMark, draw_rows, format_album_row, format_artist_row, format_track_row};
 use super::style::{MUTED, NOTICE};
 use super::text::truncate_chars;
 use super::{draw_hrule, draw_section_header};
@@ -87,6 +87,16 @@ fn draw_main_list(frame: &mut Frame<'_>, area: Rect, state: &AppState, status: &
     }
 }
 
+fn download_mark(state: &AppState, track_ref: &TrackRef) -> DownloadMark {
+    if state.is_downloading(track_ref) {
+        DownloadMark::Pending
+    } else if state.is_downloaded(track_ref) {
+        DownloadMark::Downloaded
+    } else {
+        DownloadMark::None
+    }
+}
+
 /// The heading and rows of the current main view.
 fn draw_main_rows(
     frame: &mut Frame<'_>,
@@ -120,37 +130,24 @@ fn draw_main_rows(
                 draw_empty_message(frame, layout[1], &empty_view_message(state, t));
                 return;
             }
-            let items: Vec<ListItem<'_>> = {
-                let sel_idx = state.main_selected.min(track_rows.len() - 1);
-                track_rows
-                    .iter()
-                    .map(|row| &row.info)
-                    .enumerate()
-                    .map(|(i, track)| {
-                        let dl_mark = if state.is_downloading(&track.track_ref) {
-                            DownloadMark::Pending
-                        } else if state.is_downloaded(&track.track_ref) {
-                            DownloadMark::Downloaded
-                        } else {
-                            DownloadMark::None
-                        };
-                        format_track_row(
-                            track,
-                            list_w,
-                            state.is_favorite(&track.track_ref),
-                            dl_mark,
-                            playing_ref == Some(&track.track_ref),
-                            i == sel_idx,
-                            active,
-                        )
-                    })
-                    .collect()
-            };
-
-            let list = List::new(items);
-            let mut list_state = ListState::default();
-            list_state.select(Some(state.main_selected.min(track_rows.len() - 1)));
-            frame.render_stateful_widget(list, layout[1], &mut list_state);
+            draw_rows(
+                frame,
+                layout[1],
+                track_rows.len(),
+                state.main_selected,
+                |i, selected| {
+                    let track = &track_rows[i].info;
+                    format_track_row(
+                        track,
+                        list_w,
+                        state.is_favorite(&track.track_ref),
+                        download_mark(state, &track.track_ref),
+                        playing_ref == Some(&track.track_ref),
+                        selected,
+                        active,
+                    )
+                },
+            );
         }
         MainView::AlbumList { title, albums, .. } => {
             let right_hdr = format_view_meta_right(state, &albums.len().to_string(), false, t);
@@ -160,28 +157,17 @@ fn draw_main_rows(
                 draw_empty_message(frame, layout[1], &empty_view_message(state, t));
                 return;
             }
-            let items: Vec<ListItem<'_>> = {
-                let sel_idx = state.main_selected.min(albums.len() - 1);
-                albums
-                    .iter()
-                    .enumerate()
-                    .map(|(i, al)| {
-                        format_album_row(
-                            &al.info,
-                            al.tracks.as_ref().map(Vec::len),
-                            list_w,
-                            i == sel_idx,
-                            active,
-                            t,
-                        )
-                    })
-                    .collect()
-            };
-
-            let list = List::new(items);
-            let mut list_state = ListState::default();
-            list_state.select(Some(state.main_selected.min(albums.len() - 1)));
-            frame.render_stateful_widget(list, layout[1], &mut list_state);
+            draw_rows(
+                frame,
+                layout[1],
+                albums.len(),
+                state.main_selected,
+                |i, selected| {
+                    let album = &albums[i];
+                    let tracks = album.tracks.as_ref().map(Vec::len);
+                    format_album_row(&album.info, tracks, list_w, selected, active, t)
+                },
+            );
         }
         MainView::ArtistList { title, artists, .. } => {
             let right_hdr = format_view_meta_right(state, &artists.len().to_string(), false, t);
@@ -190,25 +176,17 @@ fn draw_main_rows(
                 draw_empty_message(frame, layout[1], &empty_view_message(state, t));
                 return;
             }
-            let items: Vec<ListItem<'_>> = {
-                let sel_idx = state.main_selected.min(artists.len() - 1);
-                artists
-                    .iter()
-                    .enumerate()
-                    .map(|(i, ar)| {
-                        format_artist_row(
-                            &ar.name,
-                            ar.subtitle.as_deref().unwrap_or(""),
-                            list_w,
-                            i == sel_idx,
-                            active,
-                        )
-                    })
-                    .collect()
-            };
-            let mut list_state = ListState::default();
-            list_state.select(Some(state.main_selected.min(artists.len() - 1)));
-            frame.render_stateful_widget(List::new(items), layout[1], &mut list_state);
+            draw_rows(
+                frame,
+                layout[1],
+                artists.len(),
+                state.main_selected,
+                |i, selected| {
+                    let artist = &artists[i];
+                    let detail = artist.subtitle.as_deref().unwrap_or("");
+                    format_artist_row(&artist.name, detail, list_w, selected, active)
+                },
+            );
         }
         MainView::Artist {
             page,
@@ -244,24 +222,15 @@ fn draw_main_rows(
                     selected_display = Some(items.len());
                 }
                 let item = match entry {
-                    ArtistEntry::Song(track) => {
-                        let dl_mark = if state.is_downloading(&track.track_ref) {
-                            DownloadMark::Pending
-                        } else if state.is_downloaded(&track.track_ref) {
-                            DownloadMark::Downloaded
-                        } else {
-                            DownloadMark::None
-                        };
-                        format_track_row(
-                            track,
-                            list_w,
-                            state.is_favorite(&track.track_ref),
-                            dl_mark,
-                            playing_ref == Some(&track.track_ref),
-                            is_sel,
-                            active,
-                        )
-                    }
+                    ArtistEntry::Song(track) => format_track_row(
+                        track,
+                        list_w,
+                        state.is_favorite(&track.track_ref),
+                        download_mark(state, &track.track_ref),
+                        playing_ref == Some(&track.track_ref),
+                        is_sel,
+                        active,
+                    ),
                     ArtistEntry::Album { info, .. } => {
                         format_album_row(info, None, list_w, is_sel, active, t)
                     }

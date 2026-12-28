@@ -1,8 +1,12 @@
 //! One line of a list for each kind of item.
 
+use std::ops::Range;
+
+use ratatui::Frame;
+use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::ListItem;
+use ratatui::widgets::{List, ListItem};
 
 use crate::catalog::{is_lossless_local, is_soundcloud_preview};
 use crate::i18n::Text;
@@ -37,6 +41,28 @@ fn selection_prefix(is_sel: bool, active: bool) -> Span<'static> {
 }
 
 /// A name with a dim right-aligned detail (artists, "Show all" rows).
+/// Draws a list of `count` rows around the selected one. Only the rows that fit
+/// are built, so the cost does not depend on how long the list is.
+pub(super) fn draw_rows(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    count: usize,
+    selected: usize,
+    row: impl Fn(usize, bool) -> ListItem<'static>,
+) {
+    let selected = selected.min(count.saturating_sub(1));
+    let rows = visible_rows(count, selected, usize::from(area.height));
+    let items = rows.map(|i| row(i, i == selected));
+    frame.render_widget(List::new(items), area);
+}
+
+/// The rows to show so that the selected one is on screen: the first ones as
+/// long as it is among them, then the ones that end with it.
+fn visible_rows(count: usize, selected: usize, height: usize) -> Range<usize> {
+    let first = (selected + 1).saturating_sub(height);
+    first..(first + height).min(count)
+}
+
 pub(super) fn format_artist_row(
     name: &str,
     detail: &str,
@@ -229,5 +255,21 @@ pub(super) fn track_quality_badge(track: &TrackInfo) -> (&'static str, Color) {
         TrackRef::SoundCloud(_) if is_soundcloud_preview(track) => ("SC 30s", Color::Yellow),
         TrackRef::SoundCloud(_) => ("SC", Color::Yellow),
         TrackRef::Http(_) => ("HTTP", Color::DarkGray),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_rows_on_screen_are_built_and_the_selected_one_is_among_them() {
+        assert_eq!(visible_rows(100, 0, 10), 0..10);
+        assert_eq!(visible_rows(100, 9, 10), 0..10);
+        assert_eq!(visible_rows(100, 10, 10), 1..11);
+        assert_eq!(visible_rows(100, 99, 10), 90..100);
+        assert_eq!(visible_rows(3, 2, 10), 0..3);
+        assert!(visible_rows(3, 2, 0).is_empty());
+        assert!(visible_rows(0, 0, 10).is_empty());
     }
 }
