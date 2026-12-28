@@ -53,8 +53,8 @@ say_setup() {
       E_REPO='musicah non è ancora pubblicato: indica da dove scaricarlo con MUSICAH_URL.'
       E_CURL='Serve curl oppure wget.'; E_SHA='Serve sha256sum oppure shasum.'
       E_DOWNLOAD='Download non riuscito:'; E_CHECK='Il file scaricato non corrisponde al suo SHA-256: non installo nulla.'
-      E_LIBS='Mancano queste librerie, installale e riprova:'; E_WRITE='Non riesco a scrivere in' ;;
-      E_GLIBC="Questo sistema è troppo vecchio: serve glibc"
+      E_LIBS='Mancano queste librerie, installale e riprova:'; E_WRITE='Non riesco a scrivere in'
+      E_GLIBC='Questo sistema è troppo vecchio: serve almeno glibc' ;;
     *)
       T_TAGLINE='YouTube Music, SoundCloud and your files, in the terminal'
       T_SYSTEM='System'; T_DOWNLOAD='Downloading musicah'; T_CHECK='File verified (SHA-256)'
@@ -65,8 +65,8 @@ say_setup() {
       E_REPO='musicah is not published yet: set MUSICAH_URL to say where to download it from.'
       E_CURL='curl or wget is needed.'; E_SHA='sha256sum or shasum is needed.'
       E_DOWNLOAD='Download failed:'; E_CHECK='The downloaded file does not match its SHA-256: nothing was installed.'
-      E_LIBS='These libraries are missing, install them and try again:'; E_WRITE='Cannot write to' ;;
-      E_GLIBC="This system is too old: it needs glibc"
+      E_LIBS='These libraries are missing, install them and try again:'; E_WRITE='Cannot write to'
+      E_GLIBC='This system is too old: it needs at least glibc' ;;
   esac
 }
 
