@@ -76,3 +76,15 @@ YouTube or SoundCloud; their names belong to their owners. It relies on
 interfaces that can change at any time, so online playback may stop working
 until an update. You are responsible for respecting the terms of the services
 you use and the rights of the artists.
+
+## License
+
+Copyright (C) 2026 Cumulo
+
+musicah is free software: you can use, study, share and change it under the
+terms of the [GNU General Public License](LICENSE), version 3 or later. If you
+distribute a modified version, its source code must be available under the
+same terms. It comes with no warranty.
+
+`vendor/symphonia-format-mkv` is a patched copy of a Symphonia crate and keeps
+its own license, the MPL 2.0.
