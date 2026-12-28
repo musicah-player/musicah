@@ -29,7 +29,7 @@ fn until_ended(events: &Receiver<Event>) -> Vec<Event> {
     let mut seen = Vec::new();
     loop {
         match events.recv_timeout(Duration::from_secs(10)).expect("engine event") {
-            Event::Error(e) => panic!("engine error: {e}"),
+            Event::Error(e) | Event::LoadFailed { message: e, .. } => panic!("engine error: {e}"),
             Event::Ended => return seen,
             ev => seen.push(ev),
         }
@@ -104,7 +104,7 @@ fn status_follows_the_gapless_switch() {
                 assert_eq!(info.title, "B");
                 break;
             }
-            Event::Error(e) | Event::PreloadFailed { message: e, .. } => panic!("{e}"),
+            Event::Error(e) | Event::LoadFailed { message: e, .. } | Event::PreloadFailed { message: e, .. } => panic!("{e}"),
             Event::Ended => panic!("ended instead of advancing"),
             _ => {}
         }
@@ -169,7 +169,7 @@ fn loudness_is_measured_for_tracks_without_gain() {
     assert!(!until_ended(&events).iter().any(|e| matches!(e, Event::LoudnessMeasured { .. })));
 
     // A seek makes the measurement partial: it is dropped.
-    engine.send(Command::Load { request: Box::new(local(path, "seeked")), paused: true });
+    engine.send(Command::Load { id: 0, request: Box::new(local(path, "seeked")), paused: true });
     engine.send(Command::Seek(Duration::from_secs(1)));
     engine.send(Command::Play);
     assert!(!until_ended(&events).iter().any(|e| matches!(e, Event::LoudnessMeasured { .. })));

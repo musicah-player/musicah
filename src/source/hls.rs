@@ -91,7 +91,9 @@ pub fn parse_playlist(text: &str, base_url: &str) -> Result<Playlist> {
     if segments.is_empty() {
         return Err(Error::Media("HLS playlist without segments".into()));
     }
-    Ok(Playlist { init, segments, duration: Duration::from_secs_f64(seconds) })
+    let duration = Duration::try_from_secs_f64(seconds)
+        .map_err(|_| Error::Media("invalid HLS segment durations".into()))?;
+    Ok(Playlist { init, segments, duration })
 }
 
 /// Value of `NAME=value` or `NAME="value"` in an attribute list.
@@ -280,6 +282,9 @@ https://cdn.example/t/aac_96k/x/data002.m4s?expires=1&Policy=p
         let ok = parse_playlist(&format!("#EXTM3U\n#EXT-X-KEY:METHOD=NONE\n{body}#EXT-X-ENDLIST"), "http://h/x.m3u8");
         assert!(ok.is_ok());
         assert!(matches!(parse_playlist("hello", "http://h/x"), Err(Error::Media(_))));
+        let endless = body.replace("#EXTINF:1,", "#EXTINF:1e300,");
+        let endless = parse_playlist(&format!("#EXTM3U\n{endless}#EXT-X-ENDLIST"), "http://h/x.m3u8");
+        assert!(matches!(endless, Err(Error::Media(_))));
     }
 
     #[test]

@@ -24,9 +24,16 @@ pub trait NetSource: Send + Sync {
     fn ready_ahead(&self, min: u64) -> bool;
     /// True while the URL is expired and no new one was given yet.
     fn expired(&self) -> bool;
+    /// Calls `notify` every time the URL expires, at once if it already has.
+    fn on_expired(&self, notify: Box<dyn Fn() + Send>);
     /// Resumes an expired source with a new URL for the same media, keeping
     /// what was already downloaded.
     fn refresh(&self, stream: HttpStream);
+    /// Gives up on an expired source: reads past its buffer now fail.
+    fn give_up(&self, reason: String);
+    /// Makes pending and future reads fail at once.
+    fn close(&self);
+    fn closed(&self) -> bool;
 }
 
 /// Handle to give an expired stream a new URL, usable from any thread.
@@ -41,6 +48,11 @@ impl StreamRefresh {
     /// Resumes the download with `stream` (same media, new URL/headers).
     pub fn refresh(&self, stream: HttpStream) {
         self.0.refresh(stream);
+    }
+
+    /// No new URL can be had: playback ends when the buffer does.
+    pub fn give_up(&self, reason: impl Into<String>) {
+        self.0.give_up(reason.into());
     }
 }
 

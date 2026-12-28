@@ -5,10 +5,12 @@
 //! local folder scans, and playlist imports) run off the UI thread so the
 //! interface stays responsive at all times.
 //!
-//! Two threads run the same code on separate queues, so slow background work
-//! never delays what the user is waiting for:
-//! - **interactive**: play a track, renew an expired stream, search songs;
-//! - **background**: pre-resolve the next track, albums, scans, imports.
+//! Four threads run the same code on separate queues, so that slow work never
+//! delays what the user is waiting for:
+//! - **playback**: play a track, renew an expired stream;
+//! - **browsing**: searches, albums, artists, track details;
+//! - **preload**: resolve the next track in advance;
+//! - **library**: folder scans and playlist imports.
 //!
 //! They share the cache of resolved stream URLs; its lock is never held while
 //! yt-dlp runs.
@@ -196,15 +198,17 @@ pub enum NotFoundKind {
     Album,
 }
 
-/// Resolved stream URLs shared by both worker threads.
+/// Resolved stream URLs shared by the worker threads.
 type Cache = Arc<Mutex<HashMap<TrackRef, ResolvedTrack>>>;
-/// Cached extended track details shared by both worker threads.
+/// Cached extended track details shared by the worker threads.
 type DetailsCache = Arc<Mutex<HashMap<TrackRef, TrackDetails>>>;
 
-/// Handle to the two TUI worker threads.
+/// Handle to the TUI worker threads.
 pub struct Worker {
-    interactive: Sender<Job>,
-    background: Sender<Job>,
+    playback: Sender<Job>,
+    browsing: Sender<Job>,
+    preload: Sender<Job>,
+    library: Sender<Job>,
     rx: Receiver<JobResult>,
     cache: Cache,
     latest_play_generation: Arc<AtomicU64>,
@@ -233,11 +237,15 @@ impl Worker {
             threads.push(thread);
             job_tx
         };
-        let interactive = queue("musicah-tui-interactive");
-        let background = queue("musicah-tui-background");
+        let playback = queue("musicah-playback");
+        let browsing = queue("musicah-browsing");
+        let preload = queue("musicah-preload");
+        let library = queue("musicah-library");
         Self {
-            interactive,
-            background,
+            playback,
+            browsing,
+            preload,
+            library,
             rx: res_rx,
             cache,
             latest_play_generation,
@@ -261,9 +269,8 @@ impl Worker {
     /// Sends a job to the queue it belongs to (see the module docs).
     pub fn send(&self, job: Job) {
         let queue = match &job {
-            Job::ResolveAndPlay { .. }
-            | Job::RefreshExpired { .. }
-            | Job::SearchBest { .. }
+            Job::ResolveAndPlay { .. } | Job::RefreshExpired { .. } => &self.playback,
+            Job::SearchBest { .. }
             | Job::SearchSongs { .. }
             | Job::SearchAlbums { .. }
             | Job::FetchAlbum { .. }
@@ -273,13 +280,14 @@ impl Worker {
             | Job::FetchAlbumForQueue { .. }
             | Job::GoToArtist { .. }
             | Job::GoToAlbum { .. }
-            | Job::FetchTrackDetails { .. } => &self.interactive,
-            Job::PreResolve { .. } | Job::ScanLocal { .. } | Job::ImportPlaylist { .. } => {
-                &self.background
-            }
+            | Job::FetchTrackDetails { .. } => &self.browsing,
+            Job::PreResolve { .. } => &self.preload,
+            Job::ScanLocal { .. } | Job::ImportPlaylist { .. } => &self.library,
             Job::Shutdown => {
-                let _ = self.interactive.send(Job::Shutdown);
-                &self.background
+                for queue in [&self.playback, &self.browsing, &self.preload] {
+                    let _ = queue.send(Job::Shutdown);
+                }
+                &self.library
             }
         };
         let _ = queue.send(job);
@@ -415,6 +423,9 @@ fn run_worker(
                             }
                         }
                     }
+                }
+                if let Err(reason) = &result {
+                    refresh.give_up(reason.as_str());
                 }
                 if latest_play_generation.load(Ordering::Acquire) == generation {
                     let _ = tx.send(JobResult::Refreshed(result));

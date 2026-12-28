@@ -3,9 +3,11 @@
 use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use musicah::engine::output::{NullOutput, Pace};
+use musicah::engine::output::{NullOutput, OutputBackend, OutputStream, Pace, StreamSpec};
+use musicah::engine::render::Renderer;
+use musicah::engine::ring::RingShared;
 use musicah::engine::{Command, Engine, Event, PlaybackState};
 use musicah::types::{GainInfo, GainOrigin, MediaInput, MediaRequest, TrackInfo, TrackRef};
 
@@ -22,7 +24,7 @@ fn request(path: PathBuf, gain: GainInfo) -> MediaRequest {
 fn wait_for(events: &Receiver<Event>, what: &str, pred: impl Fn(&Event) -> bool) -> Event {
     loop {
         match events.recv_timeout(Duration::from_secs(10)) {
-            Ok(Event::Error(e)) => panic!("engine error while waiting for {what}: {e}"),
+            Ok(Event::Error(e) | Event::LoadFailed { message: e, .. }) => panic!("engine error while waiting for {what}: {e}"),
             Ok(ev) if pred(&ev) => return ev,
             Ok(_) => {}
             Err(e) => panic!("timeout waiting for {what}: {e}"),
@@ -75,7 +77,7 @@ fn seek_while_paused_is_sample_accurate() {
     let frames = 2 * RATE;
     let path = ramp_wav("seek.wav", frames);
     let (engine, events, capture) = engine_with_capture();
-    engine.send(Command::Load { request: Box::new(request(path, GainInfo::default())), paused: true });
+    engine.send(Command::Load { id: 0, request: Box::new(request(path, GainInfo::default())), paused: true });
     wait_for(&events, "Loaded", |e| matches!(e, Event::Loaded { .. }));
 
     let target = Duration::from_millis(1250); // frame 60_000
@@ -121,6 +123,72 @@ fn missing_file_reports_an_error() {
     let (engine, events, _capture) = engine_with_capture();
     engine.load(request(PathBuf::from("/nonexistent/musicah.flac"), GainInfo::default()));
     let ev = events.recv_timeout(Duration::from_secs(5)).unwrap();
-    assert!(matches!(ev, Event::Error(_)), "{ev:?}");
+    assert!(matches!(ev, Event::LoadFailed { .. }), "{ev:?}");
     assert_eq!(engine.status().state, PlaybackState::Stopped);
+}
+
+/// Output played by hand: nothing is heard until the test asks for it.
+#[derive(Clone, Default)]
+struct ManualOutput {
+    streams: Arc<Mutex<Vec<(Renderer, Arc<RingShared>)>>>,
+}
+
+struct ManualStream;
+
+impl OutputStream for ManualStream {}
+
+impl OutputBackend for ManualOutput {
+    fn open(
+        &mut self,
+        _spec: StreamSpec,
+        renderer: Renderer,
+        shared: Arc<RingShared>,
+    ) -> musicah::Result<Box<dyn OutputStream>> {
+        self.streams.lock().unwrap().push((renderer, shared));
+        Ok(Box::new(ManualStream))
+    }
+
+    fn describe(&self) -> String {
+        "manual".into()
+    }
+}
+
+#[test]
+fn seeking_before_a_gapless_switch_is_heard_still_reports_it() {
+    let output = ManualOutput::default();
+    let (engine, events) = Engine::spawn(Box::new(output.clone()));
+    let first = ramp_wav("switch-a.wav", RATE / 20); // fits in the ring
+    let second = ramp_wav("switch-b.wav", RATE);
+    engine.load(request(first, GainInfo::default()));
+    engine.send(Command::Preload(Box::new(request(second.clone(), GainInfo::default()))));
+    wait_for(&events, "Loaded", |e| matches!(e, Event::Loaded { .. }));
+    // Both tracks are in the ring now, and nothing was played.
+    let ring = output.streams.lock().unwrap()[0].1.clone();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while ring.written_total() <= u64::from(RATE / 20) * 2 {
+        assert!(Instant::now() < deadline, "the second track was not appended");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    engine.send(Command::Seek(Duration::from_millis(500)));
+    let event = wait_for(&events, "Advanced or Seeked", |e| {
+        matches!(e, Event::Advanced { .. } | Event::Seeked(_))
+    });
+    assert!(matches!(event, Event::Advanced { .. }), "{event:?}");
+    assert_eq!(engine.status().track.unwrap().track_ref, TrackRef::Local(second));
+}
+
+#[test]
+fn playback_resumes_on_a_new_output_when_the_device_is_lost() {
+    let output = ManualOutput::default();
+    let (engine, events) = Engine::spawn(Box::new(output.clone()));
+    engine.load(request(ramp_wav("lost.wav", 2 * RATE), GainInfo::default()));
+    engine.send(Command::Seek(Duration::from_secs(1)));
+    wait_for(&events, "Seeked", |e| matches!(e, Event::Seeked(_)));
+
+    output.streams.lock().unwrap()[0].1.set_output_lost();
+    wait_for(&events, "Seeked again", |e| matches!(e, Event::Seeked(_)));
+    assert_eq!(output.streams.lock().unwrap().len(), 2, "opened again");
+    let status = engine.status();
+    assert_eq!(status.state, PlaybackState::Playing);
+    assert_eq!(status.position, Duration::from_secs(1), "from where it was");
 }

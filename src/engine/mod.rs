@@ -16,7 +16,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use crate::dsp::gain::Normalization;
-use crate::source::StreamRefresh;
+use crate::source::{NetSource, StreamRefresh};
 use crate::types::{GainInfo, MediaRequest, StreamFormat, TrackInfo, TrackRef};
 use output::OutputBackend;
 use render::Controls;
@@ -33,14 +33,17 @@ pub const RING_DURATION: Duration = Duration::from_millis(200);
 pub enum Command {
     /// Replaces the current track. With `paused`, it is loaded but silent.
     /// If it is the preloaded track, it starts at once. Any other preload is
-    /// discarded: send `Preload` again for the new successor.
-    Load { request: Box<MediaRequest>, paused: bool },
+    /// discarded: send `Preload` again for the new successor. `id` comes
+    /// back in [`Event::LoadFailed`].
+    Load { id: u64, request: Box<MediaRequest>, paused: bool },
     /// Opens the next track in the background (download, probe, decoder) so
     /// it starts without waiting: gapless when its sample rate and channels
     /// match the current track, otherwise right after it. Replaces any
     /// previous preload. The engine then advances by itself
     /// ([`Event::Advanced`]) instead of sending [`Event::Ended`].
     Preload(Box<MediaRequest>),
+    /// Forgets the preloaded track: nothing follows the current one.
+    ClearPreload,
     Play,
     Pause,
     TogglePause,
@@ -58,13 +61,15 @@ pub enum Command {
 #[derive(Clone, Debug)]
 pub enum Event {
     Loaded { info: Box<TrackInfo>, format: StreamFormat, duration: Option<Duration>, gain_db: f32 },
+    /// The track of `Command::Load { id, .. }` could not be started.
+    LoadFailed { id: u64, message: String },
     /// Seek done; the position is the one requested (sample-accurate).
     Seeked(Duration),
-    /// The stream URL expired while playing. Playback continues from the
+    /// The stream URL of `track_ref` expired. Playback continues from the
     /// buffer and then waits: resolve the track again and call
     /// `refresh.refresh(new_stream)` (from any thread) to resume at the same
-    /// byte, keeping what was already downloaded.
-    StreamExpired { position: Duration, refresh: StreamRefresh },
+    /// byte, keeping what was already downloaded, or `refresh.give_up(..)`.
+    StreamExpired { track_ref: TrackRef, refresh: StreamRefresh },
     /// The engine moved on to the preloaded track by itself (sent when its
     /// first sample is heard). The previous track ended normally.
     Advanced { info: Box<TrackInfo>, format: StreamFormat, duration: Option<Duration>, gain_db: f32 },
@@ -77,16 +82,17 @@ pub enum Event {
     /// The track played to its end and nothing was preloaded.
     Ended,
     Stopped,
+    /// Playback of the current track failed; the engine moves on by itself.
     Error(String),
 }
 
-/// Messages to the engine thread: client commands, and results of the
-/// preload threads (so a finished preload wakes the engine at once).
+/// Messages to the engine thread: client commands, and tracks opened by the
+/// background threads (so that a finished one wakes the engine at once).
 enum Msg {
     Cmd(Command),
-    Preloaded {
+    Opened {
         token: u64,
-        result: std::result::Result<Box<decoder::OpenedTrack>, (TrackRef, String)>,
+        result: std::result::Result<Box<decoder::OpenedTrack>, String>,
     },
 }
 
@@ -160,7 +166,6 @@ impl Timeline {
 
 /// State shared between the engine thread and the [`Engine`] handle.
 /// Never touched by the real-time callback.
-#[derive(Debug)]
 struct Shared {
     state: PlaybackState,
     track: Option<TrackInfo>,
@@ -172,6 +177,8 @@ struct Shared {
     underruns_before: u64,
     output_errors_before: u64,
     pending_switch: Option<PendingSwitch>,
+    /// Download of the track being decoded, to interrupt a blocked read.
+    net: Option<Arc<dyn NetSource>>,
 }
 
 impl Shared {
@@ -187,6 +194,7 @@ impl Shared {
             underruns_before: 0,
             output_errors_before: 0,
             pending_switch: None,
+            net: None,
         }
     }
 
@@ -257,11 +265,21 @@ impl Engine {
 
     /// Sends a command; ignored if the engine has stopped.
     pub fn send(&self, command: Command) {
+        // These end the current track: do not wait for its network.
+        let net = match command {
+            Command::Load { .. } | Command::Stop | Command::Shutdown => {
+                self.shared.lock().unwrap().net.take()
+            }
+            _ => None,
+        };
         let _ = self.tx.send(Msg::Cmd(command));
+        if let Some(net) = net {
+            net.close();
+        }
     }
 
     pub fn load(&self, request: MediaRequest) {
-        self.send(Command::Load { request: Box::new(request), paused: false });
+        self.send(Command::Load { id: 0, request: Box::new(request), paused: false });
     }
 
     pub fn meters(&self) -> AudioMeters {
@@ -287,7 +305,7 @@ impl Engine {
 
 impl Drop for Engine {
     fn drop(&mut self) {
-        let _ = self.tx.send(Msg::Cmd(Command::Shutdown));
+        self.send(Command::Shutdown);
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }

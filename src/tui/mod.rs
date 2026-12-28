@@ -29,7 +29,7 @@ use crate::i18n;
 use crate::library::Library;
 use crate::logging::{self, Level};
 use crate::mpris::{MprisAction, MprisHandle, MprisSnapshot};
-use crate::queue::RepeatMode;
+use crate::queue::{Queue, RepeatMode};
 use crate::source::ytdlp::{
     is_retryable_stream_error, stream_retry_backoff, use_fallback_format_for_attempt,
 };
@@ -64,7 +64,7 @@ const POSITION_SAVE_INTERVAL: Duration = Duration::from_secs(30);
 enum PendingStage {
     /// Worker is resolving the stream URL via `yt-dlp`.
     Resolving,
-    /// `engine.load(...)` was sent; waiting for `Event::Loaded` or `Event::Error`.
+    /// `engine.load(...)` was sent; waiting for `Event::Loaded` or `Event::LoadFailed`.
     Loading,
     /// Waiting briefly before dispatching the next fresh resolve attempt.
     WaitingRetry { until: Instant },
@@ -102,7 +102,6 @@ struct PlayControl {
     generation: u64,
     pending: Option<PendingPlay>,
     max_attempts: u32,
-    engine_loads_in_flight: u64,
     /// Position to start the pending track from (resumed session).
     start_at: Option<Duration>,
     /// Tracks in a row that could not be played.
@@ -115,7 +114,6 @@ impl PlayControl {
             generation: 0,
             pending: None,
             max_attempts: max_attempts.max(1),
-            engine_loads_in_flight: 0,
             start_at: None,
             failures: 0,
         }
@@ -158,7 +156,6 @@ impl PlayControl {
             && p.stage == PendingStage::Resolving
         {
             p.stage = PendingStage::Loading;
-            self.engine_loads_in_flight += 1;
             true
         } else {
             false
@@ -169,7 +166,6 @@ impl PlayControl {
     /// where `bumped_gen` is `Some(new_gen)` if an in-flight retry should be
     /// invalidated because playback already started.
     fn on_loaded(&mut self, track_ref: &TrackRef) -> (bool, Option<u64>) {
-        self.engine_loads_in_flight = self.engine_loads_in_flight.saturating_sub(1);
         match &self.pending {
             Some(p) if &p.track.track_ref == track_ref => {
                 let bumped = if p.stage != PendingStage::Loading {
@@ -183,19 +179,6 @@ impl PlayControl {
             }
             Some(_) => (false, None),
             None => (true, None),
-        }
-    }
-
-    fn on_advanced(&mut self, track_ref: &TrackRef) -> bool {
-        if self
-            .pending
-            .as_ref()
-            .is_some_and(|p| &p.track.track_ref == track_ref)
-        {
-            self.pending = None;
-            true
-        } else {
-            false
         }
     }
 
@@ -218,28 +201,44 @@ impl PlayControl {
         Some(self.fail_pending(message, now))
     }
 
-    /// Records an `Event::Error` from the engine while checking whether it
-    /// belongs to the currently loading track, a superseded track, or normal
-    /// active playback.
-    fn on_engine_error(
+    /// Records an `Event::LoadFailed` from the engine. Returns `None` if it
+    /// belongs to a track that is no longer wanted.
+    fn on_load_failed(
         &mut self,
+        generation: u64,
         message: String,
         now: Instant,
-    ) -> EngineErrorAction {
-        let Some(p) = &self.pending else {
-            return EngineErrorAction::PlaybackError(message);
-        };
-        if p.stage == PendingStage::Loading {
-            if self.engine_loads_in_flight > 1 {
-                self.engine_loads_in_flight -= 1;
-                return EngineErrorAction::Ignored(message);
+    ) -> Option<(TrackRef, FailureOutcome)> {
+        let matches = self
+            .pending
+            .as_ref()
+            .is_some_and(|p| p.generation == generation && p.stage == PendingStage::Loading);
+        matches.then(|| self.fail_pending(message, now))
+    }
+
+    /// What follows a track that played to its end. While another one is on
+    /// its way the queue already points at it, and must not move again.
+    fn after_end(&self, queue: &mut Queue) -> Option<TrackInfo> {
+        if self.pending.is_some() {
+            return None;
+        }
+        queue.advance_auto().cloned()
+    }
+
+    /// The engine moved on to the preloaded `track_ref` by itself: brings the
+    /// queue in step with it.
+    fn after_advance(&mut self, track_ref: &TrackRef, queue: &mut Queue) -> AfterAdvance {
+        if let Some(pending) = &self.pending {
+            if pending.track.track_ref == *track_ref {
+                self.pending = None;
             }
-            self.engine_loads_in_flight = self.engine_loads_in_flight.saturating_sub(1);
-            let (track_ref, outcome) = self.fail_pending(message, now);
-            EngineErrorAction::PendingLoadFailed { track_ref, outcome }
-        } else {
-            self.engine_loads_in_flight = self.engine_loads_in_flight.saturating_sub(1);
-            EngineErrorAction::Ignored(message)
+            return AfterAdvance::Continue;
+        }
+        match queue.advance_auto() {
+            Some(expected) if expected.track_ref == *track_ref => AfterAdvance::Continue,
+            // The queue changed after the preload: play what it says.
+            Some(expected) => AfterAdvance::Play(Box::new(expected.clone())),
+            None => AfterAdvance::Stop,
         }
     }
 
@@ -290,14 +289,11 @@ impl PlayControl {
     }
 }
 
-#[derive(Debug)]
-enum EngineErrorAction {
-    PendingLoadFailed {
-        track_ref: TrackRef,
-        outcome: FailureOutcome,
-    },
-    Ignored(String),
-    PlaybackError(String),
+#[derive(Debug, PartialEq)]
+enum AfterAdvance {
+    Continue,
+    Play(Box<TrackInfo>),
+    Stop,
 }
 
 fn is_retryable_online_track(track: &TrackInfo, local_override: Option<&std::path::Path>) -> bool {
@@ -431,17 +427,17 @@ pub fn run() -> ExitCode {
                     last_mid_refresh = None;
                     cover_protocols.now_playing = None;
                     covers.request_track(CoverSlot::NowPlaying, (*info).clone());
-                    if play_ctrl.on_advanced(&info.track_ref) {
-                        state.busy_message = None;
-                    }
                     preload_for = None;
-                    match state.queue.advance_auto().cloned() {
-                        Some(expected) if expected.track_ref == info.track_ref => {}
-                        // The queue changed after the preload: play what it says.
-                        Some(expected) => {
-                            start_track(&library, &worker, &mut state, &mut play_ctrl, expected);
+                    let was_pending = play_ctrl.pending.is_some();
+                    match play_ctrl.after_advance(&info.track_ref, &mut state.queue) {
+                        AfterAdvance::Continue => {}
+                        AfterAdvance::Play(track) => {
+                            start_track(&library, &worker, &mut state, &mut play_ctrl, *track);
                         }
-                        None => engine.send(Command::Stop),
+                        AfterAdvance::Stop => engine.send(Command::Stop),
+                    }
+                    if was_pending && play_ctrl.pending.is_none() {
+                        state.busy_message = None;
                     }
                 }
                 Event::LoudnessMeasured { track_ref, gain } => {
@@ -461,41 +457,31 @@ pub fn run() -> ExitCode {
                     logging::warn("engine", &format!("preload failed: {message}"));
                 }
                 Event::Ended => {
-                    if let Some(next) = state.queue.advance_auto().cloned() {
+                    if let Some(next) = play_ctrl.after_end(&mut state.queue) {
                         start_track(&library, &worker, &mut state, &mut play_ctrl, next);
                     }
                 }
-                Event::StreamExpired { refresh, .. } => {
-                    if let Some(track_ref) = active_ref.clone() {
-                        if last_mid_refresh
-                            .is_some_and(|t0| t0.elapsed() >= MID_STREAM_REFRESH_RESET)
-                        {
-                            consecutive_mid_refreshes = 0;
-                        }
-                        if consecutive_mid_refreshes < config.stream_resolve_attempts {
-                            consecutive_mid_refreshes += 1;
-                            last_mid_refresh = Some(Instant::now());
-                            set_toast(&mut state, &mut toast_until, t.toast_refreshing_stream);
-                            worker.send(Job::RefreshExpired {
-                                generation: play_ctrl.generation,
-                                track_ref,
-                                refresh,
-                                max_attempts: config.stream_resolve_attempts,
-                            });
-                        } else {
-                            set_toast_for(
-                                &mut state,
-                                &mut toast_until,
-                                t.toast_refresh_failed,
-                                FAILURE_TOAST_DURATION,
-                            );
-                        }
+                Event::StreamExpired { track_ref, refresh } => {
+                    if last_mid_refresh.is_some_and(|t0| t0.elapsed() >= MID_STREAM_REFRESH_RESET) {
+                        consecutive_mid_refreshes = 0;
+                    }
+                    if consecutive_mid_refreshes < config.stream_resolve_attempts {
+                        consecutive_mid_refreshes += 1;
+                        last_mid_refresh = Some(Instant::now());
+                        set_toast(&mut state, &mut toast_until, t.toast_refreshing_stream);
+                        worker.send(Job::RefreshExpired {
+                            generation: play_ctrl.generation,
+                            track_ref,
+                            refresh,
+                            max_attempts: config.stream_resolve_attempts,
+                        });
+                    } else {
+                        refresh.give_up(t.toast_refresh_failed);
                     }
                 }
-                Event::Error(msg) => {
-                    let now = Instant::now();
-                    match play_ctrl.on_engine_error(msg, now) {
-                        EngineErrorAction::PendingLoadFailed { track_ref, outcome } => {
+                Event::LoadFailed { id, message } => {
+                    match play_ctrl.on_load_failed(id, message, Instant::now()) {
+                        Some((track_ref, outcome)) => {
                             worker.invalidate_cache(&track_ref);
                             apply_failure_outcome(
                                 outcome,
@@ -506,21 +492,14 @@ pub fn run() -> ExitCode {
                                 &mut toast_until,
                             );
                         }
-                        EngineErrorAction::Ignored(old_msg) => {
-                            logging::warn(
-                                "engine",
-                                &format!("ignoring error from previous track: {old_msg}"),
-                            );
-                        }
-                        EngineErrorAction::PlaybackError(err_msg) => {
-                            logging::error("engine", &err_msg);
-                            state.busy_message = None;
-                            set_toast(
-                                &mut state,
-                                &mut toast_until,
-                                format!("{}: {err_msg}", t.toast_audio_error),
-                            );
-                        }
+                        None => logging::warn("engine", "a track no longer wanted did not load"),
+                    }
+                }
+                Event::Error(message) => {
+                    logging::error("engine", &message);
+                    if play_ctrl.pending.is_none() {
+                        let msg = format!("{}: {message}", t.toast_audio_error);
+                        set_toast(&mut state, &mut toast_until, msg);
                     }
                 }
                 Event::Seeked(_) | Event::Stopped => {}
@@ -536,6 +515,7 @@ pub fn run() -> ExitCode {
                         active_ref = Some(request.info.track_ref.clone());
                         // A resumed track stays silent until it is at its position.
                         engine.send(Command::Load {
+                            id: generation,
                             request,
                             paused: play_ctrl.start_at.is_some(),
                         });
@@ -947,7 +927,9 @@ pub fn run() -> ExitCode {
         // 2c. Drain MPRIS desktop media-key actions.
         while let Some(action) = mpris.try_recv() {
             match action {
-                MprisAction::Play if engine.status().track.is_some() => engine.send(Command::Play),
+                MprisAction::Play if engine.status().state != PlaybackState::Stopped => {
+                    engine.send(Command::Play);
+                }
                 MprisAction::Pause => engine.send(Command::Pause),
                 MprisAction::Play | MprisAction::PlayPause => {
                     toggle_play(&engine, &library, &worker, &mut state, &mut play_ctrl);
@@ -993,13 +975,17 @@ pub fn run() -> ExitCode {
 
         // 2d. Keep the engine's preload in step with the queue: track changes,
         // reordering, shuffle, repeat and "play next" all change peek_next().
-        let wanted = if active_ref.is_some() {
-            state.queue.peek_next().cloned()
-        } else {
-            None
+        // While a track is starting, the only useful preload is that track.
+        let wanted = match &play_ctrl.pending {
+            Some(pending) if preload_for.as_ref() == Some(&pending.track.track_ref) => {
+                Some(pending.track.clone())
+            }
+            None if active_ref.is_some() => state.queue.peek_next().cloned(),
+            _ => None,
         };
         let wanted_ref = wanted.as_ref().map(|tr| tr.track_ref.clone());
         if wanted_ref != preload_for {
+            engine.send(Command::ClearPreload);
             preload_for = wanted_ref;
             if let Some(mut track) = wanted {
                 let local_override = resolve_local_override(&library, &mut state, &mut track);
@@ -1193,7 +1179,7 @@ fn toggle_play(
     state: &mut AppState,
     play_ctrl: &mut PlayControl,
 ) {
-    if engine.status().track.is_some() || play_ctrl.pending.is_some() {
+    if engine.status().state != PlaybackState::Stopped || play_ctrl.pending.is_some() {
         engine.send(Command::TogglePause);
         return;
     }
@@ -1467,13 +1453,10 @@ mod tests {
 
         // Attempt 1: resolve succeeds, engine fails on open ("stream URL expired").
         assert!(ctrl.on_resolved(generation));
-        let action = ctrl.on_engine_error("stream URL expired".into(), now);
+        let failure = ctrl.on_load_failed(generation, "stream URL expired".into(), now);
         assert!(matches!(
-            action,
-            EngineErrorAction::PendingLoadFailed {
-                outcome: FailureOutcome::ScheduledRetry { attempt: 2, max_attempts: 5, .. },
-                ..
-            }
+            failure,
+            Some((_, FailureOutcome::ScheduledRetry { attempt: 2, max_attempts: 5, .. }))
         ));
 
         // Before backoff elapses, no retry is dispatched yet.
@@ -1507,7 +1490,7 @@ mod tests {
             .take_due_retry(now + Duration::from_secs(5))
             .expect("attempt 3 due");
         assert!(ctrl.on_resolved(generation));
-        let _ = ctrl.on_engine_error("stream URL expired".into(), now + Duration::from_secs(5));
+        let _ = ctrl.on_load_failed(generation, "stream URL expired".into(), now + Duration::from_secs(5));
         let (job, attempt, _, _) = ctrl
             .take_due_retry(now + Duration::from_secs(10))
             .expect("attempt 4 due");
@@ -1539,11 +1522,8 @@ mod tests {
         // Attempt 1 fails -> schedules attempt 2.
         assert!(ctrl.on_resolved(generation));
         assert!(matches!(
-            ctrl.on_engine_error("stream URL expired".into(), now),
-            EngineErrorAction::PendingLoadFailed {
-                outcome: FailureOutcome::ScheduledRetry { attempt: 2, .. },
-                ..
-            }
+            ctrl.on_load_failed(generation, "stream URL expired".into(), now),
+            Some((_, FailureOutcome::ScheduledRetry { attempt: 2, .. }))
         ));
 
         // Attempt 2 fails -> schedules attempt 3.
@@ -1551,27 +1531,16 @@ mod tests {
         assert!(ctrl.take_due_retry(now).is_some());
         assert!(ctrl.on_resolved(generation));
         assert!(matches!(
-            ctrl.on_engine_error("stream URL expired".into(), now),
-            EngineErrorAction::PendingLoadFailed {
-                outcome: FailureOutcome::ScheduledRetry { attempt: 3, .. },
-                ..
-            }
+            ctrl.on_load_failed(generation, "stream URL expired".into(), now),
+            Some((_, FailureOutcome::ScheduledRetry { attempt: 3, .. }))
         ));
 
         // Attempt 3 fails -> exhausted!
         now += Duration::from_secs(5);
         assert!(ctrl.take_due_retry(now).is_some());
         assert!(ctrl.on_resolved(generation));
-        match ctrl.on_engine_error("stream URL expired".into(), now) {
-            EngineErrorAction::PendingLoadFailed {
-                outcome:
-                    FailureOutcome::Exhausted {
-                        attempts,
-                        title,
-                        message,
-                    },
-                ..
-            } => {
+        match ctrl.on_load_failed(generation, "stream URL expired".into(), now) {
+            Some((_, FailureOutcome::Exhausted { attempts, title, message })) => {
                 assert_eq!(attempts, 3);
                 assert_eq!(title, "Broken Song");
                 assert_eq!(message, "stream URL expired");
@@ -1588,11 +1557,8 @@ mod tests {
         let now = Instant::now();
         let generation = ctrl.begin(local, None);
         assert!(ctrl.on_resolved(generation));
-        match ctrl.on_engine_error("I/O error: not found".into(), now) {
-            EngineErrorAction::PendingLoadFailed {
-                outcome: FailureOutcome::Exhausted { attempts: 1, .. },
-                ..
-            } => {}
+        match ctrl.on_load_failed(generation, "I/O error: not found".into(), now) {
+            Some((_, FailureOutcome::Exhausted { attempts: 1, .. })) => {}
             other => panic!("expected immediate failure, got {other:?}"),
         }
 
@@ -1600,11 +1566,8 @@ mod tests {
         let yt = yt_track("vid00000003", "Online");
         let gen2 = ctrl.begin(yt, None);
         assert!(ctrl.on_resolved(gen2));
-        match ctrl.on_engine_error("audio output error: device busy".into(), now) {
-            EngineErrorAction::PendingLoadFailed {
-                outcome: FailureOutcome::Exhausted { attempts: 1, .. },
-                ..
-            } => {}
+        match ctrl.on_load_failed(gen2, "audio output error: device busy".into(), now) {
+            Some((_, FailureOutcome::Exhausted { attempts: 1, .. })) => {}
             other => panic!("expected immediate failure on audio output error, got {other:?}"),
         }
     }
@@ -1618,31 +1581,57 @@ mod tests {
         let track_b = yt_track("vidB0000000", "Track B");
 
         let gen_a = ctrl.begin(track_a, None);
-        assert!(ctrl.on_resolved(gen_a)); // engine_loads_in_flight == 1
+        assert!(ctrl.on_resolved(gen_a));
 
-        // User switches to Track B before Track A fails.
+        // The user chooses B before A fails: A's error changes nothing,
+        // whatever stage B has reached.
         let gen_b = ctrl.begin(track_b.clone(), None);
-        // Track A's error arrives while Track B is still Resolving -> ignored.
-        assert!(matches!(
-            ctrl.on_engine_error("stream URL expired".into(), now),
-            EngineErrorAction::Ignored(_)
-        ));
+        assert!(ctrl.on_load_failed(gen_a, "stream URL expired".into(), now).is_none());
+        assert!(ctrl.on_resolved(gen_b));
+        assert!(ctrl.on_load_failed(gen_a, "stream URL expired".into(), now).is_none());
         assert!(ctrl.pending.is_some());
 
-        // Now suppose Track B also got sent while another load was still in flight.
-        ctrl.engine_loads_in_flight = 1;
-        assert!(ctrl.on_resolved(gen_b)); // engine_loads_in_flight == 2
-        assert!(matches!(
-            ctrl.on_engine_error("stream URL expired".into(), now),
-            EngineErrorAction::Ignored(_)
-        ));
-        assert_eq!(ctrl.engine_loads_in_flight, 1);
-
-        // Track B loads cleanly.
         let (clear_busy, _) = ctrl.on_loaded(&track_b.track_ref);
         assert!(clear_busy);
         assert!(ctrl.pending.is_none());
-        assert_eq!(ctrl.engine_loads_in_flight, 0);
+    }
+
+    fn queue_of(titles: &[&str], start: usize) -> Queue {
+        let mut queue = Queue::new();
+        queue.set_tracks(titles.iter().map(|title| yt_track(title, title)).collect(), start);
+        queue
+    }
+
+    #[test]
+    fn a_track_ending_while_another_starts_does_not_move_the_queue() {
+        let mut ctrl = PlayControl::new(5);
+        let mut queue = queue_of(&["a", "b", "c", "d"], 0);
+        let chosen = queue.select(2).unwrap().clone();
+        ctrl.begin(chosen, None);
+
+        assert_eq!(ctrl.after_end(&mut queue), None);
+        let preloaded = TrackRef::YouTube("b".into());
+        assert_eq!(ctrl.after_advance(&preloaded, &mut queue), AfterAdvance::Continue);
+        assert_eq!(queue.current_index(), Some(2));
+        assert!(ctrl.pending.is_some(), "the chosen track is still on its way");
+
+        let chosen = TrackRef::YouTube("c".into());
+        assert_eq!(ctrl.after_advance(&chosen, &mut queue), AfterAdvance::Continue);
+        assert_eq!(queue.current_index(), Some(2));
+        assert!(ctrl.pending.is_none(), "it started without waiting");
+    }
+
+    #[test]
+    fn the_queue_follows_the_preloaded_track() {
+        let mut ctrl = PlayControl::new(5);
+        let mut queue = queue_of(&["a", "b"], 0);
+        let b = TrackRef::YouTube("b".into());
+        assert_eq!(ctrl.after_advance(&b, &mut queue), AfterAdvance::Continue);
+        assert_eq!(queue.current_index(), Some(1));
+        assert_eq!(ctrl.after_advance(&b, &mut queue), AfterAdvance::Stop);
+
+        let mut changed = queue_of(&["a", "x"], 0);
+        assert!(matches!(ctrl.after_advance(&b, &mut changed), AfterAdvance::Play(_)));
     }
 
     #[test]

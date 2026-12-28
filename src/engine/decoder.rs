@@ -1,11 +1,12 @@
 //! The engine thread: commands, demux/decode, normalization, ring writes,
 //! preloading of the next track, gapless transitions and loudness metering.
 //!
-//! This thread may block (disk, network, waiting for ring space); the
-//! real-time callback never waits for it. Opening a preloaded track (network
-//! download, probe) happens on a separate thread.
+//! This thread may block (disk, waiting for network data after a seek); the
+//! real-time callback never waits for it. Tracks are opened (network
+//! download, probe) on separate threads, so commands are always answered.
 
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
@@ -38,6 +39,10 @@ const DRAIN_POLL: Duration = Duration::from_millis(20);
 const NET_READY_BYTES: u64 = 64 * 1024;
 /// Wait for network data.
 const NET_POLL: Duration = Duration::from_millis(20);
+/// After losing the output device: attempts to open one again, and the time
+/// between them (the system needs a moment to choose another device).
+const REOPEN_ATTEMPTS: u32 = 6;
+const REOPEN_POLL: Duration = Duration::from_millis(500);
 
 /// Symphonia codecs plus Opus through system libopus.
 fn codecs() -> &'static CodecRegistry {
@@ -137,8 +142,6 @@ struct Track {
     input_done: bool,
     /// Download state, for network inputs.
     net: Option<Arc<dyn NetSource>>,
-    /// `StreamExpired` was sent for the current expiry.
-    expiry_reported: bool,
     /// Measures loudness when the track has none; dropped on seek or error,
     /// so a result always covers the whole track.
     meter: Option<LoudnessMeter>,
@@ -163,7 +166,6 @@ impl Track {
             skip_frames: 0,
             input_done: false,
             net,
-            expiry_reported: false,
             meter,
         }
     }
@@ -175,6 +177,10 @@ impl Track {
                 .map_or(0, |t| (t.as_secs_f64().max(0.0) * f64::from(self.sample_rate)).round() as u64),
             None => ts.get().max(0) as u64,
         }
+    }
+
+    fn closed(&self) -> bool {
+        self.net.as_ref().is_some_and(|net| net.closed())
     }
 
     /// Marks the end of the input; `clean` is false after an error. The
@@ -195,10 +201,33 @@ enum Next {
     Wait(Duration),
 }
 
+/// The track requested by `Command::Load`, while a thread opens it.
+struct Loading {
+    token: u64,
+    id: u64,
+    info: TrackInfo,
+    paused: bool,
+    /// Seek received in the meantime.
+    seek: Option<Duration>,
+}
+
+/// The next track, while a thread opens it.
+struct Preloading {
+    token: u64,
+    track_ref: TrackRef,
+}
+
+/// Playback interrupted by the loss of the output device.
+struct LostOutput {
+    spec: StreamSpec,
+    position: Duration,
+    attempts: u32,
+}
+
 struct Player {
     backend: Box<dyn OutputBackend>,
     events: Sender<Event>,
-    /// Our own inbox, for preload threads to report back.
+    /// Our own inbox, for the opening threads to report back.
     inbox: Sender<Msg>,
     shared: Arc<Mutex<Shared>>,
     controls: Arc<Controls>,
@@ -208,12 +237,13 @@ struct Player {
     /// Decoded samples not yet in the ring, from `pending_pos`.
     pending: Vec<f32>,
     pending_pos: usize,
-    /// Identifies the current preload; results of older ones are dropped.
-    preload_token: u64,
-    /// Track being opened by a preload thread.
-    preloading: Option<TrackRef>,
+    /// Last opening thread started; results nobody waits for are dropped.
+    last_token: u64,
+    loading: Option<Loading>,
+    preloading: Option<Preloading>,
     /// Next track, opened and ready.
     preloaded: Option<OpenedTrack>,
+    lost_output: Option<LostOutput>,
 }
 
 pub(super) fn run(
@@ -235,9 +265,11 @@ pub(super) fn run(
         track: None,
         pending: Vec::new(),
         pending_pos: 0,
-        preload_token: 0,
+        last_token: 0,
+        loading: None,
         preloading: None,
         preloaded: None,
+        lost_output: None,
     };
     loop {
         // Messages first, so commands are never delayed by decoding.
@@ -271,33 +303,18 @@ impl Player {
     fn handle(&mut self, msg: Msg) {
         let cmd = match msg {
             Msg::Cmd(cmd) => cmd,
-            Msg::Preloaded { token, result } => return self.preload_done(token, result),
+            Msg::Opened { token, result } => return self.opened(token, result),
         };
         match cmd {
-            Command::Load { request, paused } => {
-                // A preload belongs to the track that was playing: drop it,
-                // unless it is the very track requested now.
-                let opened = match self.take_preloaded_for(&request.info.track_ref) {
-                    Some(mut opened) => {
-                        opened.info = request.info;
-                        Ok(opened)
-                    }
-                    None => {
-                        self.clear_preload();
-                        self.track = None;
-                        self.set_state(PlaybackState::Loading);
-                        open_track(*request)
-                    }
-                };
-                if let Err(e) = opened.and_then(|o| self.start_track(o, paused, false)) {
-                    self.stop(false);
-                    self.emit(Event::Error(e.to_string()));
-                }
-            }
+            Command::Load { id, request, paused } => self.load(id, *request, paused),
             Command::Preload(request) => self.preload(*request),
+            Command::ClearPreload => self.clear_preload(),
             Command::Play => self.set_paused(false),
             Command::Pause => self.set_paused(true),
-            Command::TogglePause => self.set_paused(!self.controls.paused()),
+            Command::TogglePause => {
+                let paused = self.loading.as_ref().map_or(self.controls.paused(), |l| l.paused);
+                self.set_paused(!paused);
+            }
             Command::Stop => self.stop(true),
             Command::Seek(pos) => self.seek(pos),
             Command::SetVolume(v) => self.controls.set_volume(v),
@@ -313,6 +330,10 @@ impl Player {
     }
 
     fn set_paused(&mut self, paused: bool) {
+        if let Some(loading) = &mut self.loading {
+            loading.paused = paused;
+            return;
+        }
         if self.track.is_none() {
             return;
         }
@@ -323,6 +344,8 @@ impl Player {
     /// Drops the track, the preload and the output stream.
     fn stop(&mut self, notify: bool) {
         self.clear_preload();
+        self.loading = None;
+        self.lost_output = None;
         self.track = None;
         self.output = None;
         self.pending.clear();
@@ -336,6 +359,7 @@ impl Player {
             s.duration = None;
             s.gain_db = 0.0;
             s.pending_switch = None;
+            s.net = None;
         }
         if notify {
             self.emit(Event::Stopped);
@@ -343,50 +367,120 @@ impl Player {
     }
 
     // ---------------------------------------------------------------------
-    // Preloading
+    // Opening tracks
+
+    /// Replaces the current track. Reuses the preload if it is the same one.
+    fn load(&mut self, id: u64, request: MediaRequest, paused: bool) {
+        let track_ref = &request.info.track_ref;
+        self.loading = None;
+        self.lost_output = None;
+        if let Some(mut opened) = self.preloaded.take_if(|p| p.info.track_ref == *track_ref) {
+            self.clear_preload();
+            opened.info = request.info;
+            return self.start_loaded(id, opened, paused);
+        }
+
+        let info = request.info.clone();
+        let token = match self.preloading.take_if(|p| p.track_ref == *track_ref) {
+            Some(preloading) => preloading.token,
+            None => self.open_in_background(request),
+        };
+        self.clear_preload();
+        self.loading = Some(Loading { token, id, info, paused, seek: None });
+
+        // What is in the ring plays out; the silence that follows is not a
+        // dropout.
+        self.track = None;
+        self.pending.clear();
+        self.pending_pos = 0;
+        if let Some(out) = &self.output {
+            out.writer.set_end_of_input(true);
+        }
+        let mut s = self.shared.lock().unwrap();
+        s.state = PlaybackState::Loading;
+        s.pending_switch = None;
+        s.net = None;
+    }
 
     fn preload(&mut self, request: MediaRequest) {
         self.clear_preload();
-        let token = self.preload_token;
-        self.preloading = Some(request.info.track_ref.clone());
+        let track_ref = request.info.track_ref.clone();
+        let token = self.open_in_background(request);
+        self.preloading = Some(Preloading { token, track_ref });
+    }
+
+    /// Opens a track on its own thread, which answers with [`Msg::Opened`].
+    fn open_in_background(&mut self, request: MediaRequest) -> u64 {
+        self.last_token += 1;
+        let token = self.last_token;
         let inbox = self.inbox.clone();
-        let spawned = thread::Builder::new().name("musicah-preload".into()).spawn(move || {
-            let track_ref = request.info.track_ref.clone();
-            let result = open_track(request).map(Box::new).map_err(|e| (track_ref, e.to_string()));
-            let _ = inbox.send(Msg::Preloaded { token, result });
+        let spawned = thread::Builder::new().name("musicah-open".into()).spawn(move || {
+            // A demuxer may panic on a malformed file: that is one track
+            // that cannot be played, not the end of the music.
+            let result = catch_unwind(AssertUnwindSafe(|| open_track(request)))
+                .unwrap_or_else(|_| Err(Error::Media("malformed audio file".into())))
+                .map(Box::new)
+                .map_err(|e| e.to_string());
+            let _ = inbox.send(Msg::Opened { token, result });
         });
         if let Err(e) = spawned {
-            let track_ref = self.preloading.take().expect("just set");
-            self.emit(Event::PreloadFailed { track_ref, message: e.to_string() });
+            let _ = self.inbox.send(Msg::Opened { token, result: Err(e.to_string()) });
+        }
+        token
+    }
+
+    fn opened(&mut self, token: u64, result: std::result::Result<Box<OpenedTrack>, String>) {
+        if let Some(loading) = self.loading.take_if(|l| l.token == token) {
+            match result {
+                Ok(mut opened) => {
+                    opened.info = loading.info;
+                    self.start_loaded(loading.id, *opened, loading.paused);
+                    if let Some(position) = loading.seek {
+                        self.seek(position);
+                    }
+                }
+                Err(message) => self.load_failed(loading.id, message),
+            }
+        } else if let Some(preloading) = self.preloading.take_if(|p| p.token == token) {
+            match result {
+                Ok(opened) => self.preloaded = Some(*opened),
+                Err(message) => {
+                    self.emit(Event::PreloadFailed { track_ref: preloading.track_ref, message });
+                }
+            }
         }
     }
 
-    fn preload_done(&mut self, token: u64, result: std::result::Result<Box<OpenedTrack>, (TrackRef, String)>) {
-        if token != self.preload_token {
-            return; // superseded: dropping it closes its input
-        }
-        self.preloading = None;
-        match result {
-            Ok(opened) => self.preloaded = Some(*opened),
-            Err((track_ref, message)) => self.emit(Event::PreloadFailed { track_ref, message }),
+    fn start_loaded(&mut self, id: u64, opened: OpenedTrack, paused: bool) {
+        if let Err(e) = self.start_track(opened, paused, false) {
+            self.load_failed(id, e.to_string());
         }
     }
 
-    /// Forgets any preload; a result still in flight will be ignored.
+    fn load_failed(&mut self, id: u64, message: String) {
+        self.stop(false);
+        self.emit(Event::LoadFailed { id, message });
+    }
+
+    /// Forgets any preload; a result still on its way will be ignored.
     fn clear_preload(&mut self) {
-        self.preload_token += 1;
         self.preloading = None;
         self.preloaded = None;
     }
 
-    fn take_preloaded_for(&mut self, track_ref: &TrackRef) -> Option<OpenedTrack> {
-        if self.preloaded.as_ref().is_some_and(|p| &p.info.track_ref == track_ref) {
-            let opened = self.preloaded.take();
-            self.clear_preload();
-            opened
-        } else {
-            None
-        }
+    /// Reports the expiry of the track's URL as soon as the download meets
+    /// it, while there is still audio in the buffer.
+    fn watch_expiry(&self, track: &Track) {
+        let Some(net) = &track.net else { return };
+        let events = self.events.clone();
+        let track_ref = track.info.track_ref.clone();
+        let source = Arc::downgrade(net);
+        net.on_expired(Box::new(move || {
+            if let Some(net) = source.upgrade() {
+                let refresh = StreamRefresh::new(net);
+                let _ = events.send(Event::StreamExpired { track_ref: track_ref.clone(), refresh });
+            }
+        }));
     }
 
     // ---------------------------------------------------------------------
@@ -402,20 +496,16 @@ impl Player {
         let (format, duration) = (opened.format.clone(), opened.duration);
         self.controls.set_paused(paused);
         let first_sample = match &mut self.output {
-            Some(out) if out.spec == spec => out.writer.flush(),
+            Some(out) if out.spec == spec && !out.ring.output_lost() => out.writer.flush(),
             _ => {
-                self.output = None;
-                let channels = usize::from(spec.channels);
-                let frames = (RING_DURATION.as_secs_f64() * f64::from(spec.sample_rate)).ceil() as usize;
-                let (writer, reader, ring_shared) = ring(frames, channels);
-                let renderer = Renderer::new(reader, self.controls.clone(), spec.sample_rate);
-                let stream = self.backend.open(spec, renderer, ring_shared.clone())?;
-                self.output = Some(Output { _stream: stream, writer, ring: ring_shared, spec });
+                self.open_output(spec)?;
                 0
             }
         };
         let ring_shared = self.output.as_ref().map(|o| o.ring.clone());
         let track = Track::new(opened, &self.norm);
+        self.watch_expiry(&track);
+        let net = track.net.clone();
         let info = track.info.clone();
         let gain_db = gain::linear_to_db(track.gain);
         self.track = Some(track);
@@ -424,6 +514,7 @@ impl Player {
             s.set_ring_if_new(ring_shared);
             s.timeline.reset(first_sample, 0);
             s.pending_switch = None;
+            s.net = net;
             s.track = Some(info.clone());
             s.format = Some(format.clone());
             s.duration = duration;
@@ -439,6 +530,60 @@ impl Player {
         Ok(())
     }
 
+    fn open_output(&mut self, spec: StreamSpec) -> Result<()> {
+        self.output = None;
+        let channels = usize::from(spec.channels);
+        let frames = (RING_DURATION.as_secs_f64() * f64::from(spec.sample_rate)).ceil() as usize;
+        let (writer, reader, ring) = ring(frames, channels);
+        let renderer = Renderer::new(reader, self.controls.clone(), spec.sample_rate);
+        let stream = self.backend.open(spec, renderer, ring.clone())?;
+        self.output = Some(Output { _stream: stream, writer, ring, spec });
+        Ok(())
+    }
+
+    /// The output device is gone: remembers where playback was.
+    fn output_lost(&mut self, spec: StreamSpec) {
+        self.output = None;
+        let mut s = self.shared.lock().unwrap();
+        let position = s.position().0;
+        let switch = s.pending_switch.take();
+        drop(s);
+        let position = match switch {
+            // The next track was about to be heard.
+            Some(switch) => {
+                self.advance(switch);
+                Duration::ZERO
+            }
+            None => position,
+        };
+        self.lost_output = Some(LostOutput { spec, position, attempts: 0 });
+    }
+
+    /// Resumes playback on whatever output the system offers now.
+    fn reopen_output(&mut self, mut lost: LostOutput) -> Next {
+        if self.track.is_none() {
+            return Next::Continue;
+        }
+        if let Err(e) = self.open_output(lost.spec) {
+            lost.attempts += 1;
+            if lost.attempts >= REOPEN_ATTEMPTS {
+                self.stop(false);
+                self.emit(Event::Error(e.to_string()));
+                return Next::Continue;
+            }
+            self.lost_output = Some(lost);
+            return Next::Wait(REOPEN_POLL);
+        }
+        let ring = self.output.as_ref().map(|out| out.ring.clone());
+        {
+            let mut s = self.shared.lock().unwrap();
+            s.set_ring(ring);
+            s.timeline.reset(0, 0);
+        }
+        self.seek(lost.position);
+        Next::Continue
+    }
+
     /// Gapless: the next track continues in the same ring right after the
     /// last sample of the current one. Status and `Advanced` follow when the
     /// first new sample is actually played.
@@ -448,6 +593,7 @@ impl Player {
         out.writer.set_end_of_input(false);
         let (format, duration) = (opened.format.clone(), opened.duration);
         let track = Track::new(opened, &self.norm);
+        let net = track.net.clone();
         let switch = PendingSwitch {
             sample: first,
             info: track.info.clone(),
@@ -455,10 +601,12 @@ impl Player {
             duration,
             gain_db: gain::linear_to_db(track.gain),
         };
+        self.watch_expiry(&track);
         self.track = Some(track);
         let mut s = self.shared.lock().unwrap();
         s.timeline.mark(first, 0);
         s.pending_switch = Some(switch);
+        s.net = net;
     }
 
     /// Promotes a gapless switch once its first sample is being played.
@@ -469,12 +617,21 @@ impl Player {
         if s.pending_switch.as_ref().is_none_or(|p| read < p.sample) {
             return;
         }
-        let PendingSwitch { info, format, duration, gain_db, .. } = s.pending_switch.take().expect("checked");
-        s.track = Some(info.clone());
-        s.format = Some(format.clone());
-        s.duration = duration;
-        s.gain_db = gain_db;
+        let switch = s.pending_switch.take().expect("checked");
         drop(s);
+        self.advance(switch);
+    }
+
+    /// The track after a gapless switch is now the current one.
+    fn advance(&self, switch: PendingSwitch) {
+        let PendingSwitch { info, format, duration, gain_db, .. } = switch;
+        {
+            let mut s = self.shared.lock().unwrap();
+            s.track = Some(info.clone());
+            s.format = Some(format.clone());
+            s.duration = duration;
+            s.gain_db = gain_db;
+        }
         self.emit(Event::Advanced { info: Box::new(info), format, duration, gain_db });
     }
 
@@ -493,6 +650,10 @@ impl Player {
     // ---------------------------------------------------------------------
 
     fn seek(&mut self, pos: Duration) {
+        if let Some(loading) = &mut self.loading {
+            loading.seek = Some(pos);
+            return;
+        }
         let (Some(track), Some(out)) = (&mut self.track, &mut self.output) else {
             return;
         };
@@ -512,20 +673,21 @@ impl Player {
                 self.pending.clear();
                 self.pending_pos = 0;
                 let first = out.writer.flush();
-                let mut s = self.shared.lock().unwrap();
+                let at = Duration::from_secs_f64(required as f64 / f64::from(track.sample_rate));
+                let switch = {
+                    let mut s = self.shared.lock().unwrap();
+                    s.timeline.mark(first, required);
+                    s.pending_switch.take()
+                };
                 // Seeking right after a gapless switch: the new track is
                 // the one being heard from now on.
-                if let Some(p) = s.pending_switch.take() {
-                    s.track = Some(p.info);
-                    s.format = Some(p.format);
-                    s.duration = p.duration;
-                    s.gain_db = p.gain_db;
+                if let Some(switch) = switch {
+                    self.advance(switch);
                 }
-                s.timeline.mark(first, required);
-                drop(s);
-                let at = Duration::from_secs_f64(required as f64 / f64::from(track.sample_rate));
                 self.emit(Event::Seeked(at));
             }
+            // Closed by a command that is about to arrive.
+            Err(_) if track.closed() => {}
             Err(e) => self.emit(Event::Error(format!("seek failed: {e}"))),
         }
     }
@@ -533,6 +695,15 @@ impl Player {
     /// One unit of work: write pending samples, decode one packet, or handle
     /// the end of the track (gapless switch, reopen, or `Ended`).
     fn step(&mut self) -> Next {
+        if let Some(lost) = self.lost_output.take() {
+            return self.reopen_output(lost);
+        }
+        if let Some(out) = &self.output
+            && out.ring.output_lost()
+        {
+            self.output_lost(out.spec);
+            return Next::Continue;
+        }
         self.promote_switch();
         let (Some(track), Some(out)) = (&mut self.track, &mut self.output) else {
             return Next::Wait(IDLE_POLL);
@@ -547,20 +718,8 @@ impl Player {
             return self.end_of_track();
         }
 
-        if let Some(net) = track.net.clone() {
-            let expired = net.expired();
-            if !expired {
-                track.expiry_reported = false;
-            }
-            if !net.ready_ahead(NET_READY_BYTES) {
-                if expired && !track.expiry_reported {
-                    track.expiry_reported = true;
-                    let position = self.shared.lock().unwrap().position().0;
-                    let refresh = StreamRefresh::new(net);
-                    let _ = self.events.send(Event::StreamExpired { position, refresh });
-                }
-                return Next::Wait(NET_POLL);
-            }
+        if track.net.as_ref().is_some_and(|net| !net.ready_ahead(NET_READY_BYTES)) {
+            return Next::Wait(NET_POLL);
         }
         let packet = match track.reader.next_packet() {
             Ok(Some(p)) => p,
@@ -572,6 +731,8 @@ impl Player {
                 track.end_input(true);
                 return Next::Continue;
             }
+            // Closed by a command that is about to arrive.
+            Err(_) if track.closed() => return Next::Wait(NET_POLL),
             Err(e) => {
                 track.end_input(false);
                 let msg = format!("read error: {e}");
@@ -656,6 +817,7 @@ impl Player {
             s.state = PlaybackState::Stopped;
             s.set_ring(None);
             s.pending_switch = None;
+            s.net = None;
         }
         self.emit(Event::Ended);
         Next::Wait(IDLE_POLL)

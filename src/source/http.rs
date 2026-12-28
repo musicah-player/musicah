@@ -38,7 +38,8 @@ pub const REQUEST_MAX: u64 = 4 * 1024 * 1024;
 pub const MAX_LEN: u64 = 512 * 1024 * 1024;
 /// How long a read waits for missing data before failing (default).
 pub const READ_TIMEOUT: Duration = Duration::from_secs(30);
-/// Retries for transient network errors, per position.
+/// Retries for transient network errors, per position. After these, the
+/// download goes on trying only while there is still audio to play.
 pub(crate) const MAX_RETRIES: u32 = 4;
 /// Quick retries on the *same* URL when `open` hits HTTP 403 on a non-expired
 /// URL (YouTube's `googlevideo.com` CDN frequently rejects freshly minted
@@ -95,6 +96,7 @@ struct State {
     error: Option<NetError>,
     /// New URL handed over after expiry, picked up by the fetcher.
     refreshed: Option<HttpStream>,
+    on_expired: Option<Box<dyn Fn() + Send>>,
     closed: bool,
 }
 
@@ -181,6 +183,7 @@ impl NetBuffer {
                 read_pos: 0,
                 error: None,
                 refreshed: None,
+                on_expired: None,
                 closed: false,
             }),
             cond: Condvar::new(),
@@ -234,10 +237,13 @@ impl NetBuffer {
     }
 
     /// Fetcher side: marks the URL expired and waits for a new one.
-    /// Returns `None` if the source was closed meanwhile.
+    /// Returns `None` if the source was closed or given up meanwhile.
     fn wait_refresh(&self) -> Option<HttpStream> {
         let mut s = self.lock();
         s.error = Some(NetError::Expired);
+        if let Some(notify) = &s.on_expired {
+            notify();
+        }
         self.cond.notify_all();
         loop {
             if s.closed {
@@ -246,12 +252,27 @@ impl NetBuffer {
             if let Some(stream) = s.refreshed.take() {
                 return Some(stream);
             }
+            if s.error != Some(NetError::Expired) {
+                return None;
+            }
             s = self.cond.wait(s).unwrap_or_else(|e| e.into_inner());
         }
     }
 
+    fn close(&self) {
+        self.lock().closed = true;
+        self.cond.notify_all();
+    }
+
     fn closed(&self) -> bool {
         self.lock().closed
+    }
+
+    /// True if the reader is about to run out of data.
+    fn starving(&self) -> bool {
+        let s = self.lock();
+        let ahead = s.contiguous_from(s.read_pos);
+        ahead < STARVING && s.read_pos + ahead < self.len
     }
 }
 
@@ -276,8 +297,7 @@ impl HttpSource {
 impl Drop for HttpSource {
     fn drop(&mut self) {
         // The fetcher notices at its next chunk and exits.
-        self.buffer.lock().closed = true;
-        self.buffer.cond.notify_all();
+        self.buffer.close();
     }
 }
 
@@ -299,6 +319,9 @@ impl Read for HttpSource {
                 self.pos += n as u64;
                 s.read_pos = self.pos;
                 return Ok(n);
+            }
+            if s.closed {
+                return Err(io::Error::other("the stream was closed"));
             }
             // An expired URL waits for a refresh (up to the read timeout).
             if let Some(e) = s.error.as_ref().filter(|e| **e != NetError::Expired) {
@@ -364,6 +387,31 @@ impl super::NetSource for NetBuffer {
         drop(s);
         self.cond.notify_all();
     }
+
+    fn on_expired(&self, notify: Box<dyn Fn() + Send>) {
+        let mut s = self.lock();
+        if s.error == Some(NetError::Expired) {
+            notify();
+        }
+        s.on_expired = Some(notify);
+    }
+
+    fn give_up(&self, reason: String) {
+        let mut s = self.lock();
+        if s.error == Some(NetError::Expired) {
+            s.error = Some(NetError::Network(reason));
+        }
+        drop(s);
+        self.cond.notify_all();
+    }
+
+    fn close(&self) {
+        NetBuffer::close(self);
+    }
+
+    fn closed(&self) -> bool {
+        NetBuffer::closed(self)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -420,6 +468,9 @@ fn request(agent: &Agent, stream: &HttpStream, start: u64, end: u64) -> Fetch {
             };
             if r_start != start {
                 return Fetch::Fatal(NetError::Network(format!("asked bytes {start}.., got {r_start}..")));
+            }
+            if r_end < start || total.is_some_and(|total| r_end >= total) {
+                return Fetch::Fatal(NetError::Network(format!("invalid range {r_start}-{r_end}")));
             }
             Fetch::Ok { body: resp.into_body(), start, end: r_end + 1, total, ranged: true }
         }
@@ -542,9 +593,9 @@ fn fetcher(agent: Agent, mut stream: HttpStream, buf: Arc<NetBuffer>, first: Opt
                     Fetch::Ok { total: Some(total), .. } if total != buf.len => {
                         return buf.fail(NetError::Network(format!("length changed: {} -> {total}", buf.len)));
                     }
-                    Fetch::Ok { body, start, end: got_end, .. } => {
+                    Fetch::Ok { body, start, end, ranged, .. } => {
                         forbidden_retries = 0;
-                        (body, start, got_end)
+                        (body, start, if ranged { end.min(buf.len) } else { buf.len })
                     }
                     Fetch::Forbidden
                         if has_future_expiry(stream.expires_at)
@@ -566,7 +617,7 @@ fn fetcher(agent: Agent, mut stream: HttpStream, buf: Arc<NetBuffer>, first: Opt
                     Fetch::Fatal(e) => return buf.fail(e),
                     Fetch::Retry(msg) => {
                         retries += 1;
-                        if retries > MAX_RETRIES {
+                        if retries > MAX_RETRIES && buf.starving() {
                             return buf.fail(NetError::Network(msg));
                         }
                         thread::sleep(backoff(retries));
@@ -585,7 +636,7 @@ fn fetcher(agent: Agent, mut stream: HttpStream, buf: Arc<NetBuffer>, first: Opt
                     // reply with no data at all counts as a failed attempt.
                     if pos == request_start {
                         retries += 1;
-                        if retries > MAX_RETRIES {
+                        if retries > MAX_RETRIES && buf.starving() {
                             return buf.fail(NetError::Network("empty response body".into()));
                         }
                         thread::sleep(backoff(retries));
@@ -611,7 +662,7 @@ fn fetcher(agent: Agent, mut stream: HttpStream, buf: Arc<NetBuffer>, first: Opt
                 }
                 Err(e) => {
                     retries += 1;
-                    if retries > MAX_RETRIES {
+                    if retries > MAX_RETRIES && buf.starving() {
                         return buf.fail(NetError::Network(e.to_string()));
                     }
                     thread::sleep(backoff(retries));

@@ -50,7 +50,7 @@ fn play(engine: &Engine, events: &std::sync::mpsc::Receiver<Event>, on_expired: 
     loop {
         match events.recv_timeout(Duration::from_secs(20)).expect("engine event") {
             Event::Ended => return seen,
-            Event::Error(e) => panic!("{e}"),
+            Event::Error(e) | Event::LoadFailed { message: e, .. } => panic!("{e}"),
             Event::StreamExpired { refresh, .. } => {
                 seen.push("expired".into());
                 on_expired();
@@ -88,6 +88,7 @@ fn engine_plays_and_seeks_hls() {
     let url = format!("{}/list.m3u8", server.url);
     let (engine, events, capture) = engine();
     let request = |paused| Command::Load {
+        id: 0,
         request: Box::new(MediaRequest {
             info: TrackInfo::new(TrackRef::SoundCloud("https://soundcloud.com/test/sine".into()), "sine"),
             input: MediaInput::Hls(stream(url.clone())),
@@ -139,7 +140,7 @@ fn expired_segment_fails_the_load_with_stream_expired() {
         input: MediaInput::Hls(stream(format!("{}/list.m3u8", server.url))),
     });
     match events.recv_timeout(Duration::from_secs(20)).expect("engine event") {
-        Event::Error(e) => assert!(e.contains("expired"), "{e}"),
+        Event::LoadFailed { message: e, .. } => assert!(e.contains("expired"), "{e}"),
         other => panic!("expected an error, got {other:?}"),
     }
 }

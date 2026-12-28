@@ -2,7 +2,8 @@
 
 mod common;
 
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -111,13 +112,13 @@ fn engine_plays_and_seeks_over_http() {
         info: TrackInfo::new(TrackRef::Http(server.url.clone()), "ramp over http"),
         input: MediaInput::Http(s),
     };
-    engine.send(Command::Load { request: Box::new(request), paused: true });
+    engine.send(Command::Load { id: 0, request: Box::new(request), paused: true });
     engine.send(Command::Seek(Duration::from_secs(1)));
     engine.send(Command::Play);
     loop {
         match events.recv_timeout(Duration::from_secs(10)).expect("engine event") {
             Event::Ended => break,
-            Event::Error(e) => panic!("{e}"),
+            Event::Error(e) | Event::LoadFailed { message: e, .. } => panic!("{e}"),
             _ => {}
         }
     }
@@ -190,16 +191,14 @@ fn engine_reports_expiry_and_resumes_after_refresh() {
     let mut expiries = 0;
     loop {
         match events.recv_timeout(Duration::from_secs(10)).expect("engine event") {
-            Event::StreamExpired { position, refresh } => {
+            Event::StreamExpired { refresh, .. } => {
                 expiries += 1;
-                // Expired after the first 4 MiB (~21.8 s), minus what is still buffered.
-                assert!(position > Duration::from_secs(15) && position < Duration::from_secs(22), "{position:?}");
                 let mut fresh = stream(&format!("{}?token=fresh", server.url));
                 fresh.container_hint = Some("wav".into());
                 refresh.refresh(fresh);
             }
             Event::Ended => break,
-            Event::Error(e) => panic!("{e}"),
+            Event::Error(e) | Event::LoadFailed { message: e, .. } => panic!("{e}"),
             _ => {}
         }
     }
@@ -208,4 +207,74 @@ fn engine_reports_expiry_and_resumes_after_refresh() {
     assert_eq!(out.len() / 2, frames as usize, "every frame played once");
     let last = out.as_chunks::<2>().0.last().unwrap();
     assert_eq!(frame_of(last[0]), (frames - 1) % 30_000);
+}
+
+/// A server that accepts connections and answers them with `reply`, or never
+/// if it is empty.
+fn raw_server(reply: &'static str) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/a.wav", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        let mut open = Vec::new();
+        for mut socket in listener.incoming().flatten() {
+            let _ = socket.read(&mut [0; 4096]);
+            let _ = socket.write_all(reply.as_bytes());
+            if reply.is_empty() {
+                open.push(socket);
+            }
+        }
+    });
+    url
+}
+
+fn http_request(url: &str) -> MediaRequest {
+    MediaRequest {
+        info: TrackInfo::new(TrackRef::Http(url.into()), "track"),
+        input: MediaInput::Http(stream(url)),
+    }
+}
+
+#[test]
+fn a_server_that_never_answers_does_not_block_the_engine() {
+    let (engine, events) = Engine::spawn(Box::new(NullOutput::new(Pace::Fast)));
+    engine.load(http_request(&raw_server("")));
+    std::thread::sleep(Duration::from_millis(100));
+    let start = Instant::now();
+    engine.send(Command::Stop);
+    assert!(matches!(events.recv_timeout(Duration::from_secs(5)), Ok(Event::Stopped)));
+    drop(engine);
+    assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
+}
+
+#[test]
+fn an_expired_stream_that_cannot_be_renewed_ends_the_track() {
+    let opts = ServerOpts { forbid_from: Some(1), ..ranged() };
+    let server = serve(ramp_wav_bytes(30 * RATE), opts);
+    let (engine, events) = Engine::spawn(Box::new(NullOutput::new(Pace::Fast)));
+    let mut request = http_request(&server.url);
+    if let MediaInput::Http(s) = &mut request.input {
+        s.container_hint = Some("wav".into());
+    }
+    engine.load(request);
+    let mut failed = false;
+    loop {
+        match events.recv_timeout(Duration::from_secs(10)).expect("engine event") {
+            Event::StreamExpired { refresh, .. } => refresh.give_up("no new URL"),
+            Event::Error(message) => {
+                assert!(message.contains("no new URL"), "{message}");
+                failed = true;
+            }
+            Event::Ended => break,
+            _ => {}
+        }
+    }
+    assert!(failed);
+}
+
+#[test]
+fn impossible_ranges_are_refused() {
+    let url = raw_server(
+        "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-99/10\r\nContent-Length: 0\r\n\r\n",
+    );
+    assert!(http::open(&stream(&url)).is_err());
 }

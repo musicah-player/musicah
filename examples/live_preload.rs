@@ -21,7 +21,7 @@ fn main() {
 
     let capture = Arc::new(Mutex::new(Vec::new()));
     let (engine, events) = Engine::spawn(Box::new(NullOutput::new(Pace::Realtime).capturing(capture)));
-    engine.send(Command::Load { request: Box::new(MediaRequest { info: a.info, input: a.input }), paused: true });
+    engine.send(Command::Load { id: 0, request: Box::new(MediaRequest { info: a.info, input: a.input }), paused: true });
     let t0 = Instant::now();
     let mut preload_sent = None;
     loop {
@@ -48,7 +48,7 @@ fn main() {
                 break;
             }
             Event::Ended => panic!("ended without advancing"),
-            Event::Error(e) | Event::PreloadFailed { message: e, .. } => panic!("{e}"),
+            Event::Error(e) | Event::LoadFailed { message: e, .. } | Event::PreloadFailed { message: e, .. } => panic!("{e}"),
             other => println!("{other:?}"),
         }
     }

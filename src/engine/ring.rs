@@ -28,6 +28,9 @@ pub struct RingShared {
     pub underruns: AtomicU64,
     /// Output backend: errors reported by the audio server (xruns, device lost).
     pub output_errors: AtomicU64,
+    /// Output backend: the stream is dead (device unplugged) and must be
+    /// opened again.
+    output_lost: AtomicBool,
 }
 
 impl RingShared {
@@ -37,6 +40,15 @@ impl RingShared {
 
     pub fn written_total(&self) -> u64 {
         self.written_total.load(Ordering::Acquire)
+    }
+
+    /// Reports that the output stream will not play anything any more.
+    pub fn set_output_lost(&self) {
+        self.output_lost.store(true, Ordering::Release);
+    }
+
+    pub fn output_lost(&self) -> bool {
+        self.output_lost.load(Ordering::Acquire)
     }
 
     pub fn end_of_input(&self) -> bool {

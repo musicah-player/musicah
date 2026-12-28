@@ -9,6 +9,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use cpal::ErrorKind;
 pub use cpal::{DeviceType, InterfaceType};
 
 use super::render::Renderer;
@@ -83,8 +84,16 @@ impl OutputBackend for CpalOutput {
                 move |out: &mut [f32], _: &cpal::OutputCallbackInfo| {
                     renderer.render(out);
                 },
-                move |_err| {
-                    // Real-time context: count only, no allocation or I/O.
+                move |err| {
+                    // Real-time context: atomics only, no allocation or I/O.
+                    match err.kind() {
+                        // The system moved the stream to another device.
+                        ErrorKind::DeviceChanged | ErrorKind::RealtimeDenied => return,
+                        ErrorKind::DeviceNotAvailable
+                        | ErrorKind::HostUnavailable
+                        | ErrorKind::StreamInvalidated => shared.set_output_lost(),
+                        _ => {}
+                    }
                     shared.output_errors.fetch_add(1, Ordering::Relaxed);
                 },
                 None,

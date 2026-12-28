@@ -29,7 +29,7 @@ fn main() {
     let capture = Arc::new(Mutex::new(Vec::new()));
     let (engine, events) = Engine::spawn(Box::new(NullOutput::new(Pace::Fast).capturing(capture.clone())));
     let t1 = Instant::now();
-    engine.send(Command::Load { request: Box::new(MediaRequest { info: resolved.info, input: resolved.input }), paused: true });
+    engine.send(Command::Load { id: 0, request: Box::new(MediaRequest { info: resolved.info, input: resolved.input }), paused: true });
     let (mut rate, mut channels, mut duration) = (0u32, 0usize, None);
     loop {
         match events.recv_timeout(Duration::from_secs(60)).expect("event") {
@@ -43,7 +43,7 @@ fn main() {
                 engine.send(Command::Play);
             }
             Event::Ended => break,
-            Event::Error(e) => panic!("{e}"),
+            Event::Error(e) | Event::LoadFailed { message: e, .. } => panic!("{e}"),
             Event::StreamExpired { .. } => panic!("unexpected expiry"),
             Event::Stopped | Event::Advanced { .. } | Event::PreloadFailed { .. } | Event::LoudnessMeasured { .. } => {}
         }

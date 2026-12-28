@@ -24,6 +24,7 @@ fn main() {
     let (engine, events) = Engine::spawn(Box::new(NullOutput::new(Pace::Fast).capturing(capture.clone())));
     let t1 = Instant::now();
     engine.send(Command::Load {
+        id: 0,
         request: Box::new(MediaRequest {
             info: TrackInfo::new(TrackRef::Http(url), "live hls"),
             input: MediaInput::Hls(stream),
@@ -45,7 +46,7 @@ fn main() {
                 );
             }
             Event::Ended => break,
-            Event::Error(e) => panic!("{e}"),
+            Event::Error(e) | Event::LoadFailed { message: e, .. } => panic!("{e}"),
             _ => {}
         }
     }

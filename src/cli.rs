@@ -572,14 +572,13 @@ fn play(args: PlayArgs) -> ExitCode {
 
     let max_attempts = config.stream_resolve_attempts.max(1);
     let mut attempts_used = prepared.attempts_used;
-    let mut loaded = false;
 
     let (engine, events) = Engine::spawn(Box::new(CpalOutput::new()));
     engine.send(Command::SetVolume(args.volume.unwrap_or(config.volume)));
     let mut normalization = config.normalization;
     normalization.enabled &= args.normalize;
     engine.send(Command::SetNormalization(normalization));
-    engine.send(Command::Load { request: Box::new(prepared.request), paused: args.paused });
+    engine.send(Command::Load { id: 0, request: Box::new(prepared.request), paused: args.paused });
     // Results of background stream renewals.
     let (renewals_tx, renewals) = mpsc::channel::<Result<(), String>>();
 
@@ -618,16 +617,15 @@ fn play(args: PlayArgs) -> ExitCode {
 
         match events.recv_timeout(wait) {
             Ok(Event::Loaded { info, .. }) => {
-                loaded = true;
                 write_line(interactive, &format_track(&info));
             }
             Ok(Event::Ended) | Ok(Event::Stopped) => {
                 restore_raw(&mut raw, interactive);
                 return ExitCode::SUCCESS;
             }
-            Ok(Event::StreamExpired { position, refresh }) => match &prepared.online {
+            Ok(Event::StreamExpired { refresh, .. }) => match &prepared.online {
                 Some(track_ref) => {
-                    write_line(interactive, &format!("stream URL expired at {}: renewing…", format_duration(position)));
+                    write_line(interactive, "stream URL expired: renewing…");
                     renew_in_background(
                         ytdlp.clone(),
                         track_ref.clone(),
@@ -636,15 +634,15 @@ fn play(args: PlayArgs) -> ExitCode {
                         renewals_tx.clone(),
                     );
                 }
-                None => {
-                    restore_raw(&mut raw, interactive);
-                    eprintln!("error: stream expired at {}", format_duration(position));
-                    return ExitCode::FAILURE;
-                }
+                None => refresh.give_up("the stream expired"),
             },
             Ok(Event::Error(message)) => {
-                if !loaded
-                    && let Some(track_ref) = &prepared.online
+                restore_raw(&mut raw, interactive);
+                eprintln!("error: {message}");
+                return ExitCode::FAILURE;
+            }
+            Ok(Event::LoadFailed { message, .. }) => {
+                if let Some(track_ref) = &prepared.online
                     && attempts_used < max_attempts
                     && is_retryable_stream_error(&message)
                 {
@@ -666,6 +664,7 @@ fn play(args: PlayArgs) -> ExitCode {
                         Ok((ResolvedTrack { info, input }, used)) => {
                             attempts_used = used;
                             engine.send(Command::Load {
+                                id: 0,
                                 request: Box::new(MediaRequest { info, input }),
                                 paused: args.paused,
                             });
@@ -681,7 +680,7 @@ fn play(args: PlayArgs) -> ExitCode {
                     }
                 }
                 restore_raw(&mut raw, interactive);
-                if !loaded && attempts_used > 1 {
+                if attempts_used > 1 {
                     eprintln!(
                         "error: could not play track after {attempts_used} attempts: {message}"
                     );
@@ -701,11 +700,8 @@ fn play(args: PlayArgs) -> ExitCode {
 
         match renewals.try_recv() {
             Ok(Ok(())) => write_line(interactive, "stream renewed"),
-            Ok(Err(err)) => {
-                restore_raw(&mut raw, interactive);
-                eprintln!("error: cannot renew the stream: {err}");
-                return ExitCode::FAILURE;
-            }
+            // What is already downloaded still plays.
+            Ok(Err(err)) => write_line(interactive, &format!("cannot renew the stream: {err}")),
             Err(_) => {}
         }
 
@@ -752,6 +748,9 @@ fn renew_in_background(
                     }
                 }
             }
+        }
+        if let Err(reason) = &outcome {
+            refresh.give_up(reason.as_str());
         }
         let _ = done.send(outcome);
     });
