@@ -6,10 +6,9 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::config::{expand_tilde, home_dir};
+use crate::source::scan::is_supported_audio;
 use crate::types::TrackRef;
-
-/// Audio file extensions that identify a line as a local path.
-const AUDIO_EXTENSIONS: &[&str] = &["flac", "mp3", "m4a", "aac", "opus", "ogg", "wav", "alac"];
 
 /// One parsed entry from a user playlist file.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,12 +53,19 @@ pub fn parse_playlist_str(content: &str, base_dir: Option<&Path>) -> Vec<Playlis
             continue;
         }
 
-        let cleaned = strip_list_prefix(line);
-        if cleaned.is_empty() {
+        let entry = strip_list_prefix(line);
+        if entry.is_empty() {
             continue;
         }
+        // The number of "01 - Intro.flac" belongs to the file name.
+        let file = strip_bullets(line);
+        let entry = if is_supported_audio(Path::new(file)) && !is_explicit(entry) {
+            file
+        } else {
+            entry
+        };
 
-        entries.push(classify(cleaned, pending_title.take(), base_dir));
+        entries.push(classify(entry, pending_title.take(), base_dir));
     }
 
     entries
@@ -67,8 +73,15 @@ pub fn parse_playlist_str(content: &str, base_dir: Option<&Path>) -> Vec<Playlis
 
 /// Reads and parses a playlist file from disk.
 pub fn parse_playlist_file(path: &Path) -> crate::Result<Vec<PlaylistEntry>> {
-    let content = std::fs::read_to_string(path)?;
+    let content = decode_text(std::fs::read(path)?);
     Ok(parse_playlist_str(&content, path.parent()))
+}
+
+/// Plain `.m3u` files written by older players are in Latin-1, where every
+/// byte is the code point of its character.
+fn decode_text(bytes: Vec<u8>) -> String {
+    String::from_utf8(bytes)
+        .unwrap_or_else(|err| err.as_bytes().iter().copied().map(char::from).collect())
 }
 
 /// Returns the title of an `#EXTINF:<secs>,<title>` line.
@@ -100,16 +113,23 @@ fn strip_list_prefix(line: &str) -> &str {
     current.trim()
 }
 
+fn strip_bullets(line: &str) -> &str {
+    let mut current = line.trim();
+    while let Some(rest) = strip_bullet(current) {
+        current = rest;
+    }
+    current
+}
+
+/// Bullets: "- ", "* ", "• " (with any whitespace after the marker).
+fn strip_bullet(line: &str) -> Option<&str> {
+    let rest = line.strip_prefix(['-', '*', '•'])?;
+    rest.starts_with(char::is_whitespace).then(|| rest.trim_start())
+}
+
 fn strip_one_prefix(line: &str) -> Option<&str> {
-    // Bullets: "- ", "* ", "• " (with any whitespace after the marker).
-    let mut chars = line.chars();
-    if let Some(marker) = chars.next()
-        && matches!(marker, '-' | '*' | '•')
-    {
-        let rest = chars.as_str();
-        if rest.chars().next().is_some_and(char::is_whitespace) {
-            return Some(rest.trim_start());
-        }
+    if let Some(rest) = strip_bullet(line) {
+        return Some(rest);
     }
 
     // Numbering: "1. ", "01) ", and "12 - ". Requiring the separator keeps
@@ -161,6 +181,10 @@ fn classify(line: &str, title_hint: Option<String>, base_dir: Option<&Path>) -> 
             track_ref: TrackRef::Http(line.to_owned()),
             title_hint,
         };
+    }
+
+    if let Some(path) = file_url_path(line) {
+        return PlaylistEntry::LocalPath { path, title_hint };
     }
 
     if is_local_path(line) {
@@ -294,27 +318,46 @@ fn is_local_path(line: &str) -> bool {
         return false;
     }
 
-    line.starts_with('/')
-        || line.starts_with("~/")
-        || line.starts_with("./")
-        || line.starts_with("../")
-        || has_audio_extension(line)
+    has_path_prefix(line) || is_supported_audio(Path::new(line))
 }
 
-fn has_audio_extension(line: &str) -> bool {
-    Path::new(line)
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| {
-            AUDIO_EXTENSIONS
-                .iter()
-                .any(|known| known.eq_ignore_ascii_case(extension))
-        })
+/// A link, or a path that cannot be mistaken for a title.
+fn is_explicit(line: &str) -> bool {
+    line.contains("://") || has_path_prefix(line) || Path::new(line).is_absolute()
+}
+
+fn has_path_prefix(line: &str) -> bool {
+    ["/", "~/", "./", "../"].iter().any(|prefix| line.starts_with(prefix))
+}
+
+/// Path of a `file://` URL, as written by many players.
+fn file_url_path(line: &str) -> Option<PathBuf> {
+    let scheme = line.get(..7).filter(|scheme| scheme.eq_ignore_ascii_case("file://"))?;
+    let rest = &line[scheme.len()..];
+    let path = percent_decode(rest.strip_prefix("localhost").unwrap_or(rest));
+    // "/C:/Music" is "C:/Music".
+    let drive = path.strip_prefix('/').filter(|path| path.as_bytes().get(1) == Some(&b':'));
+    Some(PathBuf::from(drive.unwrap_or(&path)))
+}
+
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        let escaped = (bytes[at] == b'%')
+            .then(|| text.get(at + 1..at + 3))
+            .flatten()
+            .and_then(|hex| u8::from_str_radix(hex, 16).ok());
+        out.push(escaped.unwrap_or(bytes[at]));
+        at += if escaped.is_some() { 3 } else { 1 };
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 fn resolve_local_path(line: &str, base_dir: Option<&Path>) -> PathBuf {
-    let path = PathBuf::from(line);
-    if path.is_absolute() || line.starts_with("~/") {
+    let path = expand_tilde(Path::new(line), home_dir().as_deref());
+    if path.is_absolute() {
         return path;
     }
 
@@ -526,5 +569,55 @@ https://soundcloud.com/artist/track?si=abc
             track_ref,
             title_hint: None,
         }
+    }
+
+    fn local(line: &str) -> PathBuf {
+        match parse_playlist_str(line, Some(Path::new("/lists"))).remove(0) {
+            PlaylistEntry::LocalPath { path, .. } => path,
+            other => panic!("{line}: expected a local path, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn numbers_in_file_names_are_not_list_numbering() {
+        assert_eq!(local("01 - Intro.flac"), Path::new("/lists/01 - Intro.flac"));
+        assert_eq!(local("02. Song.mp3"), Path::new("/lists/02. Song.mp3"));
+        assert_eq!(local("Album/03 - End.ogg"), Path::new("/lists/Album/03 - End.ogg"));
+        // An explicit path after the numbering is still a numbered list.
+        assert_eq!(local("1. /music/a.flac"), Path::new("/music/a.flac"));
+        assert_eq!(local("- song.flac"), Path::new("/lists/song.flac"));
+    }
+
+    #[test]
+    fn every_format_of_the_library_is_a_local_path() {
+        for name in ["a.webm", "a.oga", "a.mka", "a.aiff", "a.aif"] {
+            assert_eq!(local(name), Path::new("/lists").join(name));
+        }
+    }
+
+    #[test]
+    fn file_urls_and_home_paths_are_local() {
+        if cfg!(windows) {
+            assert_eq!(local("file:///C:/My%20Music/a.mp3"), Path::new("C:/My Music/a.mp3"));
+        } else {
+            assert_eq!(local("file:///music/My%20Song.mp3"), Path::new("/music/My Song.mp3"));
+            assert_eq!(local("file://localhost/a%C3%A8.mp3"), Path::new("/a\u{e8}.mp3"));
+        }
+        let home = crate::config::home_dir().expect("home");
+        assert_eq!(local("~/x.mp3"), home.join("x.mp3"));
+    }
+
+    #[test]
+    fn playlists_in_latin1_are_readable() {
+        let dir = std::env::temp_dir().join(format!("musicah-latin1-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("old.m3u");
+        std::fs::write(&file, b"#EXTM3U\nPerch\xe9.mp3\n").unwrap();
+        let entries = parse_playlist_file(&file);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(
+            entries.unwrap(),
+            [PlaylistEntry::LocalPath { path: dir.join("Perch\u{e9}.mp3"), title_hint: None }]
+        );
     }
 }
