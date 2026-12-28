@@ -58,19 +58,6 @@ pub enum NavItem {
 }
 
 impl NavItem {
-    pub fn label(&self, lang: Language) -> String {
-        let t = i18n::text(lang);
-        match self {
-            NavItem::Favorites => t.nav_favorites.to_string(),
-            NavItem::SavedAlbums => t.nav_saved_albums.to_string(),
-            NavItem::Artists => t.nav_artists.to_string(),
-            NavItem::LocalFiles => t.nav_local_files.to_string(),
-            NavItem::RecentlyPlayed => t.nav_recently_played.to_string(),
-            NavItem::MostPlayed => t.nav_most_played.to_string(),
-            NavItem::Search => t.nav_search.to_string(),
-            NavItem::Playlist(p) => format!("☰ {} ({})", p.name, p.track_count),
-        }
-    }
 }
 
 /// Search backend selected inside the `/` search modal.
@@ -444,19 +431,6 @@ impl PreviewTarget {
         match self {
             PreviewTarget::Track(track) => CoverKey::Track(track.track_ref.clone()),
             PreviewTarget::Album { cover_url, .. } => CoverKey::Url(cover_url.clone()),
-        }
-    }
-
-    pub fn caption(&self) -> String {
-        match self {
-            PreviewTarget::Track(track) => match &track.artist {
-                Some(a) => format!("{} — {a}", track.title),
-                None => track.title.clone(),
-            },
-            PreviewTarget::Album { title, artist, .. } => match artist {
-                Some(a) => format!("{title} — {a}"),
-                None => title.clone(),
-            },
         }
     }
 

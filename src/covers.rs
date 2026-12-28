@@ -1,10 +1,7 @@
-//! Cover art loader, square cropper, and disk/RAM cache (`~/.cache/musicah/covers/`).
+//! Cover art: thumbnails from the network, or pictures embedded in local files.
 //!
-//! Fetches online thumbnails over HTTPS (capped at 5 MiB) or extracts embedded
-//! album art from local audio files via `lofty`, strips YouTube 4:3 black
-//! letterbox bars when present, center-crops every image to an exact 1:1
-//! square, and builds a resizable [`StatefulProtocol`] so artwork scales
-//! cleanly whenever the terminal window is resized.
+//! Covers are cropped to a square, without the black bars YouTube adds to some,
+//! and kept in memory and under `~/.cache/musicah/covers/`.
 
 use std::collections::HashMap;
 use std::fs;

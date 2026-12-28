@@ -182,7 +182,7 @@ fn read_track(path: &Path, report: &mut ScanReport) {
 }
 
 /// Sorts tracks by artist, album, track number, and title (case-insensitive
-/// on text) for a stable, clean UI order.
+/// on text) so that the order never changes.
 fn sort_tracks(tracks: &mut [TrackInfo]) {
     tracks.sort_by_cached_key(|track| {
         (

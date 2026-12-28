@@ -1,5 +1,5 @@
-//! Terminal user interface (ratatui) in Demus style:
-//! Library / Playlists / Search · Now Playing & Track/Album view · Queue & Cover preview.
+//! The terminal interface: library, playlists and search on the left, the
+//! current list in the middle, queue and cover on the right.
 
 pub mod downloader;
 mod keys;
@@ -317,7 +317,7 @@ fn is_retryable_online_track(track: &TrackInfo, local_override: Option<&std::pat
     matches!(track.track_ref, TrackRef::YouTube(_) | TrackRef::SoundCloud(_))
 }
 
-/// Launches the full interactive Demus-style TUI.
+/// Runs the terminal interface until the user quits.
 pub fn run() -> ExitCode {
     let _ = logging::init_default(Level::Info);
     logging::info("tui", "starting musicah TUI");
@@ -1285,8 +1285,8 @@ fn apply_failure_outcome(
     }
 }
 
-/// Returns the local downloaded file path for an online track if it still
-/// exists on disk, enabling instant transparent offline playback from any view.
+/// The downloaded file of an online track, if it is still there: it plays
+/// instead of the stream.
 fn resolve_local_override(
     library: &Library,
     state: &mut AppState,

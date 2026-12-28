@@ -1,9 +1,5 @@
-//! Background workers for the TUI.
-//!
-//! All blocking operations (yt-dlp searches, album fetches, stream URL
-//! resolution, pre-resolution of the next queued track, expired-stream renewal,
-//! local folder scans, and playlist imports) run off the UI thread so the
-//! interface stays responsive at all times.
+//! Background work of the interface: everything that waits for the network or
+//! the disk.
 //!
 //! Four threads run the same code on separate queues, so that slow work never
 //! delays what the user is waiting for:

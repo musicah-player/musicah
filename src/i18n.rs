@@ -1,7 +1,6 @@
-//! Internationalization for `musicah` (English default, Italian optional).
+//! Texts of the interface in English and Italian.
 //!
-//! All static UI labels live in [`Text`] with compile-time completeness across
-//! [`Language::En`] and [`Language::It`].
+//! They are the fields of [`Text`], so a missing translation does not compile.
 
 use serde::{Deserialize, Serialize};
 
@@ -21,13 +20,6 @@ impl Language {
         match self {
             Language::En => Language::It,
             Language::It => Language::En,
-        }
-    }
-
-    pub fn code(self) -> &'static str {
-        match self {
-            Language::En => "en",
-            Language::It => "it",
         }
     }
 
@@ -81,9 +73,7 @@ pub struct Text {
     // Navigation / panes
     pub pane_library: &'static str,
     pub pane_playlists: &'static str,
-    pub pane_now_playing: &'static str,
     pub pane_queue: &'static str,
-    pub pane_cover: &'static str,
     pub nav_favorites: &'static str,
     pub nav_saved_albums: &'static str,
     pub nav_artists: &'static str,
@@ -113,7 +103,6 @@ pub struct Text {
 
     // Modals
     pub modal_search_title: &'static str,
-    pub modal_search_source: &'static str,
     pub modal_search_hint: &'static str,
     pub modal_new_playlist_title: &'static str,
     pub modal_new_playlist_prompt: &'static str,
@@ -178,7 +167,6 @@ pub struct Text {
     pub toast_stream_refreshed: &'static str,
     pub toast_refresh_failed: &'static str,
     pub toast_audio_error: &'static str,
-    pub toast_error: &'static str,
     pub toast_db_error: &'static str,
     pub toast_config_ignored: &'static str,
     pub toast_found_tracks: &'static str,
@@ -400,9 +388,7 @@ pub const EN: Text = Text {
 
     pane_library: "LIBRARY",
     pane_playlists: "PLAYLISTS",
-    pane_now_playing: "Now Playing",
     pane_queue: "UP NEXT",
-    pane_cover: "COVER",
     nav_favorites: "♥ Favorites",
     nav_saved_albums: "★ Saved Albums",
     nav_artists: "◉ Artists",
@@ -429,7 +415,6 @@ pub const EN: Text = Text {
     search_library: "Local / saved library",
 
     modal_search_title: "Search music",
-    modal_search_source: "Source (Tab / Shift+Tab): ",
     modal_search_hint: "Enter search · Tab / Shift+Tab source · ↑ ↓ history · Esc close",
     modal_new_playlist_title: "New playlist",
     modal_new_playlist_prompt: "Playlist name:",
@@ -492,7 +477,6 @@ pub const EN: Text = Text {
     toast_stream_refreshed: "Stream URL refreshed",
     toast_refresh_failed: "Stream refresh failed",
     toast_audio_error: "Audio error",
-    toast_error: "Error",
     toast_db_error: "Database error",
     toast_config_ignored: "Settings not used, config.toml has an error",
     toast_found_tracks: "Tracks found",
@@ -726,9 +710,7 @@ pub const IT: Text = Text {
 
     pane_library: "LIBRERIA",
     pane_playlists: "PLAYLIST",
-    pane_now_playing: "In riproduzione",
     pane_queue: "IN CODA",
-    pane_cover: "COPERTINA",
     nav_favorites: "♥ Preferiti",
     nav_saved_albums: "★ Album salvati",
     nav_artists: "◉ Artisti",
@@ -755,7 +737,6 @@ pub const IT: Text = Text {
     search_library: "Libreria locale/salvata",
 
     modal_search_title: "Cerca musica",
-    modal_search_source: "Fonte (Tab / Shift+Tab): ",
     modal_search_hint: "Invio cerca · Tab / Shift+Tab fonte · ↑ ↓ cronologia · Esc chiudi",
     modal_new_playlist_title: "Nuova playlist",
     modal_new_playlist_prompt: "Nome playlist:",
@@ -818,7 +799,6 @@ pub const IT: Text = Text {
     toast_stream_refreshed: "Stream rinnovato",
     toast_refresh_failed: "Rinnovo fallito",
     toast_audio_error: "Errore audio",
-    toast_error: "Errore",
     toast_db_error: "Errore DB",
     toast_config_ignored: "Impostazioni non usate, errore in config.toml",
     toast_found_tracks: "Brani trovati",

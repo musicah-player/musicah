@@ -1,30 +1,26 @@
-//! Extended track metadata, audio properties, and credits fetcher for the
-//! Track Info (`i`) modal.
+//! What the Track Info window shows about a track.
 //!
-//! - **YouTube / YouTube Music**: fast InnerTube `player` POST (~0.3s) using
-//!   `ureq`, parsing `videoDetails`, `microformat`, and
-//!   structured "Provided to YouTube by …" credits.
-//! - **SoundCloud**: `yt-dlp --dump-single-json --no-download`.
-//! - **Local files**: `lofty` audio properties & extended tags + file size.
+//! - YouTube: the `player` request of its web page, with the credits written in
+//!   the "Provided to YouTube by …" descriptions.
+//! - SoundCloud: yt-dlp.
+//! - Local files: their tags and audio properties.
 
-use std::io::Read;
 use std::path::Path;
-use std::process::Stdio;
-use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use lofty::file::{AudioFile, TaggedFileExt};
 use lofty::tag::{Accessor, ItemKey};
 use serde_json::Value;
 
 use crate::source::http::tls_config;
+use crate::source::ytdlp::YtDlp;
 use crate::types::TrackRef;
 
 const INNERTUBE_PLAYER_URL: &str = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false";
 const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
 const YTDLP_TIMEOUT: Duration = Duration::from_secs(20);
 
-/// Rich metadata fetched on demand for the Track Info modal.
+/// Everything Track Info can show; what a source does not know is empty.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TrackDetails {
     pub channel: Option<String>,
@@ -244,52 +240,9 @@ fn split_credit_line(line: &str) -> Option<(&str, &str)> {
 }
 
 fn fetch_soundcloud_details(url: &str) -> crate::Result<TrackDetails> {
-    let mut child = crate::tools::command(crate::tools::YTDLP)
-        .args(["--dump-single-json", "--no-download", "--no-warnings", url])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-
-    let mut stdout_pipe = child.stdout.take();
-    let mut stderr_pipe = child.stderr.take();
-    let out_handle = thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(ref mut p) = stdout_pipe {
-            let _ = p.read_to_end(&mut buf);
-        }
-        buf
-    });
-    let err_handle = thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(ref mut p) = stderr_pipe {
-            let _ = p.read_to_end(&mut buf);
-        }
-        buf
-    });
-
-    let deadline = Instant::now() + YTDLP_TIMEOUT;
-    let status = loop {
-        if let Some(st) = child.try_wait()? {
-            break st;
-        }
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(crate::Error::Io(std::io::Error::new(
-                std::io::ErrorKind::TimedOut,
-                "yt-dlp metadata timeout",
-            )));
-        }
-        thread::sleep(Duration::from_millis(25));
-    };
-
-    let stdout = out_handle.join().unwrap_or_default();
-    let _stderr = err_handle.join().unwrap_or_default();
-    if !status.success() {
-        return Err(crate::Error::Media("yt-dlp metadata fetch failed".into()));
-    }
-    let root: Value = serde_json::from_slice(&stdout)
+    let ytdlp = YtDlp { timeout: YTDLP_TIMEOUT, ..YtDlp::default() };
+    let json = ytdlp.run_json(&["-J", "--no-warnings", url])?;
+    let root: Value = serde_json::from_str(&json)
         .map_err(|err| crate::Error::Media(format!("invalid SoundCloud JSON: {err}")))?;
     Ok(parse_soundcloud_json(&root))
 }

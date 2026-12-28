@@ -1,7 +1,5 @@
-//! Lightweight file logger writing to `~/.local/state/musicah/musicah.log`.
-//!
-//! Because stdout and stderr belong to the TUI, runtime diagnostics go strictly
-//! to a rotated log file and never print to the terminal.
+//! Log file (`~/.local/state/musicah/musicah.log`), because the interface owns
+//! the terminal.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
@@ -19,7 +17,6 @@ pub enum Level {
     Error,
     Warn,
     Info,
-    Debug,
 }
 
 impl Level {
@@ -28,7 +25,6 @@ impl Level {
             Level::Error => "ERROR",
             Level::Warn => "WARN",
             Level::Info => "INFO",
-            Level::Debug => "DEBUG",
         }
     }
 }
@@ -117,10 +113,6 @@ pub fn info(target: &str, message: &str) {
     log(Level::Info, target, message);
 }
 
-pub fn debug(target: &str, message: &str) {
-    log(Level::Debug, target, message);
-}
-
 fn rotated_path(path: &Path) -> PathBuf {
     let mut os = path.as_os_str().to_os_string();
     os.push(".old");
@@ -164,20 +156,17 @@ mod tests {
     fn creates_dirs_filters_levels_and_sanitizes_newlines() {
         let dir = temp_dir();
         let path = dir.join("nested").join("musicah.log");
-        let logger = FileLogger::open(&path, Level::Info, MAX_LOG_BYTES).unwrap();
+        let logger = FileLogger::open(&path, Level::Warn, MAX_LOG_BYTES).unwrap();
 
-        logger.write_entry(Level::Debug, "engine", "hidden debug");
-        logger.write_entry(Level::Info, "engine", "loaded\ntrack\r\nok");
-        logger.write_entry(Level::Warn, "http", "retrying");
+        logger.write_entry(Level::Info, "engine", "hidden");
+        logger.write_entry(Level::Warn, "http", "retrying\nafter\r\n403");
         logger.write_entry(Level::Error, "ytdlp", "failed");
 
         let content = fs::read_to_string(&path).unwrap();
         let lines: Vec<&str> = content.lines().collect();
-        assert_eq!(lines.len(), 3);
-        assert!(!content.contains("hidden debug"));
-        assert!(lines[0].contains("[INFO] engine: loaded track  ok"));
-        assert!(lines[1].contains("[WARN] http: retrying"));
-        assert!(lines[2].contains("[ERROR] ytdlp: failed"));
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].contains("[WARN] http: retrying after  403"));
+        assert!(lines[1].contains("[ERROR] ytdlp: failed"));
 
         fs::remove_dir_all(&dir).unwrap();
     }

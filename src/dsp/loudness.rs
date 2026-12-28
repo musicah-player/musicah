@@ -77,22 +77,21 @@ impl LoudnessMeter {
     }
 }
 
-/// Measures a full interleaved `f32` PCM buffer in one call.
-pub fn measure_interleaved(
-    samples: &[f32],
-    sample_rate: u32,
-    channels: u16,
-) -> crate::Result<GainInfo> {
-    let mut meter = LoudnessMeter::new(sample_rate, channels)?;
-    meter.add_frames(samples)?;
-    meter.finish()
-}
-
 #[cfg(test)]
 mod tests {
     use std::f32::consts::TAU;
 
     use super::*;
+
+    fn measure_interleaved(
+        samples: &[f32],
+        sample_rate: u32,
+        channels: u16,
+    ) -> crate::Result<GainInfo> {
+        let mut meter = LoudnessMeter::new(sample_rate, channels)?;
+        meter.add_frames(samples)?;
+        meter.finish()
+    }
 
     fn stereo_sine(sample_rate: u32, seconds: usize, amplitude: f32) -> Vec<f32> {
         let frames = sample_rate as usize * seconds;

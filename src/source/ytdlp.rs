@@ -1,9 +1,5 @@
-//! `yt-dlp` resolver and catalog parser.
-//!
-//! `yt-dlp` resolution is used only to obtain metadata and transient stream
-//! URLs through `-J` / `--dump-single-json`; it downloads no audio. (The
-//! explicit offline download is the only
-//! download-to-disk path, separately from playback resolution.)
+//! Runs `yt-dlp` and reads its JSON: searches, the stream of a track, and
+//! offline downloads.
 
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -14,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
+use crate::links;
 use crate::logging;
 use crate::tools;
 use crate::types::{HttpStream, MediaInput, SourceKind, TrackInfo, TrackRef};
@@ -183,11 +180,6 @@ impl YtDlp {
         Ok(DownloadedFile { path, metadata })
     }
 
-    /// Resolves a YouTube or SoundCloud reference into a playable HTTP stream.
-    pub fn resolve(&self, track_ref: &TrackRef) -> crate::Result<ResolvedTrack> {
-        self.resolve_with_fallback(track_ref, false)
-    }
-
     /// Resolves a YouTube or SoundCloud reference into a playable stream,
     /// optionally preferring the fallback format selector (e.g. AAC 140 on
     /// YouTube) when the primary format failed to open.
@@ -219,7 +211,7 @@ impl YtDlp {
         Err(error)
     }
 
-    /// Searches YouTube or SoundCloud and returns clean track metadata.
+    /// Searches YouTube or SoundCloud and returns the tracks found.
     pub fn search(
         &self,
         source: SourceKind,
@@ -240,7 +232,8 @@ impl YtDlp {
         parse_search_json(&json, source)
     }
 
-    fn run_json(&self, args: &[&str]) -> crate::Result<String> {
+    /// Standard output of yt-dlp with `args`.
+    pub(crate) fn run_json(&self, args: &[&str]) -> crate::Result<String> {
         self.run(args).and_then(json_output)
     }
 
@@ -739,10 +732,10 @@ fn track_ref(root: &Value) -> crate::Result<TrackRef> {
         return Ok(TrackRef::soundcloud(&url));
     }
 
-    if let Some(id) = id_text(root, "id").filter(|id| is_youtube_id(id)) {
+    if let Some(id) = id_text(root, "id").filter(|id| links::is_youtube_id(id)) {
         return Ok(TrackRef::YouTube(id));
     }
-    if let Some(id) = webpage.as_deref().and_then(youtube_id_from_url) {
+    if let Some(id) = webpage.as_deref().and_then(links::youtube_id) {
         return Ok(TrackRef::YouTube(id));
     }
 
@@ -753,11 +746,11 @@ fn track_ref(root: &Value) -> crate::Result<TrackRef> {
 
 fn youtube_search_entry(entry: &Value) -> Option<TrackInfo> {
     let id = id_text(entry, "id")
-        .filter(|id| is_youtube_id(id))
+        .filter(|id| links::is_youtube_id(id))
         .or_else(|| {
             text(entry, "webpage_url")
                 .or_else(|| text(entry, "url"))
-                .and_then(|url| youtube_id_from_url(&url))
+                .and_then(|url| links::youtube_id(&url))
         })?;
     let canonical_url = format!("https://www.youtube.com/watch?v={id}");
     let title = text(entry, "track")
@@ -884,35 +877,6 @@ fn id_text(value: &Value, key: &str) -> Option<String> {
         Value::Number(number) => Some(number.to_string()),
         _ => None,
     }
-}
-
-fn is_youtube_id(id: &str) -> bool {
-    id.len() == 11
-        && id
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
-}
-
-/// YouTube video id from a watch/short/embed/youtu.be URL (also YouTube Music).
-pub fn youtube_id_from_url(url: &str) -> Option<String> {
-    if let Some((_, rest)) = url.split_once("youtu.be/") {
-        let id = rest.split(['?', '#', '/']).next().unwrap_or(rest);
-        if is_youtube_id(id) {
-            return Some(id.to_string());
-        }
-    }
-    if let Some(id) = query_param(url, "v").filter(|id| is_youtube_id(id)) {
-        return Some(id.to_string());
-    }
-    for marker in ["/shorts/", "/embed/", "/v/"] {
-        if let Some((_, rest)) = url.split_once(marker) {
-            let id = rest.split(['?', '#', '/']).next().unwrap_or(rest);
-            if is_youtube_id(id) {
-                return Some(id.to_string());
-            }
-        }
-    }
-    None
 }
 
 fn is_transient_stream_url(url: &str) -> bool {
@@ -1366,7 +1330,7 @@ mod tests {
             ..YtDlp::default()
         };
 
-        let result = ytdlp.resolve(&TrackRef::YouTube("dQw4w9WgXcQ".to_string()));
+        let result = ytdlp.resolve_with_fallback(&TrackRef::YouTube("dQw4w9WgXcQ".to_string()), false);
         assert!(matches!(result, Err(Error::Io(_))));
     }
 

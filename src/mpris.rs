@@ -1,9 +1,6 @@
-//! MPRIS2 D-Bus integration (`org.mpris.MediaPlayer2`) via `zbus 6.6`.
+//! MPRIS (`org.mpris.MediaPlayer2`): media keys and desktop panels on Linux.
 //!
-//! Runs on a dedicated background thread using `zbus::block_on` (no tokio),
-//! exposing playback controls and track metadata to desktop environments
-//! (`niri`, `waybar`, `playerctl`, hardware media keys). If no D-Bus session
-//! bus is available, startup fails gracefully without affecting playback.
+//! D-Bus has its own thread. Without a session bus, playback goes on without it.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};

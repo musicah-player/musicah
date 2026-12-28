@@ -26,16 +26,16 @@ use crate::engine::{Command, Engine, Event, PlaybackState, Status};
 use crate::library::Library;
 use crate::logo::{self, Logo};
 use crate::import::is_explicit;
+use crate::links;
 use crate::source::StreamRefresh;
+use crate::source::scan::is_supported_audio;
 use crate::source::tags;
 use crate::source::ytdlp::{
     ResolvedTrack, YtDlp, is_retryable_stream_error, stream_retry_backoff,
-    use_fallback_format_for_attempt, youtube_id_from_url,
+    use_fallback_format_for_attempt,
 };
 use crate::types::{HttpStream, MediaInput, MediaRequest, StreamFormat, TrackInfo, TrackRef};
 
-/// Audio file extensions: a target with one of these is a path, not a query.
-const AUDIO_EXTENSIONS: [&str; 11] = ["flac", "mp3", "m4a", "mp4", "aac", "ogg", "oga", "opus", "wav", "webm", "alac"];
 /// Status refresh period in interactive mode (~8 times per second).
 const STATUS_INTERVAL: Duration = Duration::from_millis(125);
 /// Status refresh period when stdin/stderr are not a terminal.
@@ -118,36 +118,17 @@ enum Target {
 /// Classifies a target. `exists` is injected so the function stays pure.
 fn classify(target: &OsStr, exists: impl Fn(&Path) -> bool) -> Target {
     let text = target.to_string_lossy();
-    if is_http_url(&text) {
-        let host = host_of(&text);
-        if (host == "youtu.be" || host == "youtube.com" || host.ends_with(".youtube.com"))
-            && let Some(id) = youtube_id_from_url(&text)
-        {
-            return Target::Online(TrackRef::YouTube(id));
-        }
-        if host == "soundcloud.com" || host.ends_with(".soundcloud.com") {
-            return Target::Online(TrackRef::soundcloud(&text));
-        }
-        return Target::Url(text.into_owned());
+    match links::track_ref(&text) {
+        Some(TrackRef::Http(url)) => return Target::Url(url),
+        Some(online) => return Target::Online(online),
+        None => {}
     }
     let path = PathBuf::from(target);
-    let has_audio_extension = path
-        .extension()
-        .and_then(OsStr::to_str)
-        .is_some_and(|ext| AUDIO_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()));
-    if exists(&path) || has_audio_extension || is_explicit(&text) {
+    if exists(&path) || is_supported_audio(&path) || is_explicit(&text) {
         Target::File(path)
     } else {
         Target::Query(text.trim().to_string())
     }
-}
-
-/// Lower-case host of an `http(s)://` URL.
-fn host_of(url: &str) -> String {
-    let rest = url.split_once("://").map_or(url, |(_, r)| r);
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
-    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
-    host.split(':').next().unwrap_or(host).to_ascii_lowercase()
 }
 
 /// A ready-to-load request, plus the online reference to renew it with.
@@ -253,10 +234,7 @@ fn prepare(target: Target, config: &Config, ytdlp: &YtDlp) -> Result<Prepared, S
         }
         Target::Query(query) => {
             eprintln!("searching {:?} for \"{query}\" …", config.default_source);
-            let catalog = Catalog {
-                binary: ytdlp.binary.clone(),
-                timeout: ytdlp.timeout,
-            };
+            let catalog = Catalog::new(ytdlp.clone());
             let results = catalog
                 .search_songs(config.default_source, &query, 1)
                 .map_err(|e| e.to_string())?;
@@ -550,10 +528,6 @@ fn set_target(target: &mut Option<OsString>, value: &OsString) {
         }
         None => *target = Some(value.clone()),
     }
-}
-
-fn is_http_url(target: &str) -> bool {
-    target.starts_with("http://") || target.starts_with("https://")
 }
 
 fn play(args: PlayArgs) -> ExitCode {

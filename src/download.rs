@@ -1,10 +1,9 @@
-//! Explicit user-initiated offline track downloads.
+//! Offline downloads, always asked for by the user (`musicah download`, or `D`
+//! in the interface).
 //!
-//! Downloads run only on an explicit user command (`musicah download` or `D` in
-//! the TUI). Audio is saved in its original format without transcoding into a
-//! flat directory (`music_dir`, default `~/Music`) using a hidden temporary
-//! filename during transfer so concurrent local scans never observe partial
-//! files, then atomically renamed to a deterministic sanitized name.
+//! The audio is kept in its original format. It is written under a hidden
+//! temporary name and renamed at the end, so that a folder scan never finds half
+//! a file.
 
 use std::fs;
 use std::io;

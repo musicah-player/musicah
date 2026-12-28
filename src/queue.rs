@@ -312,7 +312,7 @@ impl Queue {
         }
     }
 
-    /// Removes the track at `index`, adjusting the current selection cleanly.
+    /// Removes the track at `index`, adjusting the current selection.
     ///
     /// When the current track is removed the next track becomes current; if it
     /// was the last entry, the previous track is selected instead. Removing

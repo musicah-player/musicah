@@ -125,7 +125,8 @@ impl Library {
         Self::from_connection(conn, true)
     }
 
-    /// Open a transient in-memory library (used by tests and previews).
+    /// Open a library that only lives in memory.
+    #[cfg(test)]
     pub fn open_in_memory() -> Result<Self> {
         let conn = Connection::open_in_memory()?;
         Self::from_connection(conn, false)
@@ -300,21 +301,6 @@ impl Library {
             .query_row(&sql, params![source_kind, ref_value], row_to_track)
             .optional()
             .map_err(Error::from)
-    }
-
-    /// Set the favorite flag. Returns `true` only when the track existed.
-    pub fn set_favorite(&self, track_ref: &TrackRef, favorite: bool) -> Result<bool> {
-        let (source_kind, ref_value) = track_ref_parts(track_ref);
-        let now = now_nanos();
-        let updated = self.conn.execute(
-            "UPDATE tracks \
-             SET favorite = ?1, \
-                 favorited_at = CASE WHEN ?1 <> 0 THEN ?2 ELSE NULL END, \
-                 updated_at = ?2 \
-             WHERE source_kind = ?3 AND ref_value = ?4",
-            params![favorite as i64, now, source_kind, ref_value],
-        )?;
-        Ok(updated > 0)
     }
 
     /// Insert the track if needed, toggle its favorite flag and return the new
@@ -1428,8 +1414,7 @@ mod tests {
         {
             let library = Library::open(&path).expect("open database");
             let info = track(reference.clone(), "Persisted");
-            library.upsert_track(&info).expect("insert track");
-            assert!(library.set_favorite(&reference, true).expect("favorite"));
+            assert!(library.toggle_favorite(&info).expect("favorite"));
         }
 
         {
@@ -1476,7 +1461,7 @@ mod tests {
         }
 
         let reference = references[1].clone();
-        assert!(library.set_favorite(&reference, true).expect("favorite"));
+        assert!(library.toggle_favorite(&track(reference.clone(), "Second")).expect("favorite"));
         library.record_play(&reference).expect("play");
         library.record_play(&reference).expect("play");
         let gain = GainInfo {
@@ -1529,9 +1514,6 @@ mod tests {
         let mut names = titles(&favorites);
         names.sort_unstable();
         assert_eq!(names, ["First", "Second"]);
-
-        let missing = youtube("missing");
-        assert!(!library.set_favorite(&missing, true).expect("missing track"));
     }
 
     #[test]
@@ -1552,7 +1534,7 @@ mod tests {
                 library.record_play(&info.track_ref).expect("play");
             }
         }
-        library.set_favorite(&plays[0].0.track_ref, true).expect("favorite");
+        library.toggle_favorite(&plays[0].0).expect("favorite");
         library.create_playlist("Mix").expect("playlist");
 
         let stats = library.stats().expect("stats");

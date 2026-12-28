@@ -1,6 +1,6 @@
 //! Persistent personal library (tracks, favorites, albums, playlists).
 //!
-//! The library stores stable references to tracks and clean metadata. It never
+//! The library stores stable references to tracks and their metadata. It never
 //! stores transient stream URLs: online tracks are identified by their
 //! YouTube id / SoundCloud URL, local tracks by their absolute path.
 

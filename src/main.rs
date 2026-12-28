@@ -1,4 +1,4 @@
-//! Thin binary entry point: all CLI behavior lives in `musicah::cli`.
+//! Entry point: see [`musicah::cli`].
 
 use std::process::ExitCode;
 

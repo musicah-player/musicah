@@ -118,22 +118,6 @@ impl Config {
         Ok(Self::from_file(file))
     }
 
-    /// Serializes the configuration as a TOML document.
-    pub fn to_toml_string(&self) -> crate::Result<String> {
-        let file = ConfigFile::from(self);
-        toml::to_string(&file).map_err(toml_error)
-    }
-
-    /// Saves the configuration to `path`, creating its parent directories.
-    pub fn save(&self, path: &Path) -> crate::Result<()> {
-        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-            std::fs::create_dir_all(parent)?;
-        }
-        let input = self.to_toml_string()?;
-        std::fs::write(path, input)?;
-        Ok(())
-    }
-
     fn from_file(file: ConfigFile) -> Self {
         let defaults = Self::default();
         let volume = if file.volume.is_finite() {
@@ -264,8 +248,8 @@ fn toml_error(err: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> crate
     crate::Error::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, err))
 }
 
-/// On-disk representation of [`Config`].
-#[derive(Debug, Deserialize, Serialize)]
+/// [`Config`] as written in the file.
+#[derive(Debug, Deserialize)]
 #[serde(default)]
 struct ConfigFile {
     music_dir: PathBuf,
@@ -304,7 +288,7 @@ impl From<&Config> for ConfigFile {
 }
 
 /// Serde mirror of [`Normalization`], which does not implement serde itself.
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize)]
 #[serde(default)]
 struct NormalizationFile {
     enabled: bool,
@@ -597,29 +581,39 @@ mod tests {
     }
 
     #[test]
-    fn toml_round_trip() {
-        let config = Config {
-            music_dir: PathBuf::from("/srv/music"),
-            audio_device: Some("pipewire-alsa".to_owned()),
-            volume: 0.5,
-            normalization: Normalization {
-                enabled: false,
-                target_lufs: -18.0,
-                max_boost_db: 3.0,
-            },
-            default_source: DefaultSearchSource::SoundCloud,
-            language: Language::It,
-            download_parallel: 6,
-            stream_resolve_attempts: 7,
-            update_tools: false,
-            logo: "soft".to_owned(),
-        };
-        let input = config.to_toml_string().unwrap();
-        assert_eq!(Config::from_toml_str(&input).unwrap(), config);
-
-        let default = Config::default();
-        let input = default.to_toml_string().unwrap();
-        assert_eq!(Config::from_toml_str(&input).unwrap(), default);
+    fn every_setting_is_read() {
+        let config = Config::from_toml_str(
+            r#"
+            music_dir = "/srv/music"
+            audio_device = "pipewire-alsa"
+            volume = 0.5
+            default_source = "soundcloud"
+            language = "it"
+            download_parallel = 6
+            stream_resolve_attempts = 7
+            update_tools = false
+            logo = "soft"
+            [normalization]
+            enabled = false
+            target_lufs = -18.0
+            max_boost_db = 3.0
+            "#,
+        );
+        assert_eq!(
+            config.unwrap(),
+            Config {
+                music_dir: PathBuf::from("/srv/music"),
+                audio_device: Some("pipewire-alsa".to_owned()),
+                volume: 0.5,
+                normalization: Normalization { enabled: false, target_lufs: -18.0, max_boost_db: 3.0 },
+                default_source: DefaultSearchSource::SoundCloud,
+                language: Language::It,
+                download_parallel: 6,
+                stream_resolve_attempts: 7,
+                update_tools: false,
+                logo: "soft".to_owned(),
+            }
+        );
     }
 
     #[test]
@@ -727,20 +721,6 @@ mod tests {
             }
             other => panic!("expected Error::Io, got {other:?}"),
         }
-    }
-
-    #[test]
-    fn save_creates_parent_directories() {
-        let dir = unique_temp_path("save");
-        let path = dir.join("nested/config.toml");
-        let config = Config {
-            music_dir: PathBuf::from("/srv/music"),
-            ..Config::default()
-        };
-        config.save(&path).unwrap();
-        assert!(path.is_file());
-        assert_eq!(Config::load(&path).unwrap(), config);
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

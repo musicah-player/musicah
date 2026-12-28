@@ -1,10 +1,7 @@
-//! Ratatui rendering for `musicah` — Editorial Borderless design.
+//! Drawing of the interface.
 //!
-//! Uses only standard terminal ANSI colors (`Color::Reset` backgrounds) so the
-//! interface blends seamlessly with the user's terminal palette, font, and
-//! transparency (`foot` / `niri`), with hairline dividers (`│`, `─`), a real
-//! stereo VU + rolling loudness sparkline, and dynamically scaled 1:1 square
-//! cover art.
+//! Only the 16 colors of the terminal are used, on its own background, so the
+//! interface follows the theme of the user.
 
 use std::collections::{HashSet, VecDeque};
 use std::time::Duration;
@@ -2527,7 +2524,6 @@ mod tests {
         assert!(text.contains("Road Trip"));
         assert!(text.contains("12 tracks"));
 
-        // Verify sort + offline + live filter tokens & input overlays render cleanly.
         state.overlay = Overlay::None;
         state.show_tracks(
             "♥ Favorites",

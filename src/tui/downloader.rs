@@ -1,10 +1,8 @@
-//! Dedicated concurrent offline download pool for the TUI.
+//! Offline downloads started from the interface.
 //!
-//! Runs completely independently of the two playback/search worker threads so
-//! ongoing downloads never stall playback, seeking, or search. Uses an
-//! unlimited FIFO queue drained by `parallel` threads (default 4, clamped
-//! `1..=8`), deduplicates in-flight/queued tracks by [`TrackRef`], and cancels
-//! active `yt-dlp` child processes cleanly on drop.
+//! They have their own threads, `parallel` of them, so that they never delay
+//! playback or searches. A track that is already queued or in progress is not
+//! queued twice, and quitting stops the running `yt-dlp` processes.
 
 use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;

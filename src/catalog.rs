@@ -1,26 +1,21 @@
-//! Online catalog client for YouTube Music songs and full albums, YouTube, and
-//! SoundCloud, plus unified quality-ranked multi-source search.
+//! Online searches, albums and artist pages.
 //!
-//! - Fast YouTube Music song & album searches query the public InnerTube JSON
-//!   endpoint directly via `ureq` (system OpenSSL, ~0.3s, full artist/album/
-//!   duration/cover metadata), with automatic fallback to `yt-dlp`.
-//! - Full album tracklist fetches and SoundCloud/YouTube fallbacks use only
-//!   `yt-dlp --flat-playlist --no-warnings -J` metadata queries; this catalog
-//!   path downloads no audio. (Explicit offline downloads live outside the
-//!   catalog.)
+//! YouTube Music is asked directly, through the same JSON interface its web page
+//! uses (InnerTube): it takes a fraction of the time of yt-dlp, which remains the
+//! fallback and the only way for YouTube and SoundCloud.
 
 use std::collections::{HashMap, HashSet};
-use std::io::{self, Read};
+use std::io;
 use std::path::Path;
-use std::process::{ExitStatus, Stdio};
 use std::sync::OnceLock;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
 use crate::config::DefaultSearchSource;
 use crate::library::AlbumInfo;
+use crate::links::{self, is_youtube_id};
 use crate::logging;
 use crate::source::ytdlp::YtDlp;
 use crate::types::{SourceKind, TrackInfo, TrackRef};
@@ -31,6 +26,8 @@ const INNERTUBE_SONGS_PARAMS: &str = "EgWKAQIIAWoMEAMQBBAJEAoQBRAV";
 const INNERTUBE_ALBUMS_PARAMS: &str = "EgWKAQIYAWoMEAMQBBAJEAoQBRAV";
 const INNERTUBE_ARTISTS_PARAMS: &str = "EgWKAQIgAWoMEAMQBBAJEAoQBRAV";
 const INNERTUBE_TIMEOUT: Duration = Duration::from_secs(10);
+/// In a search of every source, SoundCloud must not make the others wait.
+const SOUNDCLOUD_MIX_TIMEOUT: Duration = Duration::from_secs(12);
 /// SoundCloud Go+ preview tracks are capped at 30 seconds.
 const SOUNDCLOUD_PREVIEW_MAX_SECS: u64 = 31;
 
@@ -72,22 +69,16 @@ pub struct ArtistPage {
 }
 
 /// Online catalog client backed by YouTube Music InnerTube and `yt-dlp`.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Catalog {
-    pub binary: String,
-    pub timeout: Duration,
-}
-
-impl Default for Catalog {
-    fn default() -> Self {
-        Self {
-            binary: crate::tools::YTDLP.to_string(),
-            timeout: Duration::from_secs(30),
-        }
-    }
+    ytdlp: YtDlp,
 }
 
 impl Catalog {
+    pub fn new(ytdlp: YtDlp) -> Self {
+        Self { ytdlp }
+    }
+
     /// Searches for individual songs on YouTube Music, YouTube, or SoundCloud.
     pub fn search_songs(
         &self,
@@ -104,16 +95,8 @@ impl Catalog {
                 }
                 self.search_ytm_songs_ytdlp(query, limit)
             }
-            DefaultSearchSource::YouTube => YtDlp {
-                binary: self.binary.clone(),
-                timeout: self.timeout,
-            }
-            .search(SourceKind::YouTube, query, limit),
-            DefaultSearchSource::SoundCloud => YtDlp {
-                binary: self.binary.clone(),
-                timeout: self.timeout,
-            }
-            .search(SourceKind::SoundCloud, query, limit),
+            DefaultSearchSource::YouTube => self.ytdlp.search(SourceKind::YouTube, query, limit),
+            DefaultSearchSource::SoundCloud => self.ytdlp.search(SourceKind::SoundCloud, query, limit),
         }
     }
 
@@ -132,11 +115,8 @@ impl Catalog {
         let (ytm_res, sc_res) = thread::scope(|scope| {
             let ytm_handle = scope.spawn(|| self.search_songs(DefaultSearchSource::YouTubeMusic, query, 15));
             let sc_handle = scope.spawn(|| {
-                YtDlp {
-                    binary: self.binary.clone(),
-                    timeout: Duration::from_secs(12),
-                }
-                .search(SourceKind::SoundCloud, query, 6)
+                YtDlp { timeout: SOUNDCLOUD_MIX_TIMEOUT, ..self.ytdlp.clone() }
+                    .search(SourceKind::SoundCloud, query, 6)
             });
             let crashed = |_| Err(crate::Error::Media("the search crashed".into()));
             (
@@ -147,9 +127,7 @@ impl Catalog {
         combine_sources(query, local_matches, ytm_res, sc_res, limit)
     }
 
-    /// Fast album search returning clean `AlbumInfo` metadata (~0.3s via
-    /// InnerTube, with `yt-dlp` fallback). Individual tracklists are loaded
-    /// on demand via [`Self::fetch_ytm_album`].
+    /// Searches for albums, without their tracks: see [`Self::fetch_ytm_album`].
     pub fn search_ytm_albums_fast(
         &self,
         query: &str,
@@ -164,7 +142,7 @@ impl Catalog {
         Ok(full.into_iter().map(|a| a.album).collect())
     }
 
-    /// Fast artist search on YouTube Music via InnerTube (~0.3s).
+    /// Searches for artists on YouTube Music.
     pub fn search_ytm_artists(
         &self,
         query: &str,
@@ -212,7 +190,7 @@ impl Catalog {
             encode_query_component(query)
         );
         let end = limit.to_string();
-        let json = self.run_json(&[
+        let json = self.ytdlp.run_json(&[
             "--flat-playlist",
             "--playlist-end",
             &end,
@@ -223,11 +201,10 @@ impl Catalog {
         parse_ytm_songs_json(&json)
     }
 
-    /// Fetches a complete official album tracklist from YouTube Music by browse
+    /// Fetches the whole tracklist of an album from YouTube Music by browse
     /// ID (`MPREb_...`), playlist ID (`OLAK5uy_...`), or full URL.
     ///
-    /// Uses fast InnerTube `browse` first (~0.3s) for `MPREb_...` IDs, falling
-    /// back to `yt-dlp --flat-playlist` when needed.
+    /// Only `MPREb_...` IDs can be asked to InnerTube; the others need yt-dlp.
     pub fn fetch_ytm_album(&self, browse_id_or_url: &str) -> crate::Result<AlbumWithTracks> {
         let (browse_id, _) = normalize_album_target(browse_id_or_url);
         if browse_id.starts_with("MPREb_") {
@@ -242,7 +219,7 @@ impl Catalog {
 
     fn fetch_ytm_album_ytdlp(&self, browse_id_or_url: &str) -> crate::Result<AlbumWithTracks> {
         let (browse_id, url) = normalize_album_target(browse_id_or_url);
-        let json = self.run_json(&["--flat-playlist", "--no-warnings", "-J", &url])?;
+        let json = self.ytdlp.run_json(&["--flat-playlist", "--no-warnings", "-J", &url])?;
         parse_ytm_album_json(&browse_id, &json)
     }
 
@@ -259,7 +236,7 @@ impl Catalog {
             encode_query_component(query)
         );
         let end = limit.to_string();
-        let json = self.run_json(&[
+        let json = self.ytdlp.run_json(&[
             "--flat-playlist",
             "--playlist-end",
             &end,
@@ -306,87 +283,10 @@ impl Catalog {
         }
         Ok(out)
     }
-
-    fn run_json(&self, args: &[&str]) -> crate::Result<String> {
-        let output = self.run(args)?;
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            let message = stderr.trim();
-            return Err(crate::Error::Media(if message.is_empty() {
-                format!("yt-dlp exited with {}", output.status)
-            } else {
-                format!("yt-dlp exited with {}: {message}", output.status)
-            }));
-        }
-        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
-    }
-
-    fn run(&self, args: &[&str]) -> crate::Result<ProcessOutput> {
-        let mut child = crate::tools::command(&self.binary)
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|error| spawn_error(&self.binary, error))?;
-
-        let Some(stdout) = child.stdout.take() else {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(crate::Error::Io(io::Error::other(
-                "failed to capture yt-dlp stdout",
-            )));
-        };
-        let Some(stderr) = child.stderr.take() else {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(crate::Error::Io(io::Error::other(
-                "failed to capture yt-dlp stderr",
-            )));
-        };
-
-        let stdout_reader = spawn_reader(stdout);
-        let stderr_reader = spawn_reader(stderr);
-        let started = Instant::now();
-
-        loop {
-            match child.try_wait() {
-                Ok(Some(status)) => {
-                    let stdout = stdout_reader.join().unwrap_or_default();
-                    let stderr = stderr_reader.join().unwrap_or_default();
-                    return Ok(ProcessOutput {
-                        status,
-                        stdout,
-                        stderr,
-                    });
-                }
-                Ok(None) => {
-                    if started.elapsed() >= self.timeout {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        // Do not join reader threads on timeout: a grandchild
-                        // (such as deno) may still hold the pipe open.
-                        return Err(crate::Error::Io(io::Error::new(
-                            io::ErrorKind::TimedOut,
-                            format!("yt-dlp timed out after {:?}", self.timeout),
-                        )));
-                    }
-                    thread::sleep(Duration::from_millis(20));
-                }
-                Err(error) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    let _ = stdout_reader.join();
-                    let _ = stderr_reader.join();
-                    return Err(crate::Error::Io(error));
-                }
-            }
-        }
-    }
 }
 
 // ---------------------------------------------------------------------------
-// YouTube Music InnerTube fast search (ureq + system OpenSSL)
+// InnerTube requests
 // ---------------------------------------------------------------------------
 
 fn innertube_agent_config() -> ureq::config::Config {
@@ -1425,7 +1325,7 @@ pub fn merge_and_rank_best(
         let tier_b = quality_tier(b);
 
         // Strong relevance matches (all query tokens matched) beat partial ones;
-        // within the same relevance bucket, higher audio quality wins first!
+        // among equally relevant tracks, the best audio quality comes first
         rel_b
             .cmp(&rel_a)
             .then_with(|| tier_a.cmp(&tier_b))
@@ -1485,7 +1385,7 @@ fn relevance_score(tokens: &[String], track: &TrackInfo) -> usize {
     );
     let matched = tokens.iter().filter(|tok| hay.contains(tok.as_str())).count();
     if matched == tokens.len() {
-        // Bucket: full query match beats partial matches; quality tier breaks ties!
+        // A track with every word comes before any other.
         tokens.len() + 10
     } else {
         matched
@@ -1493,33 +1393,8 @@ fn relevance_score(tokens: &[String], track: &TrackInfo) -> usize {
 }
 
 // ---------------------------------------------------------------------------
-// Subprocess & yt-dlp album/song parsers
+// yt-dlp album/song parsers
 // ---------------------------------------------------------------------------
-
-struct ProcessOutput {
-    status: ExitStatus,
-    stdout: Vec<u8>,
-    stderr: Vec<u8>,
-}
-
-fn spawn_reader<R: Read + Send + 'static>(mut reader: R) -> thread::JoinHandle<Vec<u8>> {
-    thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = reader.read_to_end(&mut buf);
-        buf
-    })
-}
-
-fn spawn_error(binary: &str, error: io::Error) -> crate::Error {
-    let message = if error.kind() == io::ErrorKind::NotFound {
-        format!(
-            "yt-dlp binary '{binary}' not found (install yt-dlp and make sure it is in PATH): {error}"
-        )
-    } else {
-        format!("failed to run yt-dlp binary '{binary}': {error}")
-    };
-    crate::Error::Io(io::Error::new(error.kind(), message))
-}
 
 /// Encodes a query parameter component using UTF-8 percent-encoding (` ` → `+`).
 pub fn encode_query_component(input: &str) -> String {
@@ -1772,27 +1647,11 @@ fn best_cover(value: &Value) -> Option<String> {
 }
 
 fn youtube_id(entry: &Value) -> Option<String> {
-    if let Some(id) = text(entry, "id").filter(|id| is_youtube_id(id)) {
-        return Some(id);
-    }
-    for key in ["webpage_url", "url"] {
-        if let Some(url) = text(entry, key)
-            && let Some((_, rest)) = url.split_once("v=")
-        {
-            let id = rest.split(['&', '#', '/']).next().unwrap_or(rest);
-            if is_youtube_id(id) {
-                return Some(id.to_string());
-            }
-        }
-    }
-    None
-}
-
-fn is_youtube_id(id: &str) -> bool {
-    id.len() == 11
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    text(entry, "id").filter(|id| is_youtube_id(id)).or_else(|| {
+        ["webpage_url", "url"]
+            .iter()
+            .find_map(|key| links::youtube_id(&text(entry, key)?))
+    })
 }
 
 #[cfg(test)]
@@ -2315,10 +2174,8 @@ mod tests {
 
     #[test]
     fn missing_binary_returns_io_error() {
-        let catalog = Catalog {
-            binary: "definitely-nonexistent-ytdlp-bin".into(),
-            timeout: Duration::from_secs(5),
-        };
+        let binary = "definitely-nonexistent-ytdlp-bin".into();
+        let catalog = Catalog::new(YtDlp { binary, ..YtDlp::default() });
         assert!(matches!(
             catalog.fetch_ytm_album_ytdlp("MPREb_tdKpHxZ4C9Z"),
             Err(crate::Error::Io(_))

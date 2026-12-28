@@ -7,6 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::config::{expand_tilde, home_dir};
+use crate::links;
 use crate::source::scan::is_supported_audio;
 use crate::types::TrackRef;
 
@@ -184,25 +185,8 @@ fn strip_one_prefix(line: &str) -> Option<&str> {
 }
 
 fn classify(line: &str, title_hint: Option<String>, base_dir: Option<&Path>) -> PlaylistEntry {
-    if let Some(id) = youtube_video_id(line) {
-        return PlaylistEntry::DirectRef {
-            track_ref: TrackRef::YouTube(id),
-            title_hint,
-        };
-    }
-
-    if let Some(url) = soundcloud_url(line) {
-        return PlaylistEntry::DirectRef {
-            track_ref: TrackRef::soundcloud(&url),
-            title_hint,
-        };
-    }
-
-    if has_http_scheme(line) {
-        return PlaylistEntry::DirectRef {
-            track_ref: TrackRef::Http(line.to_owned()),
-            title_hint,
-        };
+    if let Some(track_ref) = links::track_ref(line) {
+        return PlaylistEntry::DirectRef { track_ref, title_hint };
     }
 
     if let Some(path) = file_url_path(line) {
@@ -227,112 +211,6 @@ fn classify(line: &str, title_hint: Option<String>, base_dir: Option<&Path>) -> 
         artist,
         title,
     }
-}
-
-fn has_http_scheme(line: &str) -> bool {
-    line.get(..7)
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("http://"))
-        || line
-            .get(..8)
-            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("https://"))
-}
-
-fn strip_http_scheme(line: &str) -> &str {
-    if line
-        .get(..8)
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("https://"))
-    {
-        &line[8..]
-    } else if line
-        .get(..7)
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("http://"))
-    {
-        &line[7..]
-    } else {
-        line
-    }
-}
-
-fn youtube_video_id(line: &str) -> Option<String> {
-    let rest = strip_http_scheme(line);
-    let host_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    if host_end == 0 {
-        return None;
-    }
-
-    let host = rest[..host_end].trim_end_matches('.');
-    let host_lower = host.to_ascii_lowercase();
-    let host = host_lower.strip_prefix("www.").unwrap_or(&host_lower);
-    let after_host = &rest[host_end..];
-
-    if host == "youtu.be" {
-        let path = after_host.strip_prefix('/')?;
-        let id = path.split(['/', '?', '#']).next().unwrap_or_default();
-        return valid_video_id(id).map(str::to_owned);
-    }
-
-    if host == "youtube.com" || host.ends_with(".youtube.com") {
-        let path = after_host.strip_prefix('/').unwrap_or(after_host);
-
-        if let Some(rest) = path.strip_prefix("watch")
-            && let Some((_, query)) = rest.split_once('?')
-            && let Some(id) = query_param(query, "v")
-        {
-            return valid_video_id(id).map(str::to_owned);
-        }
-
-        for prefix in ["shorts/", "embed/", "live/"] {
-            if let Some(rest) = path.strip_prefix(prefix) {
-                let id = rest.split(['/', '?', '#']).next().unwrap_or_default();
-                return valid_video_id(id).map(str::to_owned);
-            }
-        }
-
-        if let Some(query) = after_host.strip_prefix('?')
-            && let Some(id) = query_param(query, "v")
-        {
-            return valid_video_id(id).map(str::to_owned);
-        }
-    }
-
-    None
-}
-
-fn valid_video_id(id: &str) -> Option<&str> {
-    (id.len() == 11
-        && id
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_'))
-    .then_some(id)
-}
-
-fn query_param<'a>(query: &'a str, key: &str) -> Option<&'a str> {
-    query.split(['&', '#']).find_map(|pair| {
-        let (name, value) = pair.split_once('=')?;
-        (name == key).then_some(value)
-    })
-}
-
-fn soundcloud_url(line: &str) -> Option<String> {
-    if !has_http_scheme(line) {
-        return None;
-    }
-
-    let rest = strip_http_scheme(line);
-    let host_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    if host_end == 0 {
-        return None;
-    }
-
-    let host = rest[..host_end].trim_end_matches('.');
-    let host_lower = host.to_ascii_lowercase();
-    let host = host_lower.strip_prefix("www.").unwrap_or(&host_lower);
-    if host != "soundcloud.com" && !host.ends_with(".soundcloud.com") {
-        return None;
-    }
-
-    let end = line.find(['?', '#']).unwrap_or(line.len());
-    Some(line[..end].to_owned())
 }
 
 fn is_local_path(line: &str) -> bool {
