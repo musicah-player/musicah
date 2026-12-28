@@ -250,7 +250,8 @@ first_settings() {
 check_path() {
   case ":$PATH:" in *":$DIR:"*) return ;; esac
   line="export PATH=\"$DIR:\$PATH\""
-  case ${SHELL##*/} in
+  shell=${SHELL:-}
+  case ${shell##*/} in
     bash) profile="$HOME/.bashrc" ;;
     zsh) profile="${ZDOTDIR:-$HOME}/.zshrc" ;;
     fish) profile="${XDG_CONFIG_HOME:-$HOME/.config}/fish/config.fish"; line="fish_add_path \"$DIR\"" ;;
