@@ -6,6 +6,7 @@
 
 mod albums;
 mod artists;
+mod cleanup;
 mod playlists;
 mod rows;
 mod scan;

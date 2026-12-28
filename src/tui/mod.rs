@@ -30,6 +30,9 @@ use terminal::TerminalGuard;
 /// Problems stay on screen longer than other messages.
 const FAILURE_TOAST_DURATION: Duration = Duration::from_secs(8);
 
+/// Online tracks that were only looked at are remembered for this long.
+const KEEP_BROWSED: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+
 /// Runs the terminal interface until the user quits.
 pub fn run() -> ExitCode {
     let _ = logging::init_default(Level::Info);
@@ -44,6 +47,12 @@ pub fn run() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+
+    match library.forget_browsed(KEEP_BROWSED) {
+        Ok(0) => {}
+        Ok(count) => logging::info("library", &format!("forgot {count} browsed tracks")),
+        Err(err) => logging::warn("library", &format!("cannot forget browsed tracks: {err}")),
+    }
 
     let mut app = App::new(config, library, &db_path);
     if let Some(err) = config_error {

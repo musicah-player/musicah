@@ -982,3 +982,71 @@ fn migration_merges_the_spellings_of_soundcloud_addresses() {
         page
     );
 }
+
+#[test]
+fn only_what_was_just_looked_at_is_forgotten() {
+    let library = Library::open_in_memory().unwrap();
+    let album = |id: &str, saved| AlbumInfo {
+        id: id.into(),
+        title: id.into(),
+        artist: None,
+        year: None,
+        cover: None,
+        saved,
+    };
+    let add = |name: &str| {
+        let info = track(youtube(name), name);
+        library.upsert_track(&info).unwrap();
+        info
+    };
+    add("browsed");
+    library.toggle_favorite(&add("favorite")).unwrap();
+    library.record_play(&add("played").track_ref).unwrap();
+    let playlist = library.create_playlist("Mine").unwrap();
+    library
+        .add_track_to_playlist(playlist, &add("in playlist"))
+        .unwrap();
+    let saved = track(youtube("in saved album"), "in saved album");
+    let seen = track(youtube("in seen album"), "in seen album");
+    library
+        .upsert_album(&album("saved", true), &[saved])
+        .unwrap();
+    library
+        .upsert_album(&album("seen", false), &[seen])
+        .unwrap();
+    let local = track(TrackRef::Local("/music/local.flac".into()), "local");
+    library.upsert_track(&local).unwrap();
+    let copy = track(TrackRef::Local("/music/copy.opus".into()), "copy");
+    library
+        .upsert_downloaded_track(&copy, &add("downloaded").track_ref)
+        .unwrap();
+
+    let left = || -> Vec<String> {
+        let mut stmt = library
+            .conn
+            .prepare("SELECT title FROM tracks ORDER BY title")
+            .unwrap();
+        let titles = stmt.query_map([], |row| row.get(0)).unwrap();
+        titles.collect::<rusqlite::Result<_>>().unwrap()
+    };
+    assert_eq!(left().len(), 9);
+    let day = Duration::from_secs(24 * 60 * 60);
+    assert_eq!(library.forget_browsed(day).unwrap(), 0, "all is recent");
+
+    assert_eq!(library.forget_browsed(Duration::ZERO).unwrap(), 2);
+    assert_eq!(
+        left(),
+        [
+            "copy",
+            "downloaded",
+            "favorite",
+            "in playlist",
+            "in saved album",
+            "local",
+            "played"
+        ]
+    );
+    assert!(library.get_album("seen").unwrap().is_none());
+    let (_, tracks) = library.get_album("saved").unwrap().unwrap();
+    assert_eq!(titles(&tracks), ["in saved album"]);
+}
