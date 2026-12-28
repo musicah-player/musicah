@@ -290,7 +290,7 @@ pub fn draw(
             error,
             scroll,
         } => {
-            draw_track_info_modal(
+            let max_scroll = draw_track_info_modal(
                 frame,
                 TrackInfoModalView {
                     track,
@@ -306,6 +306,7 @@ pub fn draw(
                 },
                 covers,
             );
+            state.track_info_max_scroll.set(max_scroll);
         }
         Overlay::Help { filter, scroll } => draw_help_modal(frame, state, filter, *scroll, t),
         Overlay::ConfirmDeletePlaylist {
@@ -767,7 +768,7 @@ fn draw_now_playing(
     t: &Text,
 ) {
     let width = area.width as usize;
-    if let (Some(track), Some(busy)) = (&state.starting, &state.busy_message) {
+    if let (Some(track), Some(busy)) = (&state.starting, &state.starting_message) {
         let lines = vec![
             Line::styled(
                 truncate_chars(&format!(" … {busy}"), width.saturating_sub(1)),
@@ -867,9 +868,7 @@ fn draw_main_list(
 
     draw_main_rows(frame, &layout, list_w, state, playing_ref, active, t);
     // Searches and page loads are announced where their result will show up.
-    if state.starting.is_none()
-        && let Some(busy) = &state.busy_message
-    {
+    if let Some(busy) = state.busy_message() {
         let text = truncate_chars(&format!(" ⏳ {busy}"), layout[0].width as usize);
         frame.render_widget(Clear, layout[0]);
         frame.render_widget(
@@ -1845,7 +1844,7 @@ fn draw_track_info_modal(
     frame: &mut Frame<'_>,
     view: TrackInfoModalView<'_>,
     covers: &mut CoverProtocols,
-) {
+) -> u16 {
     let t = view.t;
     let frame_area = frame.area();
     let modal_w = ((u32::from(frame_area.width) * 86) / 100).clamp(44, 118) as u16;
@@ -1900,10 +1899,17 @@ fn draw_track_info_modal(
         inner
     };
 
+    // At least as many rows as after wrapping at the words.
+    let rows: usize = info_lines
+        .iter()
+        .map(|line| line.width().div_ceil(usize::from(text_area.width.max(1))).max(1))
+        .sum();
+    let max_scroll = u16::try_from(rows).unwrap_or(u16::MAX).saturating_sub(text_area.height);
     let paragraph = Paragraph::new(info_lines)
         .wrap(Wrap { trim: false })
         .scroll((view.scroll, 0));
     frame.render_widget(paragraph, text_area);
+    max_scroll
 }
 
 fn build_cover_caption_lines(view: &TrackInfoModalView<'_>) -> Vec<Line<'static>> {

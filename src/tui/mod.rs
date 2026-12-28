@@ -40,15 +40,15 @@ use downloader::{DownloadEvent, Downloader};
 use keys::{KeyCtx, handle_key};
 use resume::QueueSaver;
 use state::{
-    AlbumListKind, AlbumSummary, AppState, ArtistListKind, ArtistSection, MainView, Overlay, Pane,
+    ActivityKind,     AlbumListKind, AlbumSummary, AppState, ArtistListKind, ArtistSection, MainView, Overlay, Pane,
     PreviewTarget, SearchMode, TrackListKind, TrackRow,
 };
 use views::{
-    playlist_title, refresh_library_views, refresh_local_files_view, reload_downloaded_refs,
+    refresh_library_views, refresh_local_files_view, reload_downloaded_refs,
     reload_playlists,
 };
 use ui::{CoverProtocols, MeterState};
-use worker::{ArtistMore, Job, JobResult, NotFoundKind, Worker};
+use worker::{ArtistMore, Job, JobResult, NotFoundKind, Reply, Worker};
 
 const ACTIVE_TICK_RATE: Duration = Duration::from_millis(50);
 const IDLE_TICK_RATE: Duration = Duration::from_millis(250);
@@ -327,12 +327,12 @@ pub fn run() -> ExitCode {
     let mut session_language_override = session.as_ref().and_then(|s| s.language);
     let initial_language = session_language_override.unwrap_or(config.language);
 
-    let (engine, events) = Engine::spawn(Box::new(CpalOutput::new()));
+    let (engine, events) = Engine::spawn(Box::new(CpalOutput::on_device(config.audio_device.as_deref())));
     engine.send(Command::SetVolume(initial_volume));
     engine.send(Command::SetNormalization(config.normalization));
 
     tools::start(default_tools_dir(), config.update_tools);
-    let worker = Worker::spawn();
+    let worker = Worker::spawn(&db_path);
     let downloader = Downloader::spawn(config.music_dir.clone(), config.download_parallel);
     let mpris = MprisHandle::spawn();
     // Query terminal graphics capabilities (sixel on foot) before entering raw/alt screen.
@@ -408,7 +408,7 @@ pub fn run() -> ExitCode {
                         worker.set_play_generation(new_gen);
                     }
                     if clear_busy {
-                        state.busy_message = None;
+                        state.starting_message = None;
                     }
                     if let Some(position) = play_ctrl.start_at.take() {
                         engine.send(Command::Seek(position));
@@ -437,7 +437,7 @@ pub fn run() -> ExitCode {
                         AfterAdvance::Stop => engine.send(Command::Stop),
                     }
                     if was_pending && play_ctrl.pending.is_none() {
-                        state.busy_message = None;
+                        state.starting_message = None;
                     }
                 }
                 Event::LoudnessMeasured { track_ref, gain } => {
@@ -507,8 +507,14 @@ pub fn run() -> ExitCode {
         }
 
         // 2. Drain background worker results.
-        while let Some(result) = worker.try_recv() {
+        while let Some(Reply { activity, result }) = worker.try_recv() {
             let t = i18n::text(state.language);
+            let finished = state.finish_activity(activity);
+            if result.is_page() && finished.is_none() {
+                continue;
+            }
+            // For library changes: whether to show them right away.
+            let awaited = finished == Some(ActivityKind::Library);
             match result {
                 JobResult::Resolved { generation, request } => {
                     if play_ctrl.on_resolved(generation) {
@@ -561,7 +567,6 @@ pub fn run() -> ExitCode {
                     query,
                     tracks,
                 } => {
-                    state.busy_message = None;
                     let count = tracks.len();
                     let title = format!("{} — {query}", mode.label(state.language));
                     state.show_tracks(title, TrackListKind::Results, TrackRow::from_infos(tracks));
@@ -573,7 +578,6 @@ pub fn run() -> ExitCode {
                     );
                 }
                 JobResult::AlbumListFound { query, albums } => {
-                    state.busy_message = None;
                     let count = albums.len();
                     let summaries: Vec<AlbumSummary> = albums
                         .into_iter()
@@ -596,21 +600,7 @@ pub fn run() -> ExitCode {
                         format!("{}: {count}", t.toast_found_albums),
                     );
                 }
-                JobResult::AlbumsFound { title, albums } => {
-                    state.busy_message = None;
-                    let count = albums.len();
-                    let summaries: Vec<AlbumSummary> =
-                        albums.into_iter().map(AlbumSummary::from).collect();
-                    state.show_albums(title, AlbumListKind::Results, summaries);
-                    state.pane = Pane::Main;
-                    set_toast(
-                        &mut state,
-                        &mut toast_until,
-                        format!("{}: {count}", t.toast_found_albums),
-                    );
-                }
                 JobResult::AlbumFetched(full) => {
-                    state.busy_message = None;
                     let saved = library
                         .get_album(&full.album.id)
                         .ok()
@@ -622,7 +612,6 @@ pub fn run() -> ExitCode {
                     state.enter_album(album, full.tracks);
                 }
                 JobResult::ArtistListFound { query, artists } => {
-                    state.busy_message = None;
                     let count = artists.len();
                     let title = format!(
                         "{} — {query}",
@@ -637,7 +626,6 @@ pub fn run() -> ExitCode {
                     );
                 }
                 JobResult::ArtistFetched(page) => {
-                    state.busy_message = None;
                     let mut page = *page;
                     mark_saved_albums(&library, &mut page.albums);
                     mark_saved_albums(&library, &mut page.singles);
@@ -649,15 +637,21 @@ pub fn run() -> ExitCode {
                     section,
                     more,
                 } => {
-                    state.busy_message = None;
                     let more = match more {
-                        ArtistMore::Albums(mut albums) => {
+                        Ok(ArtistMore::Albums(mut albums)) => {
                             mark_saved_albums(&library, &mut albums);
                             ArtistMore::Albums(albums)
                         }
-                        songs => songs,
+                        Ok(songs) => songs,
+                        Err(msg) => {
+                            // Give the "Show all" row back.
+                            state.update_artist_page(&artist_id, section, |_| {});
+                            logging::warn("worker", &msg);
+                            set_toast(&mut state, &mut toast_until, msg);
+                            continue;
+                        }
                     };
-                    state.update_artist_page(&artist_id, |page| match (section, more) {
+                    state.update_artist_page(&artist_id, section, |page| match (section, more) {
                         (ArtistSection::TopSongs, ArtistMore::Songs(songs)) => {
                             if !songs.is_empty() {
                                 page.top_songs = songs;
@@ -684,7 +678,6 @@ pub fn run() -> ExitCode {
                     play_next,
                     shuffle_play,
                 } => {
-                    state.busy_message = None;
                     let mut album = full.album;
                     album.saved = library
                         .get_album(&album.id)
@@ -715,7 +708,6 @@ pub fn run() -> ExitCode {
                     }
                 }
                 JobResult::NotFound(kind) => {
-                    state.busy_message = None;
                     let msg = match kind {
                         NotFoundKind::Artist => t.toast_artist_not_found,
                         NotFoundKind::Album => t.toast_album_not_found,
@@ -739,74 +731,35 @@ pub fn run() -> ExitCode {
                         }
                     }
                 }
-                JobResult::LocalScanned(report) => {
-                    state.busy_message = None;
-                    let count = report.tracks.len();
-                    let errs = report.errors.len();
-                    for track in &report.tracks {
-                        let has_title_tag = !report.untagged_refs.contains(&track.track_ref);
-                        let _ = library.upsert_scanned_track(track, has_title_tag);
-                    }
-                    let _ = library.prune_missing_origins();
+                JobResult::LocalScanned { tracks, errors } => {
                     reload_downloaded_refs(&library, &mut state);
-                    views::load_local_files_view(&library, &mut state);
-                    let msg = if errs == 0 {
-                        format!("{}: {count}", t.toast_scan_done)
+                    if awaited {
+                        views::load_local_files_view(&library, &mut state);
                     } else {
-                        format!("{}: {count} ({errs} {})", t.toast_scan_done, t.toast_scan_errors)
-                    };
+                        refresh_local_files_view(&library, &mut state);
+                    }
+                    let mut msg = format!("{}: {tracks}", t.toast_scan_done);
+                    if errors > 0 {
+                        msg.push_str(&format!(" ({errors} {})", t.toast_scan_errors));
+                    }
                     set_toast(&mut state, &mut toast_until, msg);
                 }
-                JobResult::PlaylistImported {
-                    name,
-                    tracks,
-                    skipped,
-                } => {
-                    state.busy_message = None;
-                    match library.create_playlist(&name) {
-                        Ok(pid) => {
-                            for tr in &tracks {
-                                let _ = library.add_track_to_playlist(pid, tr);
-                            }
-                            reload_playlists(&library, &mut state);
-                            let count = tracks.len();
-                            let pl = state.playlists.iter().find(|p| p.id == pid).cloned();
-                            match pl {
-                                Some(pl) => {
-                                    let _ = views::open_playlist_view(&library, &mut state, &pl);
-                                }
-                                None => state.show_tracks(
-                                    playlist_title(&name),
-                                    TrackListKind::Playlist { id: pid },
-                                    TrackRow::from_infos(tracks),
-                                ),
-                            }
-                            state.pane = Pane::Main;
-                            set_toast(
-                                &mut state,
-                                &mut toast_until,
-                                format!(
-                                    "{} \"{name}\": {} ({skipped} {})",
-                                    t.toast_imported,
-                                    t.tracks(count),
-                                    t.toast_imported_skipped
-                                ),
-                            );
-                        }
-                        Err(err) => {
-                            set_toast(
-                                &mut state,
-                                &mut toast_until,
-                                format!("{}: {err}", t.toast_db_error),
-                            );
-                        }
+                JobResult::PlaylistImported { id, name, tracks, skipped } => {
+                    reload_playlists(&library, &mut state);
+                    let playlist = state.playlists.iter().find(|p| p.id == id).cloned();
+                    if awaited && let Some(playlist) = playlist {
+                        let _ = views::open_playlist_view(&library, &mut state, &playlist);
+                        state.pane = Pane::Main;
                     }
+                    let msg = format!(
+                        "{} \"{name}\": {} ({skipped} {})",
+                        t.toast_imported,
+                        t.tracks(tracks),
+                        t.toast_imported_skipped
+                    );
+                    set_toast(&mut state, &mut toast_until, msg);
                 }
                 JobResult::Error(msg) => {
-                    state.busy_message = None;
-                    if let MainView::Artist { loading, .. } = &mut state.main_view {
-                        *loading = None;
-                    }
                     logging::warn("worker", &msg);
                     set_toast(&mut state, &mut toast_until, msg);
                 }
@@ -817,7 +770,7 @@ pub fn run() -> ExitCode {
         if let Some((job, attempt, max_attempts, title)) = play_ctrl.take_due_retry(Instant::now())
         {
             let t = i18n::text(state.language);
-            state.busy_message = Some(format!(
+            state.starting_message = Some(format!(
                 "{} ({attempt}/{max_attempts}): {title}…",
                 t.busy_retrying
             ));
@@ -937,7 +890,7 @@ pub fn run() -> ExitCode {
                 MprisAction::Stop => {
                     let new_gen = play_ctrl.cancel();
                     worker.set_play_generation(new_gen);
-                    state.busy_message = None;
+                    state.starting_message = None;
                     engine.send(Command::Stop);
                 }
                 MprisAction::Next => {
@@ -1078,7 +1031,8 @@ pub fn run() -> ExitCode {
         // move, 4 Hz when idle or without meters to save battery).
         let poll_timeout = if (state.show_meters
             && (status.state == PlaybackState::Playing || !meters.is_idle()))
-            || state.busy_message.is_some()
+            || state.starting.is_some()
+            || state.busy_message().is_some()
             || !state.pending_downloads.is_empty()
         {
             ACTIVE_TICK_RATE
@@ -1160,7 +1114,7 @@ fn start_track(
     let title = track.title.clone();
     let generation = play_ctrl.begin(track.clone(), local_override.clone());
     worker.set_play_generation(generation);
-    state.busy_message = Some(format!("{}: {title}…", t.busy_loading));
+    state.starting_message = Some(format!("{}: {title}…", t.busy_loading));
     worker.send(Job::ResolveAndPlay {
         generation,
         track,
@@ -1281,7 +1235,7 @@ fn apply_failure_outcome(
                 "playback",
                 &format!("retrying \"{title}\" (attempt {attempt}/{max_attempts}) after: {reason}"),
             );
-            state.busy_message = Some(format!(
+            state.starting_message = Some(format!(
                 "{} ({attempt}/{max_attempts}): {title}…",
                 t.busy_retrying
             ));
@@ -1295,7 +1249,7 @@ fn apply_failure_outcome(
                 "playback",
                 &format!("failed to play \"{title}\" after {attempts} attempt(s): {message}"),
             );
-            state.busy_message = None;
+            state.starting_message = None;
             state.resume = play_ctrl.start_at.take();
             play_ctrl.failures += 1;
             let (reason, skippable) = failure_reason(&message, t);
@@ -1418,12 +1372,11 @@ struct TerminalGuard {
 
 impl TerminalGuard {
     fn enter() -> io::Result<Self> {
+        // First of all the guard, so that a failure below is undone too.
+        let mut guard = Self { terminal: Terminal::new(CrosstermBackend::new(io::stdout()))? };
         terminal::enable_raw_mode()?;
-        let mut stdout = io::stdout();
-        execute!(stdout, EnterAlternateScreen)?;
-        let backend = CrosstermBackend::new(stdout);
-        let terminal = Terminal::new(backend)?;
-        Ok(Self { terminal })
+        execute!(guard.terminal.backend_mut(), EnterAlternateScreen)?;
+        Ok(guard)
     }
 }
 

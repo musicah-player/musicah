@@ -541,6 +541,27 @@ pub enum Overlay {
 /// Most removals that `u` can take back.
 const MAX_UNDO: usize = 20;
 
+/// What happens to a background activity, and to its result, when the user
+/// opens another view in the meantime.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActivityKind {
+    /// Its result is a new view: moving elsewhere means giving up on it.
+    Page,
+    /// A change to the library: it always completes, and its result is shown
+    /// only if the user is still waiting for it.
+    Library,
+    /// Never changes the view.
+    Background,
+}
+
+/// Something running in the background, announced on screen.
+#[derive(Clone, Debug)]
+struct Activity {
+    id: u64,
+    kind: ActivityKind,
+    message: String,
+}
+
 /// A removal that `u` can take back.
 #[derive(Clone, Debug)]
 pub enum UndoAction {
@@ -588,6 +609,8 @@ pub struct AppState {
     pub music_dir: String,
     /// Largest useful help scroll, measured while drawing.
     pub help_max_scroll: Cell<usize>,
+    /// The same for the Track Info modal.
+    pub track_info_max_scroll: Cell<u16>,
     pub playlists: Vec<PlaylistSummary>,
     pub favorite_refs: HashSet<TrackRef>,
     /// Online tracks that have a verified downloaded copy on disk.
@@ -599,9 +622,12 @@ pub struct AppState {
     pub download_batch_failed: usize,
     pub overlay: Overlay,
     pub default_search_mode: SearchMode,
-    pub busy_message: Option<String>,
-    /// Track being fetched or retried; `busy_message` is about it.
+    activities: Vec<Activity>,
+    last_activity: u64,
+    /// Track being fetched or retried.
     pub starting: Option<Box<TrackInfo>>,
+    /// What is going on with `starting`.
+    pub starting_message: Option<String>,
     pub toast: Option<String>,
     pub should_quit: bool,
 }
@@ -632,6 +658,7 @@ impl AppState {
             show_meters: true,
             music_dir: "~/Music".into(),
             help_max_scroll: Cell::new(0),
+            track_info_max_scroll: Cell::new(0),
             playlists: Vec::new(),
             favorite_refs: HashSet::new(),
             downloaded_refs: HashMap::new(),
@@ -641,7 +668,9 @@ impl AppState {
             download_batch_failed: 0,
             overlay: Overlay::None,
             default_search_mode: SearchMode::from_config_default(default_source),
-            busy_message: None,
+            activities: Vec::new(),
+            last_activity: 0,
+            starting_message: None,
             starting: None,
             toast: None,
             should_quit: false,
@@ -663,12 +692,43 @@ impl AppState {
         for playlist in &self.playlists {
             items.push(NavItem::Playlist(playlist.clone()));
         }
+        let selected = self.nav_items.get(self.nav_selected).and_then(|selected| {
+            items.iter().position(|item| match (item, selected) {
+                (NavItem::Playlist(a), NavItem::Playlist(b)) => a.id == b.id,
+                (item, selected) => item == selected,
+            })
+        });
         self.nav_items = items;
-        if !self.nav_items.is_empty() {
-            self.nav_selected = self.nav_selected.min(self.nav_items.len() - 1);
-        } else {
-            self.nav_selected = 0;
+        self.nav_selected = selected.unwrap_or(self.nav_selected).min(self.nav_items.len() - 1);
+    }
+
+    /// Announces a background activity. The returned id goes with its job.
+    pub fn begin_activity(&mut self, kind: ActivityKind, message: String) -> u64 {
+        if kind == ActivityKind::Page {
+            self.abandon_page();
         }
+        self.last_activity += 1;
+        self.activities.push(Activity { id: self.last_activity, kind, message });
+        self.last_activity
+    }
+
+    /// Ends an activity. `None` if the user gave up on it.
+    pub fn finish_activity(&mut self, id: u64) -> Option<ActivityKind> {
+        let index = self.activities.iter().position(|activity| activity.id == id)?;
+        Some(self.activities.remove(index).kind)
+    }
+
+    /// The user moved on: nothing in progress may change the view any more.
+    pub fn abandon_page(&mut self) {
+        self.activities.retain(|activity| activity.kind != ActivityKind::Page);
+        for activity in &mut self.activities {
+            activity.kind = ActivityKind::Background;
+        }
+    }
+
+    /// The latest activity in progress.
+    pub fn busy_message(&self) -> Option<&str> {
+        self.activities.last().map(|activity| activity.message.as_str())
     }
 
     pub fn set_playlists(&mut self, playlists: Vec<PlaylistSummary>) {
@@ -740,6 +800,7 @@ impl AppState {
     /// Shows a root view: clears the drill-down history and active filter,
     /// then applies any persisted sort and offline filter, landing on row 0.
     pub fn set_root_view(&mut self, view: MainView) {
+        self.abandon_page();
         self.nav_stack.clear();
         self.view_filter.clear();
         self.main_view = view;
@@ -784,6 +845,7 @@ impl AppState {
 
     /// Drills into `view`, remembering the current view, selection and filter.
     pub fn push_view(&mut self, view: MainView) {
+        self.abandon_page();
         let previous = std::mem::replace(&mut self.main_view, view);
         let prev_filter = std::mem::take(&mut self.view_filter);
         self.nav_stack.push(ViewSnapshot {
@@ -804,6 +866,7 @@ impl AppState {
         let Some(snapshot) = self.nav_stack.pop() else {
             return false;
         };
+        self.abandon_page();
         self.main_view = snapshot.view;
         self.view_filter = snapshot.filter;
         self.apply_view_transform_with(None);
@@ -1224,14 +1287,26 @@ impl AppState {
         *query = next.map_or_else(String::new, |i| self.search_history[i].clone());
     }
 
-    /// Replaces the artist page on screen after a "Show all" expansion,
-    /// keeping the selection on the first newly revealed row.
-    pub fn update_artist_page(&mut self, artist_id: &str, update: impl FnOnce(&mut ArtistPage)) {
-        if let MainView::Artist { page, loading, .. } = &mut self.main_view
-            && page.artist.id == artist_id
-        {
+    /// Completes the "Show all" of an artist page, on screen or in the
+    /// history. On screen, the selection stays on the first new row.
+    pub fn update_artist_page(
+        &mut self,
+        artist_id: &str,
+        section: ArtistSection,
+        update: impl FnOnce(&mut ArtistPage),
+    ) {
+        let history = self.nav_stack.iter_mut().rev().map(|snapshot| &mut snapshot.view);
+        let page = std::iter::once(&mut self.main_view).chain(history).find_map(|view| match view {
+            MainView::Artist { page, loading, .. }
+                if page.artist.id == artist_id && *loading == Some(section) =>
+            {
+                *loading = None;
+                Some(page)
+            }
+            _ => None,
+        });
+        if let Some(page) = page {
             update(page);
-            *loading = None;
             self.apply_view_transform_with(None);
         }
     }
@@ -1896,8 +1971,9 @@ mod tests {
         assert_eq!(state.current_track_infos().len(), 2);
 
         state.main_selected = 2; // "Show all" row
+        expand(&mut state);
         assert!(state.selected_track().is_none());
-        state.update_artist_page("ytm:UC1", |p| {
+        state.update_artist_page("ytm:UC1", ArtistSection::TopSongs, |p| {
             p.top_songs.push(track("ccccccccccc", "Digital Bath"));
             p.more_songs = None;
         });
@@ -1906,8 +1982,64 @@ mod tests {
         assert_eq!(state.current_track_infos().len(), 3);
 
         // Results for another artist are ignored.
-        state.update_artist_page("ytm:other", |p| p.top_songs.clear());
+        expand(&mut state);
+        let section = ArtistSection::TopSongs;
+        state.update_artist_page("ytm:other", section, |p| p.top_songs.clear());
         assert_eq!(state.current_track_infos().len(), 3);
+    }
+
+    /// As `Enter` on "Show all" does.
+    fn expand(state: &mut AppState) {
+        let MainView::Artist { loading, .. } = &mut state.main_view else {
+            panic!("not an artist page");
+        };
+        *loading = Some(ArtistSection::TopSongs);
+    }
+
+    #[test]
+    fn show_all_completes_while_another_view_is_open() {
+        let mut state = AppState::new(DefaultSearchSource::YouTubeMusic, Language::En);
+        state.push_view(MainView::artist(page()));
+        expand(&mut state);
+        state.push_view(MainView::album_list("Albums", AlbumListKind::Results, Vec::new()));
+        state.update_artist_page("ytm:UC1", ArtistSection::TopSongs, |p| {
+            p.top_songs.push(track("ccccccccccc", "Digital Bath"));
+        });
+        assert!(state.pop_view());
+        assert_eq!(state.current_track_infos().len(), 3);
+        assert!(matches!(state.main_view, MainView::Artist { loading: None, .. }));
+    }
+
+    #[test]
+    fn moving_elsewhere_gives_up_on_pages_but_not_on_library_changes() {
+        let mut state = AppState::new(DefaultSearchSource::YouTubeMusic, Language::En);
+        let old = state.begin_activity(ActivityKind::Page, "first search".into());
+        let new = state.begin_activity(ActivityKind::Page, "second search".into());
+        assert_eq!(state.finish_activity(old), None, "replaced by the second one");
+        assert_eq!(state.busy_message(), Some("second search"));
+
+        state.push_view(MainView::artist(page()));
+        assert_eq!(state.finish_activity(new), None);
+        assert_eq!(state.busy_message(), None);
+
+        let scan = state.begin_activity(ActivityKind::Library, "scan".into());
+        state.pop_view();
+        assert_eq!(state.busy_message(), Some("scan"), "still running");
+        assert_eq!(state.finish_activity(scan), Some(ActivityKind::Background));
+
+        let import = state.begin_activity(ActivityKind::Library, "import".into());
+        assert_eq!(state.finish_activity(import), Some(ActivityKind::Library));
+    }
+
+    #[test]
+    fn sidebar_keeps_its_playlist_when_the_order_changes() {
+        let mut state = AppState::new(DefaultSearchSource::YouTubeMusic, Language::En);
+        let playlist = |id, name: &str| PlaylistSummary { id, name: name.into(), track_count: 0 };
+        state.set_playlists(vec![playlist(1, "A"), playlist(2, "B")]);
+        state.nav_selected = state.nav_items.len() - 2;
+        state.set_playlists(vec![playlist(2, "B"), playlist(1, "Z")]);
+        let selected = &state.nav_items[state.nav_selected];
+        assert!(matches!(selected, NavItem::Playlist(p) if p.id == 1));
     }
 
     #[test]

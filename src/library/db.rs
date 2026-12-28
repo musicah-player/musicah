@@ -1,6 +1,6 @@
 //! SQLite-backed implementation of the personal library.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -13,7 +13,7 @@ use crate::{Error, Result};
 
 use super::{AlbumInfo, LibraryArtistSummary, LibraryStats, LibraryTrack, PlaylistSummary};
 
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS tracks (
@@ -35,17 +35,12 @@ CREATE TABLE IF NOT EXISTS tracks (
     gain_origin    TEXT    NOT NULL DEFAULT 'unknown',
     origin_kind    TEXT,
     origin_ref     TEXT,
+    missing        INTEGER NOT NULL DEFAULT 0,
     created_at     INTEGER NOT NULL,
     updated_at     INTEGER NOT NULL,
     UNIQUE (source_kind, ref_value)
 );
 
-CREATE INDEX IF NOT EXISTS idx_tracks_source
-    ON tracks (source_kind);
-CREATE INDEX IF NOT EXISTS idx_tracks_favorites
-    ON tracks (favorite, favorited_at);
-CREATE INDEX IF NOT EXISTS idx_tracks_local_order
-    ON tracks (source_kind, artist, album, track_number, title);
 CREATE INDEX IF NOT EXISTS idx_tracks_origin
     ON tracks (origin_kind, origin_ref);
 
@@ -92,6 +87,11 @@ CREATE INDEX IF NOT EXISTS idx_playlist_tracks_track
 const TRACK_COLUMNS: &str = "t.id, t.source_kind, t.ref_value, t.title, t.artist, \
      t.album, t.track_number, t.duration_nanos, t.cover, t.lufs, t.peak, \
      t.gain_origin, t.favorite, t.play_count, t.favorited_at, t.last_played_at";
+
+/// What belongs to the library of the user, unlike tracks seen while browsing.
+const IN_LIBRARY: &str = "(t.favorite <> 0 \
+     OR (t.source_kind = 'local' AND t.missing = 0) \
+     OR EXISTS (SELECT 1 FROM playlist_tracks pt WHERE pt.track_id = t.id))";
 
 impl From<rusqlite::Error> for Error {
     fn from(err: rusqlite::Error) -> Self {
@@ -162,6 +162,37 @@ impl Library {
     /// preserved instead of being overwritten by the filename stem.
     pub fn upsert_scanned_track(&self, info: &TrackInfo, has_title_tag: bool) -> Result<i64> {
         upsert_track_conn(&self.conn, info, has_title_tag)
+    }
+
+    /// Stores the result of a folder scan, and marks the local tracks whose
+    /// file is no longer there. They come back when the file does (think of
+    /// an external drive), with their favorites and playlists.
+    ///
+    /// `untagged` tracks are named after the file.
+    pub fn record_scan(&self, tracks: &[TrackInfo], untagged: &HashSet<TrackRef>) -> Result<()> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, ref_value, missing FROM tracks WHERE source_kind = 'local'")?;
+        let known = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+            .collect::<rusqlite::Result<Vec<(i64, String, bool)>>>()?;
+        // The disk is read before the transaction, which others wait for.
+        let changed: Vec<(i64, bool)> = known
+            .into_iter()
+            .map(|(id, path, missing)| (id, missing, !Path::new(&path).is_file()))
+            .filter(|(_, before, now)| before != now)
+            .map(|(id, _, now)| (id, now))
+            .collect();
+
+        let tx = self.conn.unchecked_transaction()?;
+        for track in tracks {
+            upsert_track_conn(&tx, track, !untagged.contains(&track.track_ref))?;
+        }
+        for (id, missing) in changed {
+            tx.execute("UPDATE tracks SET missing = ?1 WHERE id = ?2", params![missing, id])?;
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     /// Register a locally downloaded file and link it to its online origin
@@ -245,34 +276,6 @@ impl Library {
         Ok(map)
     }
 
-    /// Clear `origin_kind`/`origin_ref` on local track rows whose files no
-    /// longer exist on disk. Returns the number of rows cleared.
-    pub fn prune_missing_origins(&self) -> Result<usize> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, ref_value FROM tracks \
-             WHERE source_kind = 'local' AND origin_kind IS NOT NULL",
-        )?;
-        let candidates: Vec<(i64, String)> = stmt
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        drop(stmt);
-
-        let mut cleared = 0usize;
-        let now = now_nanos();
-        for (id, path_str) in candidates {
-            if !Path::new(&path_str).is_file() {
-                self.conn.execute(
-                    "UPDATE tracks \
-                     SET origin_kind = NULL, origin_ref = NULL, updated_at = ?1 \
-                     WHERE id = ?2",
-                    params![now, id],
-                )?;
-                cleared += 1;
-            }
-        }
-        Ok(cleared)
-    }
-
     /// Fetch a track by its stable reference.
     pub fn get_track(&self, track_ref: &TrackRef) -> Result<Option<LibraryTrack>> {
         let (source_kind, ref_value) = track_ref_parts(track_ref);
@@ -337,7 +340,7 @@ impl Library {
     pub fn list_local_tracks(&self) -> Result<Vec<LibraryTrack>> {
         let sql = format!(
             "SELECT {TRACK_COLUMNS} FROM tracks t \
-             WHERE t.source_kind = 'local' \
+             WHERE t.source_kind = 'local' AND t.missing = 0 \
              ORDER BY COALESCE(t.artist, '') COLLATE NOCASE ASC, \
                       COALESCE(t.album, '') COLLATE NOCASE ASC, \
                       COALESCE(t.track_number, 0) ASC, \
@@ -378,11 +381,15 @@ impl Library {
         Ok(())
     }
 
-    /// Search title, artist and album with a case-insensitive substring match.
+    /// Search title, artist and album with a case-insensitive substring match
+    /// among the tracks of the library, saved albums and played tracks.
     pub fn search_tracks(&self, query: &str, limit: usize) -> Result<Vec<LibraryTrack>> {
         let needle = query.to_lowercase();
         let sql = format!(
             "SELECT {TRACK_COLUMNS} FROM tracks t \
+             WHERE {IN_LIBRARY} OR (t.play_count > 0 AND t.missing = 0) \
+                OR EXISTS (SELECT 1 FROM album_tracks at JOIN albums a ON a.id = at.album_id \
+                           WHERE at.track_id = t.id AND a.saved <> 0) \
              ORDER BY t.title COLLATE NOCASE ASC, t.id ASC"
         );
         let tracks = query_tracks(&self.conn, &sql, [])?;
@@ -592,13 +599,11 @@ impl Library {
     pub fn list_library_artists(&self) -> Result<Vec<LibraryArtistSummary>> {
         let mut by_key: HashMap<String, LibraryArtistSummary> = HashMap::new();
 
-        let mut track_stmt = self.conn.prepare(
+        let mut track_stmt = self.conn.prepare(&format!(
             "SELECT t.artist, t.cover FROM tracks t \
-             WHERE t.artist IS NOT NULL AND TRIM(t.artist) <> '' \
-               AND (t.favorite <> 0 OR t.source_kind = 'local' \
-                    OR EXISTS (SELECT 1 FROM playlist_tracks pt WHERE pt.track_id = t.id)) \
-             ORDER BY t.updated_at DESC, t.id ASC",
-        )?;
+             WHERE t.artist IS NOT NULL AND TRIM(t.artist) <> '' AND {IN_LIBRARY} \
+             ORDER BY t.updated_at DESC, t.id ASC"
+        ))?;
         let track_rows = track_stmt.query_map([], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
         })?;
@@ -665,30 +670,28 @@ impl Library {
     /// List library tracks (favorites, local, or in any playlist) matching
     /// `artist` case-insensitively.
     pub fn list_tracks_by_artist(&self, artist: &str) -> Result<Vec<LibraryTrack>> {
-        let needle = artist.trim();
         let sql = format!(
             "SELECT {TRACK_COLUMNS} FROM tracks t \
-             WHERE TRIM(COALESCE(t.artist, '')) = ?1 COLLATE NOCASE \
-               AND (t.favorite <> 0 OR t.source_kind = 'local' \
-                    OR EXISTS (SELECT 1 FROM playlist_tracks pt WHERE pt.track_id = t.id)) \
+             WHERE {IN_LIBRARY} \
              ORDER BY COALESCE(t.album, '') COLLATE NOCASE ASC, \
                       COALESCE(t.track_number, 0) ASC, \
                       t.title COLLATE NOCASE ASC, t.id ASC"
         );
-        query_tracks(&self.conn, &sql, params![needle])
+        let mut tracks = query_tracks(&self.conn, &sql, [])?;
+        tracks.retain(|track| is_artist(track.info.artist.as_deref(), artist));
+        Ok(tracks)
     }
 
     /// List saved albums matching `artist` case-insensitively.
     pub fn list_albums_by_artist(&self, artist: &str) -> Result<Vec<AlbumInfo>> {
-        let needle = artist.trim();
         let mut stmt = self.conn.prepare(
             "SELECT id, title, artist, year, cover, saved \
-             FROM albums \
-             WHERE saved <> 0 AND TRIM(COALESCE(artist, '')) = ?1 COLLATE NOCASE \
+             FROM albums WHERE saved <> 0 \
              ORDER BY COALESCE(year, 0) ASC, title COLLATE NOCASE ASC, id ASC",
         )?;
-        let rows = stmt.query_map(params![needle], row_to_album)?;
-        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        let mut albums = stmt.query_map([], row_to_album)?.collect::<rusqlite::Result<Vec<_>>>()?;
+        albums.retain(|album| is_artist(album.artist.as_deref(), artist));
+        Ok(albums)
     }
 
     // ---------------------------------------------------------------------
@@ -743,6 +746,27 @@ impl Library {
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Create a playlist with its tracks, or nothing at all if that fails.
+    pub fn import_playlist(&self, name: &str, tracks: &[TrackInfo]) -> Result<i64> {
+        let name = validated_playlist_name(name)?;
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            "INSERT INTO playlists (name, created_at, updated_at) VALUES (?1, ?2, ?2)",
+            params![name, now_nanos()],
+        )?;
+        let id = tx.last_insert_rowid();
+        for (position, track) in (0i64..).zip(tracks) {
+            let track_id = upsert_track_conn(&tx, track, true)?;
+            tx.execute(
+                "INSERT INTO playlist_tracks (playlist_id, position, track_id) \
+                 VALUES (?1, ?2, ?3)",
+                params![id, position, track_id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(id)
     }
 
     /// Append a track (upserted if needed) to a playlist.
@@ -959,8 +983,17 @@ fn migrate(conn: &Connection) -> Result<()> {
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         return Ok(());
     }
-    if version < 2 {
+    if version < SCHEMA_VERSION {
         let tx = conn.unchecked_transaction()?;
+        if !table_has_column(&tx, "tracks", "missing")? {
+            tx.execute("ALTER TABLE tracks ADD COLUMN missing INTEGER NOT NULL DEFAULT 0", [])?;
+        }
+        // No query could use them.
+        tx.execute_batch(
+            "DROP INDEX IF EXISTS idx_tracks_source;
+             DROP INDEX IF EXISTS idx_tracks_favorites;
+             DROP INDEX IF EXISTS idx_tracks_local_order;",
+        )?;
         if !table_has_column(&tx, "tracks", "origin_kind")? {
             tx.execute("ALTER TABLE tracks ADD COLUMN origin_kind TEXT", [])?;
         }
@@ -990,6 +1023,11 @@ fn table_has_column(conn: &Connection, table: &str, column: &str) -> Result<bool
     Ok(false)
 }
 
+/// SQLite only ignores the case of ASCII letters.
+fn is_artist(credit: Option<&str>, artist: &str) -> bool {
+    credit.is_some_and(|credit| credit.trim().to_lowercase() == artist.trim().to_lowercase())
+}
+
 fn upsert_track_conn(conn: &Connection, info: &TrackInfo, overwrite_title: bool) -> Result<i64> {
     let overwrite_title = overwrite_title && !info.has_placeholder_title();
     let (source_kind, ref_value) = track_ref_parts(&info.track_ref);
@@ -1017,6 +1055,7 @@ fn upsert_track_conn(conn: &Connection, info: &TrackInfo, overwrite_title: bool)
                          THEN tracks.peak ELSE excluded.peak END, \
              gain_origin = CASE WHEN excluded.gain_origin = 'unknown' \
                                 THEN tracks.gain_origin ELSE excluded.gain_origin END, \
+             missing = 0, \
              updated_at = excluded.updated_at",
         params![
             source_kind,
@@ -1675,7 +1714,7 @@ mod tests {
         something.album = Some("White Pony".to_owned());
 
         for info in [&digital, &change, &something] {
-            library.upsert_track(info).expect("upsert track");
+            library.toggle_favorite(info).expect("add track");
         }
 
         assert_eq!(
@@ -1835,8 +1874,6 @@ mod tests {
             None
         );
         assert!(library.downloaded_refs().expect("refs after delete").is_empty());
-        assert_eq!(library.prune_missing_origins().expect("prune"), 1);
-        assert_eq!(library.prune_missing_origins().expect("prune idempotent"), 0);
     }
 
     #[test]
@@ -1954,5 +1991,70 @@ mod tests {
             .expect("add");
         let stored = library.get_track(&track_ref).expect("get").expect("track");
         assert_eq!(stored.info.title, "Real title");
+    }
+
+    #[test]
+    fn deleted_files_leave_the_library_until_they_come_back() {
+        let dir = TempDir::new();
+        let library = Library::open(&dir.db_path()).unwrap();
+        let file = dir.0.join("song.flac");
+        fs::write(&file, b"audio").unwrap();
+        let mut song = track(TrackRef::Local(file.clone()), "Song");
+        song.artist = Some("Mùm".into());
+        let origin = youtube("hzRltUL5M3k");
+        library.upsert_downloaded_track(&song, &origin).unwrap();
+        let visible = || {
+            (
+                library.list_local_tracks().unwrap().len(),
+                library.search_tracks("song", 10).unwrap().len(),
+                library.list_library_artists().unwrap().len(),
+            )
+        };
+        assert_eq!(visible(), (1, 1, 1));
+
+        fs::remove_file(&file).unwrap();
+        library.record_scan(&[], &HashSet::new()).unwrap();
+        assert_eq!(visible(), (0, 0, 0));
+
+        // For example, an external drive connected again.
+        fs::write(&file, b"audio").unwrap();
+        library.record_scan(&[song], &HashSet::new()).unwrap();
+        assert_eq!(visible(), (1, 1, 1));
+        assert_eq!(library.find_downloaded_path(&origin).unwrap(), Some(file));
+    }
+
+    #[test]
+    fn search_leaves_out_tracks_that_were_only_seen() {
+        let library = Library::open_in_memory().unwrap();
+        let song = |id: &str| track(youtube(id), &format!("Song {id}"));
+        let album = |id: &str, saved| AlbumInfo {
+            id: id.into(),
+            title: "Album".into(),
+            artist: None,
+            year: None,
+            cover: None,
+            saved,
+        };
+        library.upsert_album(&album("seen", false), &[song("seen")]).unwrap();
+        library.upsert_album(&album("saved", true), &[song("saved")]).unwrap();
+        library.toggle_favorite(&song("favorite")).unwrap();
+        library.upsert_track(&song("played")).unwrap();
+        library.record_play(&youtube("played")).unwrap();
+        library.import_playlist("Mix", &[song("listed")]).unwrap();
+
+        let found = library.search_tracks("song", 10).unwrap();
+        let titles: Vec<&str> = found.iter().map(|track| track.info.title.as_str()).collect();
+        assert_eq!(titles, ["Song favorite", "Song listed", "Song played", "Song saved"]);
+    }
+
+    #[test]
+    fn artists_match_in_any_case_also_with_accents() {
+        let library = Library::open_in_memory().unwrap();
+        for (id, artist) in [("a", "BJÖRK"), ("b", "Björk "), ("c", "Bjork")] {
+            let mut song = track(youtube(id), id);
+            song.artist = Some(artist.into());
+            library.toggle_favorite(&song).unwrap();
+        }
+        assert_eq!(library.list_tracks_by_artist("björk").unwrap().len(), 2);
     }
 }

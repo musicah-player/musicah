@@ -20,7 +20,7 @@ use crate::types::{TrackInfo, TrackRef};
 
 use super::downloader::{Downloader, EnqueueResult};
 use super::state::{
-    AlbumListKind, AlbumSummary, AppState, ArtistEntry, ArtistSection, MainView, NavItem, Overlay,
+    ActivityKind,     AlbumListKind, AlbumSummary, AppState, ArtistEntry, ArtistSection, MainView, NavItem, Overlay,
     Pane, SearchMode, TrackListKind, TrackRow, UndoAction,
 };
 use super::ui::CoverProtocols;
@@ -177,6 +177,8 @@ fn handle_list_key(key: KeyEvent, state: &mut AppState, ctx: &mut KeyCtx<'_>) {
         }
         KeyCode::Char('f') => {
             if !matches!(state.main_view, MainView::Artist { .. }) {
+                // A view arriving now would change what is being filtered.
+                state.abandon_page();
                 state.pane = Pane::Main;
                 state.overlay = Overlay::FilterList {
                     query: state.view_filter.clone(),
@@ -261,8 +263,9 @@ fn handle_list_key(key: KeyEvent, state: &mut AppState, ctx: &mut KeyCtx<'_>) {
         }
         KeyCode::Char('R') => {
             let dir = ctx.config.music_dir.clone();
-            state.busy_message = Some(format!("{} {}…", t.busy_scanning, dir.display()));
-            ctx.worker.send(Job::ScanLocal { dir });
+            let message = format!("{} {}…", t.busy_scanning, dir.display());
+            let activity = state.begin_activity(ActivityKind::Library, message);
+            ctx.worker.send_for(activity, Job::ScanLocal { dir });
         }
         KeyCode::Char('d') | KeyCode::Delete => match state.pane {
             Pane::Library => request_delete_playlist(state),
@@ -772,10 +775,21 @@ fn restore_playlist_entry(
     Ok(())
 }
 
+/// `false` for Ctrl+letter, which is no text. AltGr is Ctrl+Alt on Windows.
+fn types_text(key: KeyEvent) -> bool {
+    !matches!(key.code, KeyCode::Char(_))
+        || !key.modifiers.contains(KeyModifiers::CONTROL)
+        || key.modifiers.contains(KeyModifiers::ALT)
+}
+
 fn handle_overlay_key(key: KeyEvent, state: &mut AppState, ctx: &mut KeyCtx<'_>) {
     let t = i18n::text(state.language);
     let library = ctx.library;
     let toast_until = &mut *ctx.toast_until;
+    if !types_text(key) {
+        return;
+    }
+    let info_max_scroll = state.track_info_max_scroll.get();
     match &mut state.overlay {
         Overlay::None => {}
         Overlay::ConfirmDeletePlaylist { .. } => {
@@ -899,8 +913,9 @@ fn handle_overlay_key(key: KeyEvent, state: &mut AppState, ctx: &mut KeyCtx<'_>)
                     } else {
                         PathBuf::from(&raw)
                     };
-                    state.busy_message = Some(format!("{} {raw}…", t.busy_importing));
-                    ctx.worker.send(Job::ImportPlaylist {
+                    let message = format!("{} {raw}…", t.busy_importing);
+                    let activity = state.begin_activity(ActivityKind::Library, message);
+                    ctx.worker.send_for(activity, Job::ImportPlaylist {
                         path: expanded,
                         default_source: ctx.config.default_source,
                     });
@@ -975,9 +990,9 @@ fn handle_overlay_key(key: KeyEvent, state: &mut AppState, ctx: &mut KeyCtx<'_>)
             KeyCode::Esc | KeyCode::Char('i') | KeyCode::Char('q') => {
                 state.overlay = Overlay::None;
             }
-            KeyCode::Char('j') | KeyCode::Down => *scroll = scroll.saturating_add(1),
+            KeyCode::Char('j') | KeyCode::Down => *scroll = (*scroll + 1).min(info_max_scroll),
             KeyCode::Char('k') | KeyCode::Up => *scroll = scroll.saturating_sub(1),
-            KeyCode::PageDown | KeyCode::Char('d') => *scroll = scroll.saturating_add(6),
+            KeyCode::PageDown | KeyCode::Char('d') => *scroll = (*scroll + 6).min(info_max_scroll),
             KeyCode::PageUp | KeyCode::Char('u') => *scroll = scroll.saturating_sub(6),
             KeyCode::Char('g') => *scroll = 0,
             _ => {}
@@ -1128,11 +1143,9 @@ fn run_search(
                 .into_iter()
                 .map(|tr| tr.info)
                 .collect();
-            state.busy_message = Some(format!("{} \"{q}\"…", t.busy_searching_best));
-            worker.send(Job::SearchBest {
-                query: q,
-                local_tracks,
-            });
+            let message = format!("{} \"{q}\"…", t.busy_searching_best);
+            let activity = state.begin_activity(ActivityKind::Page, message);
+            worker.send_for(activity, Job::SearchBest { query: q, local_tracks });
         }
         SearchMode::Library => {
             let found_tracks = library.search_tracks(&q, 100);
@@ -1174,19 +1187,19 @@ fn run_search(
             }
         }
         SearchMode::YouTubeMusicAlbums => {
-            state.busy_message = Some(format!("{} \"{q}\"…", t.busy_searching_albums));
-            worker.send(Job::SearchAlbums { query: q });
+            let message = format!("{} \"{q}\"…", t.busy_searching_albums);
+            let activity = state.begin_activity(ActivityKind::Page, message);
+            worker.send_for(activity, Job::SearchAlbums { query: q });
         }
         SearchMode::YouTubeMusicArtists => {
-            state.busy_message = Some(format!("{} \"{q}\"…", t.busy_searching_artists));
-            worker.send(Job::SearchArtists { query: q });
+            let message = format!("{} \"{q}\"…", t.busy_searching_artists);
+            let activity = state.begin_activity(ActivityKind::Page, message);
+            worker.send_for(activity, Job::SearchArtists { query: q });
         }
         other => {
-            state.busy_message = Some(format!("{} \"{q}\"…", t.busy_searching));
-            worker.send(Job::SearchSongs {
-                query: q,
-                mode: other,
-            });
+            let message = format!("{} \"{q}\"…", t.busy_searching);
+            let activity = state.begin_activity(ActivityKind::Page, message);
+            worker.send_for(activity, Job::SearchSongs { query: q, mode: other });
         }
     }
 }
@@ -1267,10 +1280,9 @@ fn activate_selection(state: &mut AppState, ctx: &mut KeyCtx<'_>) {
                 if artist.id.starts_with("local:") {
                     open_library_artist_view(library, state, artist);
                 } else {
-                    state.busy_message = Some(format!("{} {}…", t.busy_opening_artist, artist.name));
-                    ctx.worker.send(Job::FetchArtist {
-                        browse_id: artist.id,
-                    });
+                    let message = format!("{} {}…", t.busy_opening_artist, artist.name);
+                    let activity = state.begin_activity(ActivityKind::Page, message);
+                    ctx.worker.send_for(activity, Job::FetchArtist { browse_id: artist.id });
                 }
             }
             MainView::Artist {
@@ -1315,8 +1327,9 @@ fn activate_selection(state: &mut AppState, ctx: &mut KeyCtx<'_>) {
                         if let MainView::Artist { loading, .. } = &mut state.main_view {
                             *loading = Some(section);
                         }
-                        state.busy_message = Some(format!("{}…", t.busy_loading_more));
-                        ctx.worker.send(job);
+                        let message = format!("{}…", t.busy_loading_more);
+                        let activity = state.begin_activity(ActivityKind::Background, message);
+                        ctx.worker.send_for(activity, job);
                     }
                 }
             }
@@ -1339,8 +1352,9 @@ fn open_album(state: &mut AppState, ctx: &mut KeyCtx<'_>, info: AlbumInfo) {
         let tracks: Vec<TrackInfo> = lib_tracks.into_iter().map(|tr| tr.info).collect();
         state.enter_album(album, tracks);
     } else {
-        state.busy_message = Some(format!("{} {}…", t.busy_opening_album, info.title));
-        ctx.worker.send(Job::FetchAlbum { browse_id: info.id });
+        let message = format!("{} {}…", t.busy_opening_album, info.title);
+        let activity = state.begin_activity(ActivityKind::Page, message);
+        ctx.worker.send_for(activity, Job::FetchAlbum { browse_id: info.id });
     }
 }
 
@@ -1418,8 +1432,9 @@ fn enqueue_album(
             }
         }
         None => {
-            state.busy_message = Some(format!("{} {}…", t.busy_opening_album, info.title));
-            ctx.worker.send(Job::FetchAlbumForQueue {
+            let message = format!("{} {}…", t.busy_opening_album, info.title);
+            let activity = state.begin_activity(ActivityKind::Background, message);
+            ctx.worker.send_for(activity, Job::FetchAlbumForQueue {
                 album: info,
                 play_next,
                 shuffle_play,
@@ -1521,8 +1536,9 @@ fn go_to_artist(state: &mut AppState, ctx: &mut KeyCtx<'_>) {
         set_toast(state, ctx.toast_until, t.toast_no_artist_info);
         return;
     };
-    state.busy_message = Some(format!("{} {name}…", t.busy_finding_artist));
-    ctx.worker.send(Job::GoToArtist { name });
+    let message = format!("{} {name}…", t.busy_finding_artist);
+    let activity = state.begin_activity(ActivityKind::Page, message);
+    ctx.worker.send_for(activity, Job::GoToArtist { name });
 }
 
 /// `V`: open the album of the highlighted (or playing) track.
@@ -1536,8 +1552,9 @@ fn go_to_album(state: &mut AppState, ctx: &mut KeyCtx<'_>) {
         set_toast(state, ctx.toast_until, t.toast_no_album_info);
         return;
     };
-    state.busy_message = Some(format!("{} {title}…", t.busy_finding_album));
-    ctx.worker.send(Job::GoToAlbum {
+    let message = format!("{} {title}…", t.busy_finding_album);
+    let activity = state.begin_activity(ActivityKind::Page, message);
+    ctx.worker.send_for(activity, Job::GoToAlbum {
         title,
         artist: track.artist,
     });
@@ -1963,5 +1980,14 @@ mod tests {
             .map(|t| t.info.title)
             .collect();
         assert_eq!(left, ["A", "C"]);
+    }
+
+    #[test]
+    fn control_combinations_are_not_text() {
+        let press = |modifiers| types_text(KeyEvent::new(KeyCode::Char('u'), modifiers));
+        assert!(press(KeyModifiers::NONE));
+        assert!(press(KeyModifiers::SHIFT));
+        assert!(!press(KeyModifiers::CONTROL));
+        assert!(press(KeyModifiers::CONTROL | KeyModifiers::ALT), "AltGr on Windows");
     }
 }
