@@ -1,0 +1,128 @@
+//! Actions on the queue, and undo.
+
+use crate::i18n;
+use crate::library::Library;
+use crate::tui::start_track;
+use crate::tui::state::{AppState, NavItem, Pane, UndoAction};
+use crate::tui::views::{refresh_playlist_view, reload_playlists};
+use crate::types::TrackInfo;
+
+use super::KeyCtx;
+use super::albums::enqueue_album;
+
+/// `Z`: shuffle-play the current track list, highlighted album, or highlighted
+/// library playlist.
+pub(in crate::tui) fn shuffle_play_selection(state: &mut AppState, ctx: &mut KeyCtx<'_>) {
+    let t = i18n::text(state.language);
+    let library = ctx.library;
+    match state.pane {
+        Pane::Library => {
+            let Some(NavItem::Playlist(pl)) = state.selected_nav().cloned() else {
+                return;
+            };
+            match library.list_playlist_tracks(pl.id) {
+                Ok(tracks) => {
+                    let infos: Vec<TrackInfo> = tracks.into_iter().map(|tr| tr.info).collect();
+                    if let Some(first) = state.replace_queue_shuffled(infos) {
+                        state.set_toast(format!("{}: {}", t.toast_shuffle_playing, pl.name));
+                        start_track(library, ctx.worker, state, ctx.play_ctrl, first);
+                    }
+                }
+                Err(err) => state.set_toast(format!("{}: {err}", t.toast_db_error)),
+            }
+        }
+        Pane::Main => {
+            if let Some(album) = state.highlighted_album() {
+                enqueue_album(state, ctx, album, false, true);
+                return;
+            }
+            let all = state.current_track_infos();
+            if all.is_empty() {
+                return;
+            }
+            if let Some(first) = state.replace_queue_shuffled(all) {
+                state.set_toast(t.toast_shuffle_playing);
+                start_track(library, ctx.worker, state, ctx.play_ctrl, first);
+            }
+        }
+        Pane::Queue => {}
+    }
+}
+
+pub(in crate::tui) fn remove_selected_queue_item(state: &mut AppState) {
+    let t = i18n::text(state.language);
+    let index = state.queue_selected;
+    if let Some((track, was_current)) = state.queue.remove_keep_playing(index) {
+        state.queue_selected = index.min(state.queue.len().saturating_sub(1));
+        let msg = format!(
+            "{} ({}): {}",
+            t.toast_removed_from_queue, t.undo_suffix, track.title
+        );
+        state.push_undo(UndoAction::QueueRemoved {
+            index,
+            track: Box::new(track),
+            was_current,
+        });
+        state.set_toast(msg);
+    }
+}
+
+pub(in crate::tui) fn clear_queue(state: &mut AppState) {
+    let t = i18n::text(state.language);
+    if state.queue.is_empty() {
+        state.set_toast(t.toast_queue_empty);
+        return;
+    }
+    let cleared = Box::new(state.queue.clone());
+    state.queue.clear_keep_playing();
+    state.queue_selected = 0;
+    state.push_undo(UndoAction::QueueCleared(cleared));
+    state.set_toast(format!("{} ({})", t.toast_queue_cleared, t.undo_suffix));
+}
+
+/// `u`: takes back the last removal from the queue or from a playlist.
+pub(in crate::tui) fn undo_last(state: &mut AppState, library: &Library) {
+    let t = i18n::text(state.language);
+    let restored = match state.undo.pop() {
+        None => {
+            state.set_toast(t.toast_nothing_to_undo);
+            return;
+        }
+        Some(UndoAction::QueueRemoved {
+            index,
+            track,
+            was_current,
+        }) => {
+            let title = track.title.clone();
+            state.queue_selected = state.queue.restore_removed(index, *track, was_current);
+            title
+        }
+        Some(UndoAction::QueueCleared(queue)) => {
+            let count = queue.len();
+            state.queue.restore_cleared(*queue);
+            state.queue_selected = state.queue.current_index().unwrap_or(0);
+            t.tracks(count)
+        }
+        Some(UndoAction::PlaylistRemoved {
+            playlist_id,
+            position,
+            track,
+        }) => {
+            if let Err(err) = library.restore_playlist_entry(playlist_id, position, &track) {
+                state.push_undo(UndoAction::PlaylistRemoved {
+                    playlist_id,
+                    position,
+                    track,
+                });
+                state.set_toast(format!("{}: {err}", t.toast_db_error));
+                return;
+            }
+            reload_playlists(library, state);
+            if state.current_playlist_id() == Some(playlist_id) {
+                let _ = refresh_playlist_view(library, state);
+            }
+            track.title
+        }
+    };
+    state.set_toast(format!("{}: {restored}", t.toast_undone));
+}

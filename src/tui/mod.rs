@@ -1,6 +1,7 @@
 //! The terminal interface: library, playlists and search on the left, the
 //! current list in the middle, queue and cover on the right.
 
+mod actions;
 pub mod downloader;
 mod keys;
 mod resume;
@@ -39,8 +40,9 @@ use crate::tools::{self, ToolEvent};
 use crate::tui::session::SessionState;
 use crate::types::{TrackInfo, TrackRef};
 
+use actions::KeyCtx;
 use downloader::{DownloadEvent, Downloader};
-use keys::{KeyCtx, handle_key};
+use keys::handle_key;
 use resume::QueueSaver;
 use state::{
     ActivityKind, AlbumListKind, AlbumSummary, AppState, ArtistListKind, ArtistSection, MainView,
@@ -579,8 +581,7 @@ pub fn run() -> ExitCode {
                     state.set_toast(t.toast_stream_refreshed);
                 }
                 JobResult::Refreshed(Err(err)) => {
-                    state.set_toast(format!("{}: {err}", t.toast_refresh_failed),
-                    );
+                    state.set_toast(format!("{}: {err}", t.toast_refresh_failed));
                 }
                 JobResult::SongsFound {
                     mode,
@@ -591,8 +592,7 @@ pub fn run() -> ExitCode {
                     let title = format!("{} — {query}", mode.label(state.language));
                     state.show_tracks(title, TrackListKind::Results, TrackRow::from_infos(tracks));
                     state.pane = Pane::Main;
-                    state.set_toast(format!("{}: {count}", t.toast_found_tracks),
-                    );
+                    state.set_toast(format!("{}: {count}", t.toast_found_tracks));
                 }
                 JobResult::AlbumListFound { query, albums } => {
                     let count = albums.len();
@@ -611,8 +611,7 @@ pub fn run() -> ExitCode {
                     );
                     state.show_albums(title, AlbumListKind::Results, summaries);
                     state.pane = Pane::Main;
-                    state.set_toast(format!("{}: {count}", t.toast_found_albums),
-                    );
+                    state.set_toast(format!("{}: {count}", t.toast_found_albums));
                 }
                 JobResult::AlbumFetched(full) => {
                     let saved = library
@@ -633,8 +632,7 @@ pub fn run() -> ExitCode {
                     );
                     state.show_artists(title, ArtistListKind::Results, artists);
                     state.pane = Pane::Main;
-                    state.set_toast(format!("{}: {count}", t.toast_found_artists),
-                    );
+                    state.set_toast(format!("{}: {count}", t.toast_found_artists));
                 }
                 JobResult::ArtistFetched(page) => {
                     let mut page = *page;
@@ -700,18 +698,13 @@ pub fn run() -> ExitCode {
                     let count = full.tracks.len();
                     if shuffle_play {
                         if let Some(first) = state.replace_queue_shuffled(full.tracks) {
-                            state.set_toast(format!("{}: {}", t.toast_shuffle_playing, album.title),
-                            );
+                            state
+                                .set_toast(format!("{}: {}", t.toast_shuffle_playing, album.title));
                             start_track(&library, &worker, &mut state, &mut play_ctrl, first);
                         }
                     } else {
-                        keys::enqueue_tracks(&mut state, full.tracks, play_next);
-                        keys::album_queued_toast(
-                            &mut state,
-                            &album.title,
-                            count,
-                            play_next,
-                        );
+                        actions::enqueue_tracks(&mut state, full.tracks, play_next);
+                        actions::album_queued_toast(&mut state, &album.title, count, play_next);
                     }
                 }
                 JobResult::NotFound(kind) => {
@@ -860,9 +853,7 @@ pub fn run() -> ExitCode {
                 ToolEvent::InstallFailed(reason) => format!("{}: {reason}", t.tools_failed),
                 ToolEvent::RolledBack(version) => format!("{} {version}", t.tools_rolled_back),
             };
-            state.set_toast_for(message,
-                FAILURE_TOAST_DURATION,
-            );
+            state.set_toast_for(message, FAILURE_TOAST_DURATION);
         }
 
         // 2b. Drain loaded cover art for all three slots.
