@@ -95,9 +95,17 @@ impl Config {
         Ok(config)
     }
 
-    /// Loads the configuration from [`default_config_path()`].
-    pub fn load_default() -> crate::Result<Self> {
-        Self::load(&default_config_path())
+    /// Like [`Config::load`], with the defaults for a file that cannot be
+    /// used. The error comes along so that the user can be told.
+    pub fn load_or_default(path: &Path) -> (Self, Option<crate::Error>) {
+        match Self::load(path) {
+            Ok(config) => (config, None),
+            Err(err) => {
+                let mut config = Self::default();
+                config.music_dir = expand_tilde(&config.music_dir, home_dir().as_deref());
+                (config, Some(err))
+            }
+        }
     }
 
     /// Parses a TOML document, keeping the defaults for omitted fields.
@@ -815,5 +823,15 @@ mod tests {
                 .stream_resolve_attempts,
             7
         );
+    }
+
+    #[test]
+    fn an_invalid_file_falls_back_to_usable_defaults() {
+        let path = std::env::temp_dir().join(format!("musicah-config-{}.toml", std::process::id()));
+        std::fs::write(&path, "volume = \n").unwrap();
+        let (config, error) = Config::load_or_default(&path);
+        std::fs::remove_file(&path).unwrap();
+        assert!(error.is_some());
+        assert_eq!(config.music_dir, home_dir().expect("home").join("Music"));
     }
 }

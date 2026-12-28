@@ -18,7 +18,7 @@ use crossterm::event::{self, Event as TermEvent, KeyCode, KeyEvent, KeyEventKind
 use crossterm::terminal;
 
 use crate::catalog::Catalog;
-use crate::config::{Config, default_data_dir, default_tools_dir};
+use crate::config::{Config, default_config_path, default_data_dir, default_tools_dir};
 use crate::tools;
 use crate::download;
 use crate::engine::output::CpalOutput;
@@ -249,7 +249,7 @@ fn prepare(target: Target, config: &Config, ytdlp: &YtDlp) -> Result<Prepared, S
             })
         }
         Target::Online(track_ref) => {
-            eprintln!("resolving {} …", describe_ref(&track_ref));
+            eprintln!("resolving {} …", track_ref.placeholder_title());
             resolve(&track_ref)
         }
         Target::Query(query) => {
@@ -265,15 +265,6 @@ fn prepare(target: Target, config: &Config, ytdlp: &YtDlp) -> Result<Prepared, S
             eprintln!("found: {}", format_track(&first));
             resolve(&first.track_ref)
         }
-    }
-}
-
-fn describe_ref(track_ref: &TrackRef) -> String {
-    match track_ref {
-        TrackRef::YouTube(id) => format!("YouTube {id}"),
-        TrackRef::SoundCloud(url) => url.clone(),
-        TrackRef::Local(path) => path.display().to_string(),
-        TrackRef::Http(url) => url.clone(),
     }
 }
 
@@ -443,11 +434,17 @@ fn parse_download(args: &[OsString]) -> Result<Action, CliError> {
     Ok(Action::Download(DownloadArgs { target, dir }))
 }
 
-fn run_download(args: DownloadArgs) -> ExitCode {
-    let config = Config::load_default().unwrap_or_else(|err| {
+/// The configuration, warning on the terminal when it cannot be used.
+pub(crate) fn load_config() -> Config {
+    let (config, error) = Config::load_or_default(&default_config_path());
+    if let Some(err) = error {
         eprintln!("warning: cannot read the configuration ({err}); using defaults");
-        Config::default()
-    });
+    }
+    config
+}
+
+fn run_download(args: DownloadArgs) -> ExitCode {
+    let config = load_config();
     let dest_dir = match args.dir {
         Some(dir) => expand_cli_tilde(&dir),
         None => config.music_dir.clone(),
@@ -486,7 +483,7 @@ fn run_download(args: DownloadArgs) -> ExitCode {
                 .ok()
                 .flatten()
                 .map(|tr| tr.info);
-            eprintln!("downloading {} …", describe_ref(&track_ref));
+            eprintln!("downloading {} …", track_ref.placeholder_title());
             download::download_online_ref(
                 &ytdlp,
                 &track_ref,
@@ -561,10 +558,7 @@ fn is_http_url(target: &str) -> bool {
 }
 
 fn play(args: PlayArgs) -> ExitCode {
-    let config = Config::load_default().unwrap_or_else(|err| {
-        eprintln!("warning: cannot read the configuration ({err}); using defaults");
-        Config::default()
-    });
+    let config = load_config();
     let ytdlp = YtDlp::default();
     let target = classify(&args.target, Path::exists);
     prepare_tools(&target, &config);

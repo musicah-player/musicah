@@ -21,7 +21,7 @@ use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use ratatui_image::picker::Picker;
 
-use crate::config::{Config, SessionState, default_data_dir, default_tools_dir};
+use crate::config::{Config, SessionState, default_config_path, default_data_dir, default_tools_dir};
 use crate::covers::{CoverKey, CoverLoader, CoverSlot};
 use crate::engine::output::CpalOutput;
 use crate::engine::{Command, Engine, Event, PlaybackState};
@@ -312,13 +312,10 @@ pub fn run() -> ExitCode {
     let _ = logging::init_default(Level::Info);
     logging::info("tui", "starting musicah TUI");
 
-    let config = match Config::load_default() {
-        Ok(cfg) => cfg,
-        Err(err) => {
-            logging::warn("config", &format!("falling back to defaults: {err}"));
-            Config::default()
-        }
-    };
+    let (config, config_error) = Config::load_or_default(&default_config_path());
+    if let Some(err) = &config_error {
+        logging::warn("config", &format!("falling back to defaults: {err}"));
+    }
 
     let db_path = default_data_dir().join("library.db");
     let library = match Library::open(&db_path) {
@@ -386,6 +383,14 @@ pub fn run() -> ExitCode {
     let mut preload_for: Option<TrackRef> = None;
     let mut toast_until: Option<Instant> = None;
     let mut last_download_error: Option<String> = None;
+
+    if let Some(err) = config_error {
+        let t = i18n::text(state.language);
+        let reason = err.to_string();
+        let reason = reason.lines().next().unwrap_or_default();
+        let msg = format!("{}: {reason}", t.toast_config_ignored);
+        set_toast_for(&mut state, &mut toast_until, msg, FAILURE_TOAST_DURATION);
+    }
 
     while !state.should_quit {
         let t = i18n::text(state.language);

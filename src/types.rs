@@ -42,6 +42,15 @@ impl TrackRef {
             TrackRef::Http(_) => SourceKind::Http,
         }
     }
+
+    /// Title shown for a track nothing else is known about.
+    pub fn placeholder_title(&self) -> String {
+        match self {
+            TrackRef::YouTube(id) => format!("YouTube {id}"),
+            TrackRef::SoundCloud(url) | TrackRef::Http(url) => url.clone(),
+            TrackRef::Local(path) => path.display().to_string(),
+        }
+    }
 }
 
 /// Loudness information used for normalization.
@@ -103,6 +112,11 @@ impl TrackInfo {
             cover: None,
             gain: GainInfo::default(),
         }
+    }
+
+    /// `true` when the title says nothing more than the reference itself.
+    pub fn has_placeholder_title(&self) -> bool {
+        self.title.is_empty() || self.title == self.track_ref.placeholder_title()
     }
 }
 

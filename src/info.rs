@@ -10,7 +10,7 @@ use std::time::Duration;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 
-use crate::config::{Config, default_data_dir, default_tools_dir};
+use crate::config::{default_data_dir, default_tools_dir};
 use crate::engine::output::{DeviceType, InterfaceType, OutputDevice, list_outputs};
 use crate::i18n::{self, AboutText, Text, counted};
 use crate::library::{Library, LibraryStats};
@@ -53,10 +53,7 @@ struct Info {
 
 /// Shows the screen. `chosen` replaces the configured logo.
 pub fn run(chosen: Option<&'static Logo>) -> ExitCode {
-    let config = Config::load_default().unwrap_or_else(|err| {
-        eprintln!("warning: cannot read the configuration ({err}); using defaults");
-        Config::default()
-    });
+    let config = crate::cli::load_config();
     let logo = chosen
         .or_else(|| logo::find(&config.logo))
         .or_else(|| logo::find(logo::DEFAULT));
