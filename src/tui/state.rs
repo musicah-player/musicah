@@ -1292,6 +1292,18 @@ impl AppState {
         }
     }
 
+    /// The album highlighted in an album list or on an artist page, with its
+    /// tracklist when already known in memory.
+    pub fn highlighted_album(&self) -> Option<(AlbumInfo, Option<Vec<TrackInfo>>)> {
+        if let Some(summary) = self.selected_album_summary() {
+            return Some((summary.info.clone(), summary.tracks.clone()));
+        }
+        match self.selected_artist_entry() {
+            Some(ArtistEntry::Album { info, .. }) => Some((info.clone(), None)),
+            _ => None,
+        }
+    }
+
     /// Records a submitted query (moved to the end if already present).
     pub fn remember_search(&mut self, query: &str) {
         let query = query.trim();

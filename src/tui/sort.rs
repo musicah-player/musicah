@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::i18n::Text;
+
 /// Sort criterion applied in memory to track/album lists in the TUI.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -35,6 +37,19 @@ impl SortKey {
             SortKey::Title => SortKey::Artist,
             SortKey::Artist => SortKey::Recent,
             _ => SortKey::Default,
+        }
+    }
+
+    pub fn label(self, is_album_list: bool, t: &Text) -> &'static str {
+        match self {
+            SortKey::Default => t.sort_default,
+            SortKey::Title => t.sort_title,
+            SortKey::Artist => t.sort_artist,
+            SortKey::Album => t.sort_album,
+            SortKey::Duration => t.sort_duration,
+            SortKey::PlayCount => t.sort_plays,
+            SortKey::Recent if is_album_list => t.sort_year,
+            SortKey::Recent => t.sort_recent,
         }
     }
 

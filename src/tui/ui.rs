@@ -28,7 +28,6 @@ use crate::types::{GainOrigin, SourceKind, TrackInfo, TrackRef};
 
 use crate::library::AlbumInfo;
 
-use super::keys::sort_key_label;
 use super::state::{
     AlbumListKind, AppState, ArtistEntry, ArtistListKind, ArtistSection, MainView, NavItem,
     Overlay, Pane, SearchMode, TrackListKind,
@@ -408,7 +407,7 @@ fn contextual_hints(state: &AppState, t: &Text) -> Vec<(&'static str, &'static s
         }
         Pane::Main => {
             let on_track = state.selected_track().is_some();
-            let on_album = super::keys::highlighted_album(state).is_some();
+            let on_album = state.highlighted_album().is_some();
             if on_track {
                 hints.push((t.key_enter, t.hint_play));
                 hints.push(("a", t.hint_queue));
@@ -1722,7 +1721,7 @@ fn format_view_meta_right(state: &AppState, base: &str, include_offline: bool, t
         let is_album_list = matches!(state.main_view, MainView::AlbumList { .. });
         parts.push(format!(
             "{} {}",
-            sort_key_label(spec.key, is_album_list, t),
+            spec.key.label(is_album_list, t),
             spec.dir.arrow()
         ));
     }

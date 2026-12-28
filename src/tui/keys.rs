@@ -206,7 +206,7 @@ fn handle_list_key(key: KeyEvent, state: &mut AppState, ctx: &mut KeyCtx<'_>) {
         KeyCode::Char('s') => toggle_favorite_selected(state, library),
         KeyCode::Char('D') => download_selected(state, ctx),
         KeyCode::Char('b') => {
-            if highlighted_album(state).is_some() {
+            if state.highlighted_album().is_some() {
                 toggle_highlighted_album_saved(state, library);
             } else {
                 toggle_album_saved(state, library);
@@ -224,7 +224,7 @@ fn handle_list_key(key: KeyEvent, state: &mut AppState, ctx: &mut KeyCtx<'_>) {
                     t.toast_queued
                 };
                 state.set_toast(format!("{prefix}: {title}"));
-            } else if let Some(album) = highlighted_album(state) {
+            } else if let Some(album) = state.highlighted_album() {
                 enqueue_album(state, ctx, album, play_next, false);
             }
         }
@@ -309,26 +309,13 @@ fn handle_list_key(key: KeyEvent, state: &mut AppState, ctx: &mut KeyCtx<'_>) {
     }
 }
 
-pub(super) fn sort_key_label(key: SortKey, is_album_list: bool, t: &Text) -> &'static str {
-    match key {
-        SortKey::Default => t.sort_default,
-        SortKey::Title => t.sort_title,
-        SortKey::Artist => t.sort_artist,
-        SortKey::Album => t.sort_album,
-        SortKey::Duration => t.sort_duration,
-        SortKey::PlayCount => t.sort_plays,
-        SortKey::Recent if is_album_list => t.sort_year,
-        SortKey::Recent => t.sort_recent,
-    }
-}
-
 fn format_sort_toast(
     key: SortKey,
     dir: crate::tui::sort::SortDir,
     is_album_list: bool,
     t: &Text,
 ) -> String {
-    let label = sort_key_label(key, is_album_list, t);
+    let label = key.label(is_album_list, t);
     if key == SortKey::Default {
         label.to_string()
     } else {
@@ -432,7 +419,7 @@ fn shuffle_play_selection(state: &mut AppState, ctx: &mut KeyCtx<'_>) {
             }
         }
         Pane::Main => {
-            if let Some(album) = highlighted_album(state) {
+            if let Some(album) = state.highlighted_album() {
                 enqueue_album(state, ctx, album, false, true);
                 return;
             }
@@ -1332,18 +1319,6 @@ fn open_album(state: &mut AppState, ctx: &mut KeyCtx<'_>, info: AlbumInfo) {
     }
 }
 
-/// The album highlighted in an album list or on an artist page, with its
-/// tracklist when already known in memory.
-pub(super) fn highlighted_album(state: &AppState) -> Option<(AlbumInfo, Option<Vec<TrackInfo>>)> {
-    if let Some(summary) = state.selected_album_summary() {
-        return Some((summary.info.clone(), summary.tracks.clone()));
-    }
-    match state.selected_artist_entry() {
-        Some(ArtistEntry::Album { info, .. }) => Some((info.clone(), None)),
-        _ => None,
-    }
-}
-
 /// Appends (or plays next) a whole album, in album order.
 pub(super) fn enqueue_tracks(state: &mut AppState, tracks: Vec<TrackInfo>, play_next: bool) {
     if play_next {
@@ -1430,7 +1405,7 @@ pub(super) fn toggle_highlighted_album_saved(
     library: &Library,
 ) {
     let t = i18n::text(state.language);
-    let Some((info, tracks)) = highlighted_album(state) else {
+    let Some((info, tracks)) = state.highlighted_album() else {
         return;
     };
     let stored = library.get_album(&info.id).ok().flatten();
@@ -1820,7 +1795,7 @@ mod tests {
         };
         state.push_view(MainView::artist(page));
         state.pane = Pane::Main;
-        assert!(highlighted_album(&state).is_some());
+        assert!(state.highlighted_album().is_some());
         toggle_highlighted_album_saved(&mut state, &library);
         assert!(
             library
