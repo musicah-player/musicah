@@ -9,12 +9,16 @@ mod play;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use crate::catalog::Catalog;
 use crate::config::Config;
 use crate::paths::{default_config_path, default_tools_dir, expand_tilde, home_dir};
+use crate::source::ytdlp::YtDlp;
 use crate::tools;
+use crate::types::TrackInfo;
 
 use args::{Action, Target, USAGE, parse_args};
 use download::run_download;
+use output::format_track;
 use play::play;
 
 /// Online targets need yt-dlp.
@@ -53,6 +57,18 @@ pub(crate) fn load_config() -> Config {
         eprintln!("warning: cannot read the configuration ({err}); using defaults");
     }
     config
+}
+
+/// Searches the default source and takes the first song it finds.
+fn first_result(config: &Config, ytdlp: &YtDlp, query: &str) -> Result<TrackInfo, String> {
+    eprintln!("searching {:?} for \"{query}\" …", config.default_source);
+    let found = Catalog::new(ytdlp.clone())
+        .search_songs(config.default_source, query, 1)
+        .map_err(|err| err.to_string())?;
+    let first = found.into_iter().next();
+    let first = first.ok_or_else(|| format!("no results for \"{query}\""))?;
+    eprintln!("found: {}", format_track(&first));
+    Ok(first)
 }
 
 fn expand_cli_tilde(path: &Path) -> PathBuf {

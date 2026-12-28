@@ -127,12 +127,7 @@ impl Library {
         expected: &TrackRef,
     ) -> Result<bool> {
         let (source_kind, ref_value) = track_ref_parts(expected);
-        let position = i64::try_from(position).map_err(|_| {
-            Error::Io(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "playlist position is too large",
-            ))
-        })?;
+        let position = i64::try_from(position).unwrap_or(i64::MAX);
 
         let tx = begin_write(&self.conn)?;
         let deleted = tx.execute(
@@ -159,10 +154,7 @@ impl Library {
              WHERE playlist_id = ?1 AND position < 0",
             params![playlist_id],
         )?;
-        tx.execute(
-            "UPDATE playlists SET updated_at = ?1 WHERE id = ?2",
-            params![now_nanos(), playlist_id],
-        )?;
+        touch(&tx, playlist_id)?;
         tx.commit()?;
         Ok(true)
     }
@@ -202,21 +194,11 @@ impl Library {
         if from == to {
             return Ok(false);
         }
-        let from_i = i64::try_from(from).map_err(|_| {
-            Error::Io(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "playlist position is too large",
-            ))
-        })?;
-        let to_i = i64::try_from(to).map_err(|_| {
-            Error::Io(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "playlist position is too large",
-            ))
-        })?;
+        let from = i64::try_from(from).unwrap_or(i64::MAX);
+        let to = i64::try_from(to).unwrap_or(i64::MAX);
 
         let tx = begin_write(&self.conn)?;
-        let moved = move_entry(&tx, playlist_id, from_i, to_i)?;
+        let moved = move_entry(&tx, playlist_id, from, to)?;
         tx.commit()?;
         Ok(moved)
     }
@@ -253,10 +235,7 @@ fn append_entry(conn: &Connection, playlist_id: i64, info: &TrackInfo) -> Result
         "INSERT INTO playlist_tracks (playlist_id, position, track_id) VALUES (?1, ?2, ?3)",
         params![playlist_id, position, track_id],
     )?;
-    conn.execute(
-        "UPDATE playlists SET updated_at = ?1 WHERE id = ?2",
-        params![now_nanos(), playlist_id],
-    )?;
+    touch(conn, playlist_id)?;
     Ok(position)
 }
 
@@ -272,52 +251,31 @@ fn move_entry(conn: &Connection, playlist_id: i64, from: i64, to: i64) -> Result
         return Ok(false);
     }
 
-    // Park the moving row at -1, shift the intermediate slice through
-    // negative values <= -10 to avoid transient PK collisions, then land
-    // the moving row at `to`.
-    let moved = conn.execute(
-        "UPDATE playlist_tracks SET position = -1 \
-         WHERE playlist_id = ?1 AND position = ?2",
-        params![playlist_id, from],
-    )?;
-    if moved == 0 {
-        return Ok(false);
-    }
-
-    if from < to {
-        conn.execute(
-            "UPDATE playlist_tracks SET position = -position - 10 \
-             WHERE playlist_id = ?1 AND position > ?2 AND position <= ?3",
-            params![playlist_id, from, to],
-        )?;
-        conn.execute(
-            "UPDATE playlist_tracks SET position = -position - 11 \
-             WHERE playlist_id = ?1 AND position <= -10",
-            params![playlist_id],
-        )?;
-    } else {
-        conn.execute(
-            "UPDATE playlist_tracks SET position = -position - 10 \
-             WHERE playlist_id = ?1 AND position >= ?2 AND position < ?3",
-            params![playlist_id, to, from],
-        )?;
-        conn.execute(
-            "UPDATE playlist_tracks SET position = -position - 9 \
-             WHERE playlist_id = ?1 AND position <= -10",
-            params![playlist_id],
-        )?;
-    }
-
+    // Through negative positions, because two entries can never share one.
     conn.execute(
-        "UPDATE playlist_tracks SET position = ?1 \
-         WHERE playlist_id = ?2 AND position = -1",
-        params![to, playlist_id],
+        "UPDATE playlist_tracks SET position = -1 - CASE \
+             WHEN position = ?2 THEN ?3 \
+             WHEN ?2 < ?3 THEN position - 1 \
+             ELSE position + 1 END \
+         WHERE playlist_id = ?1 AND position BETWEEN MIN(?2, ?3) AND MAX(?2, ?3)",
+        params![playlist_id, from, to],
     )?;
+    conn.execute(
+        "UPDATE playlist_tracks SET position = -1 - position \
+         WHERE playlist_id = ?1 AND position < 0",
+        params![playlist_id],
+    )?;
+    touch(conn, playlist_id)?;
+    Ok(true)
+}
+
+/// Marks a playlist as changed now.
+fn touch(conn: &Connection, playlist_id: i64) -> Result<()> {
     conn.execute(
         "UPDATE playlists SET updated_at = ?1 WHERE id = ?2",
         params![now_nanos(), playlist_id],
     )?;
-    Ok(true)
+    Ok(())
 }
 
 fn validated_playlist_name(name: &str) -> Result<&str> {

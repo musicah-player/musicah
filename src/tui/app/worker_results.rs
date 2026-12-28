@@ -1,5 +1,7 @@
 //! What the background work brings back.
 
+use std::collections::HashSet;
+use std::slice;
 use std::time::Instant;
 
 use crate::catalog::{AlbumWithTracks, ArtistPage, ArtistSummary};
@@ -144,17 +146,13 @@ impl App {
             .set_toast(format!("{}: {count}", t.toast_found_tracks));
     }
 
-    fn show_albums(&mut self, query: &str, albums: Vec<AlbumInfo>) {
+    fn show_albums(&mut self, query: &str, mut albums: Vec<AlbumInfo>) {
         let t = self.text();
         let count = albums.len();
-        let summaries: Vec<AlbumSummary> = albums
+        mark_saved_albums(&self.library, &mut albums);
+        let summaries = albums
             .into_iter()
-            .map(|mut info| {
-                if let Ok(Some((stored, _))) = self.library.get_album(&info.id) {
-                    info.saved = stored.saved;
-                }
-                AlbumSummary { info, tracks: None }
-            })
+            .map(|info| AlbumSummary { info, tracks: None })
             .collect();
         let title = format!(
             "{} — {query}",
@@ -181,17 +179,10 @@ impl App {
             .set_toast(format!("{}: {count}", t.toast_found_artists));
     }
 
-    fn open_album(&mut self, full: AlbumWithTracks) {
-        let saved = self
-            .library
-            .get_album(&full.album.id)
-            .ok()
-            .flatten()
-            .is_some_and(|(a, _)| a.saved);
-        let mut album = full.album;
-        album.saved = saved;
-        let _ = self.library.upsert_album(&album, &full.tracks);
-        self.state.enter_album(album, full.tracks);
+    fn open_album(&mut self, mut full: AlbumWithTracks) {
+        mark_saved_albums(&self.library, slice::from_mut(&mut full.album));
+        let _ = self.library.upsert_album(&full.album, &full.tracks);
+        self.state.enter_album(full.album, full.tracks);
     }
 
     fn open_artist(&mut self, mut page: ArtistPage) {
@@ -248,14 +239,7 @@ impl App {
 
     fn queue_album(&mut self, full: AlbumWithTracks, play_next: bool, shuffle_play: bool) {
         let t = self.text();
-        let mut album = full.album;
-        album.saved = self
-            .library
-            .get_album(&album.id)
-            .ok()
-            .flatten()
-            .is_some_and(|(a, _)| a.saved)
-            || album.saved;
+        let album = full.album;
         let _ = self.library.upsert_album(&album, &full.tracks);
         let count = full.tracks.len();
         if shuffle_play {
@@ -304,11 +288,11 @@ impl App {
     }
 }
 
-/// Marks albums already saved in the library (artist pages do not know it).
+/// Marks the albums saved in the library: the online pages do not know it.
 fn mark_saved_albums(library: &Library, albums: &mut [AlbumInfo]) {
+    let saved = library.list_saved_albums().unwrap_or_default();
+    let saved: HashSet<String> = saved.into_iter().map(|album| album.id).collect();
     for album in albums {
-        if let Ok(Some((stored, _))) = library.get_album(&album.id) {
-            album.saved = stored.saved;
-        }
+        album.saved = saved.contains(&album.id);
     }
 }

@@ -9,7 +9,7 @@ use crate::types::{GainInfo, GainOrigin, TrackInfo, TrackRef};
 use crate::{Error, Result};
 
 use super::rows::{
-    IN_LIBRARY, TRACK_COLUMNS, build_online_ref, gain_origin_key, query_tracks, row_to_track,
+    IN_LIBRARY, TRACK_COLUMNS, gain_origin_key, query_tracks, row_to_track, track_ref_from_parts,
     track_ref_parts,
 };
 use super::{Library, LibraryTrack, begin_write, now_nanos};
@@ -104,7 +104,7 @@ impl Library {
             if !path.is_file() {
                 continue;
             }
-            if let Some(origin) = build_online_ref(&kind_str, ref_val) {
+            if let Some(origin) = track_ref_from_parts(&kind_str, ref_val) {
                 map.insert(origin, path);
             }
         }
@@ -202,18 +202,7 @@ impl Library {
         let tracks = query_tracks(&self.conn, &sql, [])?;
         Ok(tracks
             .into_iter()
-            .filter(|track| {
-                let info = &track.info;
-                info.title.to_lowercase().contains(&needle)
-                    || info
-                        .artist
-                        .as_deref()
-                        .is_some_and(|value| value.to_lowercase().contains(&needle))
-                    || info
-                        .album
-                        .as_deref()
-                        .is_some_and(|value| value.to_lowercase().contains(&needle))
-            })
+            .filter(|track| track.info.matches(&needle))
             .take(limit)
             .collect())
     }

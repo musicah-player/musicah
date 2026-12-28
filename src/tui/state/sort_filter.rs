@@ -167,20 +167,7 @@ impl AppState {
                         {
                             return false;
                         }
-                        if needle.is_empty() {
-                            return true;
-                        }
-                        row.info.title.to_lowercase().contains(&needle)
-                            || row
-                                .info
-                                .artist
-                                .as_deref()
-                                .is_some_and(|a| a.to_lowercase().contains(&needle))
-                            || row
-                                .info
-                                .album
-                                .as_deref()
-                                .is_some_and(|al| al.to_lowercase().contains(&needle))
+                        needle.is_empty() || row.info.matches(&needle)
                     })
                     .cloned()
                     .collect();

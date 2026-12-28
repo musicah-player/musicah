@@ -11,7 +11,6 @@ use std::time::{Duration, Instant};
 
 use crossterm::event::{self, Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
-use crate::catalog::Catalog;
 use crate::config::Config;
 use crate::engine::output::CpalOutput;
 use crate::engine::{Command, Engine, Event};
@@ -26,7 +25,7 @@ use super::args::{PlayArgs, Target, classify};
 use super::output::{
     RawModeGuard, format_track, print_error, print_status, restore_raw, write_line,
 };
-use super::{load_config, prepare_tools};
+use super::{first_result, load_config, prepare_tools};
 
 /// Status refresh period in interactive mode (~8 times per second).
 const STATUS_INTERVAL: Duration = Duration::from_millis(125);
@@ -137,16 +136,7 @@ pub(super) fn prepare(target: Target, config: &Config, ytdlp: &YtDlp) -> Result<
             resolve(&track_ref)
         }
         Target::Query(query) => {
-            eprintln!("searching {:?} for \"{query}\" …", config.default_source);
-            let catalog = Catalog::new(ytdlp.clone());
-            let results = catalog
-                .search_songs(config.default_source, &query, 1)
-                .map_err(|e| e.to_string())?;
-            let first = results
-                .into_iter()
-                .next()
-                .ok_or_else(|| format!("no results for \"{query}\""))?;
-            eprintln!("found: {}", format_track(&first));
+            let first = first_result(config, ytdlp, &query)?;
             resolve(&first.track_ref)
         }
     }

@@ -10,6 +10,7 @@ use super::copies::{
 use super::release::{checksum_for, deno_asset};
 use super::toolbox::{State, Toolbox};
 use super::*;
+use crate::source::http::now_unix_secs;
 use crate::temp_dir::TempDir;
 
 #[test]
@@ -204,13 +205,13 @@ fn a_deno_that_does_not_start_is_left_alone_for_a_day() {
     let root = TempDir::new();
     let toolbox = Toolbox::open(root.to_path_buf());
     assert!(toolbox.needs_deno());
-    toolbox.lock().saved.deno_checked_at = now();
+    toolbox.lock().saved.deno_checked_at = now_unix_secs();
     assert!(
         toolbox.needs_deno(),
         "the last download may have been interrupted"
     );
     toolbox.lock().saved.broken_deno = Some("2.9.10".into());
     assert!(!toolbox.needs_deno());
-    toolbox.lock().saved.deno_checked_at = now() - CHECK_INTERVAL.as_secs();
+    toolbox.lock().saved.deno_checked_at = now_unix_secs() - CHECK_INTERVAL.as_secs();
     assert!(toolbox.needs_deno());
 }

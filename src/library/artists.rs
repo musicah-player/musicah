@@ -13,63 +13,44 @@ impl Library {
     pub fn list_library_artists(&self) -> Result<Vec<LibraryArtistSummary>> {
         let mut by_key: HashMap<String, LibraryArtistSummary> = HashMap::new();
 
-        let mut track_stmt = self.conn.prepare(&format!(
-            "SELECT t.artist, t.cover FROM tracks t \
-             WHERE t.artist IS NOT NULL AND TRIM(t.artist) <> '' AND {IN_LIBRARY} \
-             ORDER BY t.updated_at DESC, t.id ASC"
-        ))?;
-        let track_rows = track_stmt.query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
-        })?;
-        for row in track_rows {
-            let (raw_artist, cover) = row?;
-            let trimmed = raw_artist.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            let key = trimmed.to_lowercase();
-            let entry = by_key.entry(key).or_insert_with(|| LibraryArtistSummary {
-                name: trimmed.to_string(),
-                track_count: 0,
-                album_count: 0,
-                cover: None,
-            });
-            entry.track_count += 1;
-            if entry.cover.is_none()
-                && let Some(c) = cover.filter(|s| !s.trim().is_empty())
-            {
-                entry.cover = Some(c);
-            }
-        }
-
-        let mut album_stmt = self.conn.prepare(
-            "SELECT artist, cover FROM albums \
-             WHERE saved <> 0 AND artist IS NOT NULL AND TRIM(artist) <> '' \
-             ORDER BY updated_at DESC, id ASC",
+        let mut gather =
+            |sql: &str, count: fn(&mut LibraryArtistSummary) -> &mut usize| -> Result<()> {
+                let mut stmt = self.conn.prepare(sql)?;
+                let mut rows = stmt.query([])?;
+                while let Some(row) = rows.next()? {
+                    let artist: String = row.get(0)?;
+                    let cover: Option<String> = row.get(1)?;
+                    let name = artist.trim();
+                    let entry =
+                        by_key
+                            .entry(name.to_lowercase())
+                            .or_insert_with(|| LibraryArtistSummary {
+                                name: name.to_string(),
+                                track_count: 0,
+                                album_count: 0,
+                                cover: None,
+                            });
+                    *count(entry) += 1;
+                    if entry.cover.is_none() {
+                        entry.cover = cover.filter(|cover| !cover.trim().is_empty());
+                    }
+                }
+                Ok(())
+            };
+        gather(
+            &format!(
+                "SELECT t.artist, t.cover FROM tracks t \
+                 WHERE TRIM(COALESCE(t.artist, '')) <> '' AND {IN_LIBRARY} \
+                 ORDER BY t.updated_at DESC, t.id ASC"
+            ),
+            |artist| &mut artist.track_count,
         )?;
-        let album_rows = album_stmt.query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
-        })?;
-        for row in album_rows {
-            let (raw_artist, cover) = row?;
-            let trimmed = raw_artist.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            let key = trimmed.to_lowercase();
-            let entry = by_key.entry(key).or_insert_with(|| LibraryArtistSummary {
-                name: trimmed.to_string(),
-                track_count: 0,
-                album_count: 0,
-                cover: None,
-            });
-            entry.album_count += 1;
-            if entry.cover.is_none()
-                && let Some(c) = cover.filter(|s| !s.trim().is_empty())
-            {
-                entry.cover = Some(c);
-            }
-        }
+        gather(
+            "SELECT artist, cover FROM albums \
+             WHERE saved <> 0 AND TRIM(COALESCE(artist, '')) <> '' \
+             ORDER BY updated_at DESC, id ASC",
+            |artist| &mut artist.album_count,
+        )?;
 
         let mut artists: Vec<LibraryArtistSummary> = by_key.into_values().collect();
         artists.sort_by(|a, b| {

@@ -20,10 +20,10 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::OnceLock;
 use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use copies::{Version, find_in_path, program_version, scan_dirs};
-use release::{failed, latest_tag, ytdlp_asset};
+use release::{latest_release, ytdlp_asset};
 use toolbox::Toolbox;
 
 /// Name that stands for "the best yt-dlp available".
@@ -145,8 +145,7 @@ pub fn installed(root: PathBuf) -> [Installed; 2] {
 
 /// The latest release of `repo`, if it is newer than `current`.
 pub fn newer_release(repo: &str, current: &str) -> crate::Result<Option<String>> {
-    let tag = latest_tag(repo)?;
-    let latest = Version::parse(&tag).ok_or_else(|| failed(format!("odd version '{tag}'")))?;
+    let (_, latest) = latest_release(repo)?;
     let newer = Version::parse(current).is_none_or(|current| latest > current);
     Ok(newer.then(|| latest.to_string()))
 }
@@ -210,12 +209,6 @@ pub fn request_check() {
         toolbox.lock().check_requested = true;
         toolbox.changed.notify_all();
     }
-}
-
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_secs())
 }
 
 #[cfg(test)]

@@ -133,6 +133,14 @@ impl TrackInfo {
         }
     }
 
+    /// Whether title, artist or album contain `needle`, which must be lower case.
+    pub fn matches(&self, needle: &str) -> bool {
+        [Some(&self.title), self.artist.as_ref(), self.album.as_ref()]
+            .into_iter()
+            .flatten()
+            .any(|text| text.to_lowercase().contains(needle))
+    }
+
     /// `true` when the title says nothing more than the reference itself.
     pub fn has_placeholder_title(&self) -> bool {
         self.title.is_empty() || self.title == self.track_ref.placeholder_title()

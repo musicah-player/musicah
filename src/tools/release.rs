@@ -6,6 +6,8 @@ use ureq::ResponseExt;
 
 use crate::source::http;
 
+use super::copies::Version;
+
 /// Far above any real release; stops a runaway download.
 pub(super) const MAX_DOWNLOAD: u64 = 300 * 1024 * 1024;
 
@@ -36,13 +38,16 @@ pub(super) fn get_text(url: &str) -> crate::Result<String> {
         .map_err(|err| failed(format!("{url}: {err}")))
 }
 
-/// Tag of the latest release: the page redirects to `…/releases/tag/<tag>`.
-pub(super) fn latest_tag(repo: &str) -> crate::Result<String> {
+/// Tag and version of the latest release: the page redirects to
+/// `…/releases/tag/<tag>`.
+pub(super) fn latest_release(repo: &str) -> crate::Result<(String, Version)> {
     let response = get(&format!("{repo}/releases/latest"))?;
-    let path = response.get_uri().path().to_string();
-    path.rsplit_once("/tag/")
-        .map(|(_, tag)| tag.to_string())
-        .ok_or_else(|| failed(format!("no release found at {repo}")))
+    let path = response.get_uri().path();
+    let (_, tag) = path
+        .rsplit_once("/tag/")
+        .ok_or_else(|| failed(format!("no release found at {repo}")))?;
+    let version = Version::parse(tag).ok_or_else(|| failed(format!("odd version '{tag}'")))?;
+    Ok((tag.to_string(), version))
 }
 
 /// The SHA-256 on the line that ends with `name`. The files of Deno describe a

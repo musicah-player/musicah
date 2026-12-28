@@ -3,15 +3,14 @@
 use std::path::Path;
 use std::process::ExitCode;
 
-use crate::catalog::Catalog;
-use crate::download;
+use crate::download::download_track;
 use crate::library::Library;
 use crate::paths::default_data_dir;
 use crate::source::ytdlp::YtDlp;
 
 use super::args::{DownloadArgs, Target, classify};
 use super::output::{format_track, print_error};
-use super::{expand_cli_tilde, load_config, prepare_tools};
+use super::{expand_cli_tilde, first_result, load_config, prepare_tools};
 
 pub(super) fn run_download(args: DownloadArgs) -> ExitCode {
     let config = load_config();
@@ -33,7 +32,7 @@ pub(super) fn run_download(args: DownloadArgs) -> ExitCode {
     let target = classify(&args.target, Path::is_file);
     prepare_tools(&target, &config);
 
-    let outcome = match target {
+    let (track_ref, known, label) = match target {
         Target::File(path) => {
             eprintln!("already a local file: {}", path.display());
             return ExitCode::SUCCESS;
@@ -45,58 +44,42 @@ pub(super) fn run_download(args: DownloadArgs) -> ExitCode {
             return ExitCode::FAILURE;
         }
         Target::Online(track_ref) => {
-            if let Ok(Some(existing_path)) = library.find_downloaded_path(&track_ref) {
-                eprintln!("already downloaded: {}", existing_path.display());
-                println!("{}", existing_path.display());
-                return ExitCode::SUCCESS;
-            }
-            let existing = library
-                .get_track(&track_ref)
-                .ok()
-                .flatten()
-                .map(|tr| tr.info);
-            eprintln!("downloading {} …", track_ref.placeholder_title());
-            download::download_online_ref(
-                &ytdlp,
-                &track_ref,
-                existing.as_ref(),
-                &dest_dir,
-                None,
-                true,
-            )
+            let label = track_ref.placeholder_title();
+            (track_ref, None, label)
         }
         Target::Query(query) => {
-            eprintln!("searching {:?} for \"{query}\" …", config.default_source);
-            let catalog = Catalog::default();
-            let results = match catalog.search_songs(config.default_source, &query, 1) {
-                Ok(r) => r,
+            let found = match first_result(&config, &ytdlp, &query) {
+                Ok(found) => found,
                 Err(err) => {
                     print_error(&err);
                     return ExitCode::FAILURE;
                 }
             };
-            let Some(mut first) = results.into_iter().next() else {
-                eprintln!("error: no results for \"{query}\"");
-                return ExitCode::FAILURE;
-            };
-            eprintln!("found: {}", format_track(&first));
-            if let Ok(Some(existing_path)) = library.find_downloaded_path(&first.track_ref) {
-                eprintln!("already downloaded: {}", existing_path.display());
-                println!("{}", existing_path.display());
-                return ExitCode::SUCCESS;
-            }
-            if first.gain.track_lufs.is_none()
-                && let Ok(Some(stored)) = library.get_track(&first.track_ref)
-            {
-                first.gain = stored.info.gain;
-            }
-            eprintln!("downloading {} …", format_track(&first));
-            download::download_track(&ytdlp, &first, &dest_dir, None, true)
+            let label = format_track(&found);
+            (found.track_ref.clone(), Some(found), label)
         }
     };
 
-    let outcome = match outcome {
-        Ok(o) => o,
+    if let Ok(Some(path)) = library.find_downloaded_path(&track_ref) {
+        eprintln!("already downloaded: {}", path.display());
+        println!("{}", path.display());
+        return ExitCode::SUCCESS;
+    }
+    let stored = library.get_track(&track_ref).ok().flatten();
+    let known = match (known, stored) {
+        (Some(mut found), Some(stored)) => {
+            if found.gain.track_lufs.is_none() {
+                found.gain = stored.info.gain;
+            }
+            Some(found)
+        }
+        (found, stored) => found.or(stored.map(|track| track.info)),
+    };
+
+    eprintln!("downloading {label} …");
+    let downloaded = download_track(&ytdlp, &track_ref, known.as_ref(), &dest_dir, None, true);
+    let outcome = match downloaded {
+        Ok(outcome) => outcome,
         Err(err) => {
             print_error(&err);
             return ExitCode::FAILURE;

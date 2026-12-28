@@ -7,7 +7,7 @@ use std::time::Duration;
 use rusqlite::{Connection, Row};
 
 use crate::Result;
-use crate::types::{GainInfo, GainOrigin, SourceKind, TrackInfo, TrackRef};
+use crate::types::{GainInfo, GainOrigin, TrackInfo, TrackRef};
 
 use super::{AlbumInfo, LibraryTrack};
 
@@ -34,14 +34,8 @@ pub(super) fn query_tracks<P: rusqlite::Params>(
 pub(super) fn row_to_track(row: &Row<'_>) -> rusqlite::Result<LibraryTrack> {
     let source_kind: String = row.get(1)?;
     let ref_value: String = row.get(2)?;
-    let kind = source_kind_from_key(&source_kind)
+    let track_ref = track_ref_from_parts(&source_kind, ref_value)
         .ok_or_else(|| conversion_error(1, format!("unknown track source kind {source_kind:?}")))?;
-    let track_ref = match kind {
-        SourceKind::Local => TrackRef::Local(PathBuf::from(&ref_value)),
-        SourceKind::YouTube => TrackRef::YouTube(ref_value),
-        SourceKind::SoundCloud => TrackRef::SoundCloud(ref_value),
-        SourceKind::Http => TrackRef::Http(ref_value),
-    };
 
     let track_number: Option<i64> = row.get(6)?;
     let track_number = track_number.and_then(|value| u32::try_from(value).ok());
@@ -108,21 +102,13 @@ pub(super) fn track_ref_parts(track_ref: &TrackRef) -> (&'static str, String) {
     }
 }
 
-fn source_kind_from_key(value: &str) -> Option<SourceKind> {
-    match value {
-        "local" => Some(SourceKind::Local),
-        "youtube" => Some(SourceKind::YouTube),
-        "soundcloud" => Some(SourceKind::SoundCloud),
-        "http" => Some(SourceKind::Http),
-        _ => None,
-    }
-}
-
-pub(super) fn build_online_ref(kind: &str, ref_value: String) -> Option<TrackRef> {
+/// The inverse of [`track_ref_parts`].
+pub(super) fn track_ref_from_parts(kind: &str, value: String) -> Option<TrackRef> {
     match kind {
-        "youtube" => Some(TrackRef::YouTube(ref_value)),
-        "soundcloud" => Some(TrackRef::SoundCloud(ref_value)),
-        "http" => Some(TrackRef::Http(ref_value)),
+        "local" => Some(TrackRef::Local(PathBuf::from(value))),
+        "youtube" => Some(TrackRef::YouTube(value)),
+        "soundcloud" => Some(TrackRef::SoundCloud(value)),
+        "http" => Some(TrackRef::Http(value)),
         _ => None,
     }
 }

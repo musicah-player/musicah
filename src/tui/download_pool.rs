@@ -139,8 +139,15 @@ fn worker_loop(
 
         let origin = track.track_ref.clone();
         let title = track.title.clone();
-        let result = download::download_track(&ytdlp, &track, &dest_dir, Some(&shutdown), false)
-            .map_err(|err| err.to_string());
+        let result = download::download_track(
+            &ytdlp,
+            &track.track_ref,
+            Some(&track),
+            &dest_dir,
+            Some(&shutdown),
+            false,
+        )
+        .map_err(|err| err.to_string());
 
         {
             let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());

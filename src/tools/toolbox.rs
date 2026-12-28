@@ -13,17 +13,18 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::logging;
+use crate::source::http::now_unix_secs;
 
 use super::copies::{
     ToolCopy, Version, find_in_path, managed_program, program_version, scan_copies, scan_dirs,
 };
 use super::release::{
-    MAX_DOWNLOAD, checksum_for, deno_asset, does_not_start, failed, get, get_text, latest_tag,
+    MAX_DOWNLOAD, checksum_for, deno_asset, does_not_start, failed, get, get_text, latest_release,
     ytdlp_asset,
 };
 use super::{
     CHECK_INTERVAL, DENO_CHECK_INTERVAL, DENO_REPO, FIRST_INSTALL_TIMEOUT, MIN_CHECK_GAP,
-    MISSING_CHECK_GAP, ToolEvent, YTDLP, YTDLP_REPO, now,
+    MISSING_CHECK_GAP, ToolEvent, YTDLP, YTDLP_REPO,
 };
 
 /// What is remembered between sessions, in `tools.json`.
@@ -225,9 +226,6 @@ impl Toolbox {
             self.ensure_deno();
 
             let state = self.lock();
-            if state.stopping {
-                return;
-            }
             // Woken by a request, otherwise it looks at the clock now and then.
             let state = self
                 .changed
@@ -257,7 +255,7 @@ impl Toolbox {
         {
             return false;
         }
-        let age = Duration::from_secs(now().saturating_sub(state.saved.checked_at));
+        let age = Duration::from_secs(now_unix_secs().saturating_sub(state.saved.checked_at));
         let interval = if requested {
             MIN_CHECK_GAP
         } else {
@@ -322,13 +320,11 @@ impl Toolbox {
         let Some(asset) = ytdlp_asset() else {
             return Ok(None);
         };
-        let tag = latest_tag(YTDLP_REPO)?;
-        let latest = Version::parse(&tag).ok_or_else(|| failed(format!("odd version '{tag}'")))?;
+        let (tag, latest) = latest_release(YTDLP_REPO)?;
         let newest = {
             let state = self.lock();
             let known = |saved: &Option<String>| saved.as_deref() == Some(&*latest.to_string());
-            if known(&state.saved.broken) && !self.is_older(state.saved.checked_at, CHECK_INTERVAL)
-            {
+            if known(&state.saved.broken) && !is_older(state.saved.checked_at, CHECK_INTERVAL) {
                 return Err(does_not_start(&tag));
             }
             if known(&state.saved.rejected) && !state.ranked().is_empty() {
@@ -359,7 +355,7 @@ impl Toolbox {
             let Some(copy) = copy else {
                 let _ = fs::remove_dir_all(&dir);
                 let mut state = self.lock();
-                state.saved.checked_at = now();
+                state.saved.checked_at = now_unix_secs();
                 state.saved.broken = Some(latest.to_string());
                 self.save(&state);
                 return Err(does_not_start(&tag));
@@ -372,7 +368,7 @@ impl Toolbox {
     /// Records a completed check, and the copy it installed.
     fn check_done(&self, installed: Option<ToolCopy>) -> crate::Result<Option<String>> {
         let mut state = self.lock();
-        state.saved.checked_at = now();
+        state.saved.checked_at = now_unix_secs();
         let version = installed.map(|copy| {
             let version = copy.version.to_string();
             state.managed.push(copy);
@@ -384,16 +380,12 @@ impl Toolbox {
         Ok(version)
     }
 
-    fn is_older(&self, unix_time: u64, age: Duration) -> bool {
-        now().saturating_sub(unix_time) >= age.as_secs()
-    }
-
     pub(super) fn needs_deno(&self) -> bool {
         let state = self.lock();
         deno_asset().is_some()
             && find_in_path("deno").is_none()
             && !state.stopping
-            && self.is_older(
+            && is_older(
                 state.saved.deno_checked_at,
                 match scan_dirs(&self.root.join("deno")).is_empty() {
                     false => DENO_CHECK_INTERVAL,
@@ -410,9 +402,7 @@ impl Toolbox {
             return;
         };
         let install = || -> crate::Result<String> {
-            let tag = latest_tag(DENO_REPO)?;
-            let version =
-                Version::parse(&tag).ok_or_else(|| failed(format!("odd version '{tag}'")))?;
+            let (tag, version) = latest_release(DENO_REPO)?;
             let installed = scan_dirs(&self.root.join("deno")).pop();
             if installed.is_some_and(|(installed, _)| installed >= version) {
                 return Ok(tag);
@@ -439,7 +429,7 @@ impl Toolbox {
             Err(err) => logging::warn("tools", &format!("cannot install deno: {err}")),
         }
         let mut state = self.lock();
-        state.saved.deno_checked_at = now();
+        state.saved.deno_checked_at = now_unix_secs();
         self.save(&state);
     }
 
@@ -502,4 +492,8 @@ impl Toolbox {
             .map(|byte| format!("{byte:02x}"))
             .collect())
     }
+}
+
+fn is_older(unix_time: u64, age: Duration) -> bool {
+    now_unix_secs().saturating_sub(unix_time) >= age.as_secs()
 }
