@@ -23,7 +23,7 @@ local files in one place, one queue and one library. No account needed.
 
 - A modern terminal. Covers are sharp where sixel graphics are supported (foot,
   Windows Terminal 1.22 or later) and drawn with blocks elsewhere.
-- Linux: PipeWire, ALSA, OpenSSL, SQLite and Opus.
+- Linux: PipeWire, ALSA, SQLite and Opus.
 
 Online music also needs [yt-dlp](https://github.com/yt-dlp/yt-dlp) and
 [Deno](https://deno.com), and **musicah takes care of them**. It uses the ones

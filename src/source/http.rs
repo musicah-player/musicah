@@ -23,7 +23,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use symphonia::core::io::MediaSource;
 use ureq::http::Response;
-use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
+use ureq::tls::{RootCerts, TlsConfig};
 use ureq::{Agent, Body};
 
 use super::NetSource;
@@ -435,16 +435,9 @@ impl NetSource for NetBuffer {
 // ---------------------------------------------------------------------------
 // Requests
 
-/// TLS settings of every connection: OpenSSL on Linux, rustls on Windows, and
-/// always the certificates trusted by the system.
+/// TLS settings of every connection: the certificates trusted by the system.
 fn tls_config() -> TlsConfig {
-    let provider = if cfg!(windows) {
-        TlsProvider::Rustls
-    } else {
-        TlsProvider::NativeTls
-    };
     TlsConfig::builder()
-        .provider(provider)
         .root_certs(RootCerts::PlatformVerifier)
         .build()
 }

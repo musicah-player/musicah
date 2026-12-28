@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.89"
 description = "Minimal terminal music player (YouTube Music, SoundCloud, local files)"
+repository = "https://github.com/musicah-player/musicah"
 license = "GPL-3.0-or-later"
 authors = ["Cumulo"]
 publish = false
@@ -21,6 +22,7 @@ crossterm = "0.29"
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm_0_29", "layout-cache", "unstable-rendered-line-info"] }
 rusqlite = { version = "0.44", default-features = false, features = ["modern_sqlite"] }
 ebur128 = "0.1.11"
+ureq = { version = "3.6.0", default-features = false, features = ["rustls", "platform-verifier"] }
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
 ratatui-image = { version = "12.0.0", default-features = false }
 zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2"] }
@@ -31,15 +33,15 @@ cpal = { version = "0.18.2", features = ["pipewire"] }
 zbus = { version = "6.6.0", default-features = false, features = ["default-rt", "service"] }
 zruntime = { version = "0.2.5", default-features = false, features = ["event"] }
 
-[target.'cfg(not(windows))'.dependencies]
-ureq = { version = "3.6.0", default-features = false, features = ["native-tls-no-default"] }
-
-[target.'cfg(windows)'.dependencies]
-# Responses can stall with the native TLS (seen under Wine).
-ureq = { version = "3.6.0", default-features = false, features = ["rustls", "platform-verifier"] }
 # Windows has no system SQLite and Opus.
+[target.'cfg(windows)'.dependencies]
 symphonia-adapter-libopus = { version = "0.3.0", default-features = false, features = ["bundled"] }
 rusqlite = { version = "0.44", default-features = false, features = ["bundled"] }
+
+[features]
+# Builds SQLite and Opus into the program instead of using those of the system.
+# The ready-made releases do, so that they run on more distributions.
+bundled = ["rusqlite/bundled", "symphonia-adapter-libopus/bundled"]
 
 # Temporary: symphonia-format-mkv 0.6.1 seeks one cluster late when Cues carry
 # CueRelativePosition (upstream issue #568, PR #662). Drop once fixed upstream.
