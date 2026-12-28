@@ -15,16 +15,6 @@ use musicah::types::{HttpStream, MediaInput, MediaRequest, TrackInfo, TrackRef};
 
 const MIB: usize = 1024 * 1024;
 
-fn stream(url: &str) -> HttpStream {
-    HttpStream {
-        url: url.into(),
-        headers: vec![],
-        content_length: None,
-        container_hint: None,
-        expires_at: None,
-    }
-}
-
 fn ranged() -> ServerOpts {
     ServerOpts {
         ranges: true,
@@ -36,7 +26,7 @@ fn ranged() -> ServerOpts {
 fn sequential_read_returns_every_byte() {
     let data = pattern(9 * MIB + 123);
     let server = serve(data.clone(), ranged());
-    let (mut src, net) = http::open(&stream(&server.url)).unwrap();
+    let (mut src, net) = http::open(&HttpStream::new(&server.url)).unwrap();
     assert_eq!(net.len(), data.len() as u64);
     let mut got = Vec::new();
     src.read_to_end(&mut got).unwrap();
@@ -59,7 +49,7 @@ fn seek_ahead_jumps_the_download_there() {
         ..ranged()
     };
     let server = serve(data.clone(), opts);
-    let (mut src, _net) = http::open(&stream(&server.url)).unwrap();
+    let (mut src, _net) = http::open(&HttpStream::new(&server.url)).unwrap();
     let target = 12 * MIB as u64 + 1000;
     let t0 = Instant::now();
     src.seek(SeekFrom::Start(target)).unwrap();
@@ -89,7 +79,7 @@ fn cut_connection_is_resumed() {
         ..ranged()
     };
     let server = serve(data.clone(), opts);
-    let (mut src, net) = http::open(&stream(&server.url)).unwrap();
+    let (mut src, net) = http::open(&HttpStream::new(&server.url)).unwrap();
     let mut got = Vec::new();
     src.read_to_end(&mut got).unwrap();
     assert!(got == data, "content differs");
@@ -105,7 +95,7 @@ fn expired_url_is_reported() {
         ..ranged()
     };
     let server = serve(data, opts);
-    let (mut src, net) = http::open(&stream(&server.url)).unwrap();
+    let (mut src, net) = http::open(&HttpStream::new(&server.url)).unwrap();
     // Nobody refreshes: the read waits, then fails as "expired".
     src.set_read_timeout(Duration::from_millis(300));
     let mut got = Vec::new();
@@ -123,7 +113,7 @@ fn expired_url_is_reported() {
 fn server_without_ranges_still_streams() {
     let data = pattern(5 * MIB);
     let server = serve(data.clone(), ServerOpts::default());
-    let (mut src, _net) = http::open(&stream(&server.url)).unwrap();
+    let (mut src, _net) = http::open(&HttpStream::new(&server.url)).unwrap();
     let mut got = Vec::new();
     src.read_to_end(&mut got).unwrap();
     assert!(got == data, "content differs");
@@ -144,7 +134,7 @@ fn engine_plays_and_seeks_over_http() {
             ..Default::default()
         },
     ));
-    let mut s = stream(&server.url);
+    let mut s = HttpStream::new(&server.url);
     s.container_hint = Some("wav".into());
     let request = MediaRequest {
         info: TrackInfo::new(TrackRef::Http(server.url.clone()), "ramp over http"),
@@ -186,16 +176,16 @@ fn expired_url_resumes_after_refresh_keeping_data() {
         ..ranged()
     };
     let server = serve(data.clone(), opts);
-    let (mut src, net) = http::open(&stream(&server.url)).unwrap();
+    let (mut src, net) = http::open(&HttpStream::new(&server.url)).unwrap();
     let refresher = StreamRefresh::new(net.clone());
     let fresh_url = format!("{}?token=fresh", server.url);
     let watcher = std::thread::spawn(move || {
         let deadline = Instant::now() + Duration::from_secs(5);
-        while !net.expired() {
+        while net.error() != Some(NetError::Expired) {
             assert!(Instant::now() < deadline, "never expired");
             std::thread::sleep(Duration::from_millis(5));
         }
-        refresher.refresh(stream(&fresh_url));
+        refresher.refresh(HttpStream::new(&fresh_url));
     });
     let mut got = Vec::new();
     src.read_to_end(&mut got).unwrap();
@@ -223,7 +213,7 @@ fn expired_on_open_is_a_distinct_error() {
             ..ranged()
         },
     );
-    match http::open(&stream(&server.url)) {
+    match http::open(&HttpStream::new(&server.url)) {
         Err(musicah::Error::StreamExpired) => {}
         Err(e) => panic!("unexpected error: {e}"),
         Ok(_) => panic!("open should fail"),
@@ -240,7 +230,7 @@ fn transient_403_on_open_recovers_on_same_url() {
             ..ranged()
         },
     );
-    let (mut src, _net) = http::open(&stream(&server.url)).unwrap();
+    let (mut src, _net) = http::open(&HttpStream::new(&server.url)).unwrap();
     let mut got = Vec::new();
     src.read_to_end(&mut got).unwrap();
     assert!(got == data, "content differs after transient 403s");
@@ -271,7 +261,7 @@ fn engine_reports_expiry_and_resumes_after_refresh() {
             ..Default::default()
         },
     ));
-    let mut s = stream(&server.url);
+    let mut s = HttpStream::new(&server.url);
     s.container_hint = Some("wav".into());
     engine.load(MediaRequest {
         info: TrackInfo::new(TrackRef::Http(server.url.clone()), "long ramp"),
@@ -285,7 +275,7 @@ fn engine_reports_expiry_and_resumes_after_refresh() {
         {
             Event::StreamExpired { refresh, .. } => {
                 expiries += 1;
-                let mut fresh = stream(&format!("{}?token=fresh", server.url));
+                let mut fresh = HttpStream::new(format!("{}?token=fresh", server.url));
                 fresh.container_hint = Some("wav".into());
                 refresh.refresh(fresh);
             }
@@ -322,7 +312,7 @@ fn raw_server(reply: &'static str) -> String {
 fn http_request(url: &str) -> MediaRequest {
     MediaRequest {
         info: TrackInfo::new(TrackRef::Http(url.into()), "track"),
-        input: MediaInput::Http(stream(url)),
+        input: MediaInput::Http(HttpStream::new(url)),
     }
 }
 
@@ -381,7 +371,7 @@ fn impossible_ranges_are_refused() {
     let url = raw_server(
         "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-99/10\r\nContent-Length: 0\r\n\r\n",
     );
-    assert!(http::open(&stream(&url)).is_err());
+    assert!(http::open(&HttpStream::new(&url)).is_err());
 }
 
 #[test]
@@ -406,7 +396,7 @@ fn addresses_refused_again_and_again_end_the_track() {
             Event::StreamExpired { refresh, .. } => {
                 renewals += 1;
                 assert!(renewals < 10, "it never ends");
-                refresh.refresh(stream(&server.url));
+                refresh.refresh(HttpStream::new(&server.url));
             }
             Event::Error(_) => failed = true,
             Event::Ended => break,

@@ -26,6 +26,7 @@ use ureq::http::Response;
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 use ureq::{Agent, Body};
 
+use super::NetSource;
 pub use super::StreamRefresh;
 use crate::error::{Error, Result};
 use crate::types::HttpStream;
@@ -147,6 +148,17 @@ impl State {
         at.saturating_sub(pos)
     }
 
+    /// The first byte the reader will miss, or the end of the track.
+    fn needed(&self) -> u64 {
+        self.read_pos + self.contiguous_from(self.read_pos)
+    }
+
+    /// True if the reader is about to run out of data.
+    fn starving(&self) -> bool {
+        let needed = self.needed();
+        needed < self.data.len() as u64 && needed - self.read_pos < STARVING
+    }
+
     /// Next byte range to download: from the first incomplete block at or
     /// after the read position (then from the start), over consecutive
     /// incomplete blocks, at most [`REQUEST_MAX`] bytes.
@@ -225,29 +237,6 @@ impl NetBuffer {
         self.len == 0
     }
 
-    /// True if a read at the current position will not wait: at least `min`
-    /// bytes (or the rest of the track) are buffered, or the source failed for
-    /// good (the read then returns the error immediately). An expired URL is
-    /// not a failure: it waits for a refresh.
-    pub fn ready_ahead(&self, min: u64) -> bool {
-        let s = self.lock();
-        if s.closed || s.error.as_ref().is_some_and(|e| *e != NetError::Expired) {
-            return true;
-        }
-        let ahead = s.contiguous_from(s.read_pos);
-        ahead >= min || s.read_pos + ahead >= self.len
-    }
-
-    /// Bytes downloaded so far (for the UI).
-    pub fn buffered(&self) -> u64 {
-        self.lock().filled.iter().map(|&f| u64::from(f)).sum()
-    }
-
-    /// True while the URL is expired and no new one was given yet.
-    pub fn expired(&self) -> bool {
-        self.lock().error == Some(NetError::Expired)
-    }
-
     pub fn error(&self) -> Option<NetError> {
         self.lock().error.clone()
     }
@@ -286,20 +275,16 @@ impl NetBuffer {
         }
     }
 
-    fn close(&self) {
-        self.lock().closed = true;
-        self.cond.notify_all();
-    }
-
-    fn closed(&self) -> bool {
-        self.lock().closed
-    }
-
-    /// True if the reader is about to run out of data.
-    fn starving(&self) -> bool {
-        let s = self.lock();
-        let ahead = s.contiguous_from(s.read_pos);
-        ahead < STARVING && s.read_pos + ahead < self.len
+    /// Waits before the next attempt. `false` after too many, if the reader has
+    /// nothing left: the download is over.
+    fn retry(&self, retries: &mut u32, error: NetError) -> bool {
+        *retries += 1;
+        if *retries > MAX_RETRIES && self.lock().starving() {
+            self.fail(error);
+            return false;
+        }
+        thread::sleep(backoff(*retries));
+        true
     }
 }
 
@@ -311,10 +296,6 @@ pub struct HttpSource {
 }
 
 impl HttpSource {
-    pub fn buffer(&self) -> &Arc<NetBuffer> {
-        &self.buffer
-    }
-
     /// How long a read waits for missing data (default [`READ_TIMEOUT`]).
     pub fn set_read_timeout(&mut self, timeout: Duration) {
         self.read_timeout = timeout;
@@ -404,13 +385,14 @@ impl MediaSource for HttpSource {
     }
 }
 
-impl super::NetSource for NetBuffer {
+impl NetSource for NetBuffer {
     fn ready_ahead(&self, min: u64) -> bool {
-        NetBuffer::ready_ahead(self, min)
-    }
-
-    fn expired(&self) -> bool {
-        NetBuffer::expired(self)
+        let s = self.lock();
+        if s.closed || s.error.as_ref().is_some_and(|e| *e != NetError::Expired) {
+            return true;
+        }
+        let needed = s.needed();
+        needed - s.read_pos >= min || needed >= self.len
     }
 
     fn refresh(&self, stream: HttpStream) {
@@ -441,11 +423,12 @@ impl super::NetSource for NetBuffer {
     }
 
     fn close(&self) {
-        NetBuffer::close(self);
+        self.lock().closed = true;
+        self.cond.notify_all();
     }
 
     fn closed(&self) -> bool {
-        NetBuffer::closed(self)
+        self.lock().closed
     }
 }
 
@@ -736,11 +719,9 @@ fn fetcher(
                     }
                     Fetch::Fatal(e) => return buf.fail(e),
                     Fetch::Retry(e) => {
-                        retries += 1;
-                        if retries > MAX_RETRIES && buf.starving() {
-                            return buf.fail(e);
+                        if !buf.retry(&mut retries, e) {
+                            return;
                         }
-                        thread::sleep(backoff(retries));
                         continue;
                     }
                 }
@@ -754,12 +735,9 @@ fn fetcher(
                 Ok(0) => {
                     // Truncated body: the next range resumes from here. A
                     // reply with no data at all counts as a failed attempt.
-                    if pos == request_start {
-                        retries += 1;
-                        if retries > MAX_RETRIES && buf.starving() {
-                            return buf.fail(NetError::Network("empty response body".into()));
-                        }
-                        thread::sleep(backoff(retries));
+                    let empty = NetError::Network("empty response body".into());
+                    if pos == request_start && !buf.retry(&mut retries, empty) {
+                        return;
                     }
                     break;
                 }
@@ -772,20 +750,17 @@ fn fetcher(
                     pos += n as u64;
                     retries = 0;
                     // Abandon this request if the reader starves elsewhere.
-                    let need = s.read_pos + s.contiguous_from(s.read_pos);
-                    let starving = need - s.read_pos < STARVING && need < buf.len;
+                    let (needed, starving) = (s.needed(), s.starving());
                     drop(s);
                     buf.cond.notify_all();
-                    if starving && (need < pos || need >= end) {
+                    if starving && (needed < pos || needed >= end) {
                         break;
                     }
                 }
                 Err(e) => {
-                    retries += 1;
-                    if retries > MAX_RETRIES && buf.starving() {
-                        return buf.fail(NetError::Network(e.to_string()));
+                    if !buf.retry(&mut retries, NetError::Network(e.to_string())) {
+                        return;
                     }
-                    thread::sleep(backoff(retries));
                     break;
                 }
             }

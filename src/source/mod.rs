@@ -1,12 +1,12 @@
 //! Byte sources for the demuxer: local files, progressive HTTP and HLS.
 
-mod file;
 pub mod hls;
 pub mod http;
 pub mod scan;
 pub mod tags;
 pub mod ytdlp;
 
+use std::fs::File;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -22,8 +22,6 @@ pub trait NetSource: Send + Sync {
     /// bytes (or the rest of the track) are buffered, or the source failed
     /// for good. An expired URL is not a failure: it waits for a refresh.
     fn ready_ahead(&self, min: u64) -> bool;
-    /// True while the URL is expired and no new one was given yet.
-    fn expired(&self) -> bool;
     /// Calls `notify` every time the URL expires, at once if it already has.
     fn on_expired(&self, notify: Box<dyn Fn() + Send>);
     /// Resumes an expired source with a new URL for the same media, keeping
@@ -84,7 +82,12 @@ fn hint_for(ext: Option<&str>) -> Hint {
 /// from the real-time audio thread.
 pub fn open(input: &MediaInput) -> Result<OpenedInput> {
     match input {
-        MediaInput::File(path) => file::open(path),
+        MediaInput::File(path) => Ok(OpenedInput {
+            stream: MediaSourceStream::new(Box::new(File::open(path)?), Default::default()),
+            hint: hint_for(path.extension().and_then(|ext| ext.to_str())),
+            net: None,
+            duration_hint: None,
+        }),
         MediaInput::Http(stream) => {
             let (source, net) = http::open(stream)?;
             Ok(OpenedInput {

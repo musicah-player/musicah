@@ -6,6 +6,7 @@
 //! reported in [`ScanReport::errors`] instead of aborting the whole scan.
 
 use std::collections::HashSet;
+use std::fmt::Display;
 use std::path::{Path, PathBuf};
 
 use crate::types::{TrackInfo, TrackRef};
@@ -22,6 +23,15 @@ const SUPPORTED_EXTENSIONS: [&str; 13] = [
 pub struct ScanError {
     pub path: PathBuf,
     pub message: String,
+}
+
+impl ScanError {
+    fn new(path: &Path, error: &dyn Display) -> Self {
+        ScanError {
+            path: path.to_path_buf(),
+            message: error.to_string(),
+        }
+    }
 }
 
 /// Output of scanning a local music directory.
@@ -100,10 +110,7 @@ fn collect_paths(dir: &Path, paths: &mut Vec<PathBuf>, errors: &mut Vec<ScanErro
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(error) => {
-            errors.push(ScanError {
-                path: dir.to_path_buf(),
-                message: error.to_string(),
-            });
+            errors.push(ScanError::new(dir, &error));
             return;
         }
     };
@@ -112,10 +119,7 @@ fn collect_paths(dir: &Path, paths: &mut Vec<PathBuf>, errors: &mut Vec<ScanErro
         let entry = match entry {
             Ok(entry) => entry,
             Err(error) => {
-                errors.push(ScanError {
-                    path: dir.to_path_buf(),
-                    message: error.to_string(),
-                });
+                errors.push(ScanError::new(dir, &error));
                 continue;
             }
         };
@@ -128,10 +132,7 @@ fn collect_paths(dir: &Path, paths: &mut Vec<PathBuf>, errors: &mut Vec<ScanErro
         let file_type = match entry.file_type() {
             Ok(file_type) => file_type,
             Err(error) => {
-                errors.push(ScanError {
-                    path,
-                    message: error.to_string(),
-                });
+                errors.push(ScanError::new(&path, &error));
                 continue;
             }
         };
@@ -148,10 +149,7 @@ fn collect_paths(dir: &Path, paths: &mut Vec<PathBuf>, errors: &mut Vec<ScanErro
             match std::fs::metadata(&path) {
                 Ok(metadata) if metadata.is_file() => paths.push(path),
                 Ok(_) => {}
-                Err(error) => errors.push(ScanError {
-                    path,
-                    message: error.to_string(),
-                }),
+                Err(error) => errors.push(ScanError::new(&path, &error)),
             }
         }
     }
@@ -161,10 +159,9 @@ fn collect_paths(dir: &Path, paths: &mut Vec<PathBuf>, errors: &mut Vec<ScanErro
 fn read_track(path: &Path, report: &mut ScanReport) {
     if path.to_str().is_none() {
         // The library stores paths as text, and could not find it again.
-        return report.errors.push(ScanError {
-            path: path.to_path_buf(),
-            message: "the file name is not valid UTF-8".into(),
-        });
+        return report
+            .errors
+            .push(ScanError::new(path, &"the file name is not valid UTF-8"));
     }
     match read_local_detailed(path) {
         Ok(tags) => {
@@ -173,10 +170,7 @@ fn read_track(path: &Path, report: &mut ScanReport) {
             }
             report.tracks.push(tags.info);
         }
-        Err(error) => report.errors.push(ScanError {
-            path: path.to_path_buf(),
-            message: error.to_string(),
-        }),
+        Err(error) => report.errors.push(ScanError::new(path, &error)),
     }
 }
 

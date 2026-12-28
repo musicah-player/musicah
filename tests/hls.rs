@@ -4,27 +4,15 @@
 mod common;
 
 use std::io::Read;
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use common::{ServerOpts, hls_fixture, serve_files};
+use common::{ServerOpts, capturing_engine, hls_fixture, serve_files};
 use musicah::Error;
-use musicah::engine::output::{NullOutput, Pace};
-use musicah::engine::{Command, Engine, Event};
+use musicah::engine::{Command, Event};
 use musicah::source::hls;
 use musicah::types::{HttpStream, MediaInput, MediaRequest, TrackInfo, TrackRef};
 
 const RATE: f64 = 44_100.0;
-
-fn stream(url: String) -> HttpStream {
-    HttpStream {
-        url,
-        headers: vec![],
-        content_length: None,
-        container_hint: None,
-        expires_at: None,
-    }
-}
 
 macro_rules! fixture_or_skip {
     ($secs:expr) => {
@@ -51,12 +39,8 @@ fn concat(files: &[(String, Vec<u8>)]) -> Vec<u8> {
     v
 }
 
-/// Plays through the engine; returns (frames played, events seen).
-fn play(
-    engine: &Engine,
-    events: &std::sync::mpsc::Receiver<Event>,
-    on_expired: impl Fn(),
-) -> Vec<String> {
+/// Waits for the end of the track; returns the other events.
+fn until_ended(events: &std::sync::mpsc::Receiver<Event>) -> Vec<Event> {
     let mut seen = Vec::new();
     loop {
         match events
@@ -65,28 +49,9 @@ fn play(
         {
             Event::Ended => return seen,
             ev @ (Event::Error(_) | Event::LoadFailed { .. }) => panic!("{ev:?}"),
-            Event::StreamExpired { refresh, .. } => {
-                seen.push("expired".into());
-                on_expired();
-                drop(refresh);
-            }
-            Event::Loaded { duration, .. } => seen.push(format!("loaded {:?}", duration)),
-            other => seen.push(format!("{other:?}")),
+            other => seen.push(other),
         }
-        let _ = engine;
     }
-}
-
-fn engine() -> (
-    Engine,
-    std::sync::mpsc::Receiver<Event>,
-    Arc<Mutex<Vec<f32>>>,
-) {
-    let capture = Arc::new(Mutex::new(Vec::new()));
-    let (engine, events) = Engine::spawn(Box::new(
-        NullOutput::new(Pace::Fast).capturing(capture.clone()),
-    ));
-    (engine, events, capture)
 }
 
 #[test]
@@ -94,7 +59,8 @@ fn source_concatenates_init_and_segments() {
     let files = fixture_or_skip!(12);
     let expected = concat(&files);
     let server = serve_files(files, ServerOpts::default());
-    let (mut src, duration) = hls::open(&stream(format!("{}/list.m3u8", server.url))).unwrap();
+    let (mut src, duration) =
+        hls::open(&HttpStream::new(format!("{}/list.m3u8", server.url))).unwrap();
     assert!(
         (duration.as_secs_f64() - 12.03).abs() < 0.05,
         "{duration:?}"
@@ -114,7 +80,7 @@ fn engine_plays_and_seeks_hls() {
     let files = fixture_or_skip!(12);
     let server = serve_files(files, ServerOpts::default());
     let url = format!("{}/list.m3u8", server.url);
-    let (engine, events, capture) = engine();
+    let (engine, events, capture) = capturing_engine();
     let request = |paused| Command::Load {
         id: 0,
         request: Box::new(MediaRequest {
@@ -122,16 +88,18 @@ fn engine_plays_and_seeks_hls() {
                 TrackRef::SoundCloud("https://soundcloud.com/test/sine".into()),
                 "sine",
             ),
-            input: MediaInput::Hls(stream(url.clone())),
+            input: MediaInput::Hls(HttpStream::new(url.clone())),
         }),
         paused,
     };
 
     engine.send(request(false));
-    let seen = play(&engine, &events, || {});
+    let seen = until_ended(&events);
     // Duration from the playlist (EXTINF sum), not from the first fragment.
     assert!(
-        seen.iter().any(|e| e.starts_with("loaded Some(12.0")),
+        seen.iter()
+            .any(|event| matches!(event, Event::Loaded { playing, .. }
+            if playing.duration.is_some_and(|d| (d.as_secs_f64() - 12.0).abs() < 0.1))),
         "{seen:?}"
     );
     let full = capture.lock().unwrap().len() as f64 / 2.0 / RATE;
@@ -141,7 +109,7 @@ fn engine_plays_and_seeks_hls() {
     engine.send(request(true));
     engine.send(Command::Seek(Duration::from_secs(9)));
     engine.send(Command::Play);
-    play(&engine, &events, || {});
+    until_ended(&events);
     let rest = capture.lock().unwrap().len() as f64 / 2.0 / RATE;
     assert!(
         (rest - (full - 9.0)).abs() < 0.03,
@@ -159,7 +127,7 @@ fn expired_playlist_on_open_is_a_distinct_error() {
             ..Default::default()
         },
     );
-    match hls::open(&stream(format!("{}/list.m3u8", server.url))) {
+    match hls::open(&HttpStream::new(format!("{}/list.m3u8", server.url))) {
         Err(musicah::Error::StreamExpired) => {}
         Err(e) => panic!("unexpected error: {e}"),
         Ok(_) => panic!("open should fail"),
@@ -177,19 +145,19 @@ fn expired_segment_fails_the_load_with_stream_expired() {
             ..Default::default()
         },
     );
-    match hls::open(&stream(format!("{}/list.m3u8", server.url))) {
+    match hls::open(&HttpStream::new(format!("{}/list.m3u8", server.url))) {
         Err(musicah::Error::StreamExpired) => {}
         Err(e) => panic!("unexpected error: {e}"),
         Ok(_) => panic!("open should fail"),
     }
     // Through the engine, the client sees a load error and re-resolves.
-    let (engine, events, _capture) = engine();
+    let (engine, events, _capture) = capturing_engine();
     engine.load(MediaRequest {
         info: TrackInfo::new(
             TrackRef::SoundCloud("https://soundcloud.com/test/sine".into()),
             "sine",
         ),
-        input: MediaInput::Hls(stream(format!("{}/list.m3u8", server.url))),
+        input: MediaInput::Hls(HttpStream::new(format!("{}/list.m3u8", server.url))),
     });
     match events
         .recv_timeout(Duration::from_secs(20))

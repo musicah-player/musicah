@@ -13,6 +13,7 @@ use lofty::file::{AudioFile, TaggedFileExt};
 use lofty::tag::{Accessor, ItemKey, Tag};
 
 use crate::dsp::gain::{lufs_from_r128_q78, lufs_from_replaygain, parse_replaygain_db};
+use crate::json::non_empty;
 use crate::types::{GainInfo, GainOrigin, TrackInfo, TrackRef};
 use crate::{Error, Result};
 
@@ -63,35 +64,15 @@ pub fn read_local_detailed(path: &Path) -> Result<LocalTrackTags> {
         .primary_tag()
         .or_else(|| tagged_file.first_tag());
 
-    let tagged_title = tag
-        .and_then(|tag| tag.title())
-        .filter(|value| !value.trim().is_empty())
-        .map(|value| value.into_owned());
-    let has_title_tag = tagged_title.is_some();
-    let title = tagged_title.unwrap_or_else(|| fallback_title(path));
-    let artist = tag
-        .and_then(|tag| tag.artist())
-        .filter(|value| !value.trim().is_empty())
-        .map(|value| value.into_owned());
-    let album = tag
-        .and_then(|tag| tag.album())
-        .filter(|value| !value.trim().is_empty())
-        .map(|value| value.into_owned());
+    let title_tag = tag.and_then(|tag| non_empty(&tag.title()?));
+    let has_title_tag = title_tag.is_some();
+    let title = title_tag.unwrap_or_else(|| fallback_title(path));
+    let artist = tag.and_then(|tag| non_empty(&tag.artist()?));
+    let album = tag.and_then(|tag| non_empty(&tag.album()?));
     let track_number = tag.and_then(|tag| tag.track()).filter(|number| *number > 0);
 
     let duration = tagged_file.properties().duration();
     let duration = (!duration.is_zero()).then_some(duration);
-
-    let gain_pairs: Vec<(String, String)> = tagged_file
-        .tags()
-        .iter()
-        .flat_map(gain_pairs_from_tag)
-        .collect();
-    let gain = parse_gain_pairs(
-        gain_pairs
-            .iter()
-            .map(|(key, value)| (key.as_str(), value.as_str())),
-    );
 
     Ok(LocalTrackTags {
         info: TrackInfo {
@@ -102,7 +83,7 @@ pub fn read_local_detailed(path: &Path) -> Result<LocalTrackTags> {
             track_number,
             duration,
             cover: None,
-            gain,
+            gain: read_gain(tagged_file.tags()),
         },
         has_title_tag,
     })
@@ -125,36 +106,19 @@ fn is_valid_matroska_fallback(path: &Path) -> Result<bool> {
     }
 }
 
-/// Parses gain-related key/value pairs, applying the source priority:
-/// ReplayGain 2.0 first, then Opus `R128_TRACK_GAIN`, then unknown.
-///
-/// Keys are matched case-insensitively. Invalid, empty or non-finite values
-/// are ignored, so malformed tags never produce a bogus gain.
-pub(crate) fn parse_gain_pairs<'a>(
-    pairs: impl IntoIterator<Item = (&'a str, &'a str)>,
-) -> GainInfo {
-    let mut replaygain_db = None;
-    let mut replaygain_peak = None;
-    let mut r128_q78 = None;
-
-    for (key, value) in pairs {
-        let key = key.trim();
-        if key.eq_ignore_ascii_case("REPLAYGAIN_TRACK_GAIN") && replaygain_db.is_none() {
-            replaygain_db = parse_replaygain_db(value);
-        } else if key.eq_ignore_ascii_case("REPLAYGAIN_TRACK_PEAK") && replaygain_peak.is_none() {
-            replaygain_peak = parse_positive_f32(value);
-        } else if key.eq_ignore_ascii_case("R128_TRACK_GAIN") && r128_q78.is_none() {
-            r128_q78 = value.trim().parse::<i16>().ok();
-        }
-    }
-
-    if let Some(gain_db) = replaygain_db {
+/// The loudness in the tags: ReplayGain 2.0 first, then Opus `R128_TRACK_GAIN`.
+/// Values that make no sense are ignored.
+fn read_gain(tags: &[Tag]) -> GainInfo {
+    let values = |key| tags.iter().filter_map(move |tag| tag.get_string(key));
+    if let Some(gain_db) = values(ItemKey::ReplayGainTrackGain).find_map(parse_replaygain_db) {
         GainInfo {
             track_lufs: Some(lufs_from_replaygain(gain_db)),
-            track_peak: replaygain_peak,
+            track_peak: values(ItemKey::ReplayGainTrackPeak).find_map(parse_positive_f32),
             origin: GainOrigin::ReplayGain,
         }
-    } else if let Some(gain_q78) = r128_q78 {
+    } else if let Some(gain_q78) =
+        values(ItemKey::R128TrackGain).find_map(|value| value.trim().parse().ok())
+    {
         GainInfo {
             track_lufs: Some(lufs_from_r128_q78(gain_q78)),
             track_peak: None,
@@ -163,23 +127,6 @@ pub(crate) fn parse_gain_pairs<'a>(
     } else {
         GainInfo::default()
     }
-}
-
-/// Gain pairs of one tag, using the canonical tag names understood by
-/// [`parse_gain_pairs`].
-fn gain_pairs_from_tag(tag: &Tag) -> Vec<(String, String)> {
-    const KEYS: [(ItemKey, &str); 3] = [
-        (ItemKey::ReplayGainTrackGain, "REPLAYGAIN_TRACK_GAIN"),
-        (ItemKey::ReplayGainTrackPeak, "REPLAYGAIN_TRACK_PEAK"),
-        (ItemKey::R128TrackGain, "R128_TRACK_GAIN"),
-    ];
-
-    KEYS.iter()
-        .filter_map(|&(item_key, name)| {
-            tag.get_string(item_key)
-                .map(|value| (name.to_string(), value.to_string()))
-        })
-        .collect()
 }
 
 fn parse_positive_f32(value: &str) -> Option<f32> {
@@ -217,15 +164,21 @@ fn map_lofty_error(error: lofty::error::FileParseError) -> Error {
 #[cfg(test)]
 mod tests {
 
-    use std::process::{Command, Stdio};
+    use std::process::Command;
 
     use std::time::Duration;
+
+    use lofty::tag::TagType;
 
     use super::*;
     use crate::temp_dir::TempDir;
 
-    fn parse(pairs: &[(&str, &str)]) -> GainInfo {
-        parse_gain_pairs(pairs.iter().copied())
+    fn parse(pairs: &[(ItemKey, &str)]) -> GainInfo {
+        let mut tag = Tag::new(TagType::VorbisComments);
+        for (key, value) in pairs {
+            tag.insert_text(*key, value.to_string());
+        }
+        read_gain(&[tag])
     }
 
     fn assert_lufs(actual: Option<f32>, expected: f32) {
@@ -247,20 +200,8 @@ mod tests {
     #[test]
     fn replaygain_pair_is_parsed() {
         let gain = parse(&[
-            ("REPLAYGAIN_TRACK_GAIN", "-6.54 dB"),
-            ("REPLAYGAIN_TRACK_PEAK", "0.95"),
-        ]);
-
-        assert_eq!(gain.origin, GainOrigin::ReplayGain);
-        assert_lufs(gain.track_lufs, -11.46);
-        assert_peak(gain.track_peak, 0.95);
-    }
-
-    #[test]
-    fn replaygain_keys_are_case_insensitive() {
-        let gain = parse(&[
-            ("replaygain_track_gain", "-6.54 dB"),
-            ("ReplayGain_Track_Peak", "0.95"),
+            (ItemKey::ReplayGainTrackGain, "-6.54 dB"),
+            (ItemKey::ReplayGainTrackPeak, "0.95"),
         ]);
 
         assert_eq!(gain.origin, GainOrigin::ReplayGain);
@@ -270,7 +211,7 @@ mod tests {
 
     #[test]
     fn r128_pair_is_parsed() {
-        let gain = parse(&[("R128_TRACK_GAIN", "-1280")]);
+        let gain = parse(&[(ItemKey::R128TrackGain, "-1280")]);
 
         assert_eq!(gain.origin, GainOrigin::R128);
         assert_lufs(gain.track_lufs, -18.0);
@@ -280,8 +221,8 @@ mod tests {
     #[test]
     fn replaygain_wins_over_r128() {
         let gain = parse(&[
-            ("R128_TRACK_GAIN", "-1280"),
-            ("REPLAYGAIN_TRACK_GAIN", "-6.0 dB"),
+            (ItemKey::R128TrackGain, "-1280"),
+            (ItemKey::ReplayGainTrackGain, "-6.0 dB"),
         ]);
 
         assert_eq!(gain.origin, GainOrigin::ReplayGain);
@@ -291,22 +232,22 @@ mod tests {
     #[test]
     fn invalid_values_are_ignored() {
         let gain = parse(&[
-            ("REPLAYGAIN_TRACK_GAIN", ""),
-            ("REPLAYGAIN_TRACK_PEAK", "NaN"),
-            ("R128_TRACK_GAIN", "not-a-number"),
+            (ItemKey::ReplayGainTrackGain, ""),
+            (ItemKey::ReplayGainTrackPeak, "NaN"),
+            (ItemKey::R128TrackGain, "not-a-number"),
         ]);
         assert_eq!(gain, GainInfo::default());
 
         let gain = parse(&[
-            ("REPLAYGAIN_TRACK_GAIN", "NaN"),
-            ("REPLAYGAIN_TRACK_PEAK", "-0.5"),
-            ("R128_TRACK_GAIN", ""),
+            (ItemKey::ReplayGainTrackGain, "NaN"),
+            (ItemKey::ReplayGainTrackPeak, "-0.5"),
+            (ItemKey::R128TrackGain, ""),
         ]);
         assert_eq!(gain, GainInfo::default());
 
         let gain = parse(&[
-            ("REPLAYGAIN_TRACK_GAIN", "inf"),
-            ("REPLAYGAIN_TRACK_PEAK", "0"),
+            (ItemKey::ReplayGainTrackGain, "inf"),
+            (ItemKey::ReplayGainTrackPeak, "0"),
         ]);
         assert_eq!(gain, GainInfo::default());
     }
@@ -314,8 +255,8 @@ mod tests {
     #[test]
     fn invalid_peak_keeps_replaygain_loudness() {
         let gain = parse(&[
-            ("REPLAYGAIN_TRACK_GAIN", "-6.0 dB"),
-            ("REPLAYGAIN_TRACK_PEAK", "0"),
+            (ItemKey::ReplayGainTrackGain, "-6.0 dB"),
+            (ItemKey::ReplayGainTrackPeak, "0"),
         ]);
 
         assert_eq!(gain.origin, GainOrigin::ReplayGain);
@@ -333,24 +274,12 @@ mod tests {
 
     #[test]
     fn read_local_with_ffmpeg_metadata() {
-        if !ffmpeg_available() {
-            eprintln!("skipping ffmpeg tag test: ffmpeg not found in PATH");
-            return;
-        }
-
         let dir = TempDir::new();
         let path = dir.join("sample.flac");
 
-        let status = Command::new("ffmpeg")
-            .args([
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-y",
-                "-f",
-                "lavfi",
-                "-i",
-                "sine=frequency=440:duration=1",
+        if !ffmpeg_sine(
+            &path,
+            &[
                 "-c:a",
                 "flac",
                 "-metadata",
@@ -365,13 +294,10 @@ mod tests {
                 "REPLAYGAIN_TRACK_GAIN=-5.0 dB",
                 "-metadata",
                 "REPLAYGAIN_TRACK_PEAK=0.80",
-            ])
-            .arg(&path)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .expect("failed to spawn ffmpeg");
-        assert!(status.success(), "ffmpeg failed to create the test FLAC");
+            ],
+        ) {
+            return;
+        }
 
         let info = read_local(&path).expect("generated FLAC should be readable");
 
@@ -402,31 +328,11 @@ mod tests {
         use lofty::config::WriteOptions;
         use lofty::file::TaggedFileExt;
 
-        if !ffmpeg_available() {
-            eprintln!("skipping ffmpeg M4A tag test: ffmpeg not found in PATH");
-            return;
-        }
         let dir = TempDir::new();
         let path = dir.join("sample.m4a");
-        let status = Command::new("ffmpeg")
-            .args([
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-y",
-                "-f",
-                "lavfi",
-                "-i",
-                "sine=duration=1",
-                "-c:a",
-                "aac",
-            ])
-            .arg(&path)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .expect("failed to spawn ffmpeg");
-        assert!(status.success(), "ffmpeg failed to create the test M4A");
+        if !ffmpeg_sine(&path, &["-c:a", "aac"]) {
+            return;
+        }
 
         let mut file = lofty::read_from_path(&path).expect("readable M4A");
         let tag_type = file.primary_tag_type();
@@ -465,12 +371,20 @@ mod tests {
         ));
     }
 
-    fn ffmpeg_available() -> bool {
-        Command::new("ffmpeg")
-            .arg("-version")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|status| status.success())
+    /// Writes a second of audio at `path`; `false`, and the test is skipped, if
+    /// there is no ffmpeg.
+    fn ffmpeg_sine(path: &Path, args: &[&str]) -> bool {
+        let status = Command::new("ffmpeg")
+            .args(["-loglevel", "error", "-y", "-f", "lavfi"])
+            .args(["-i", "sine=frequency=440:duration=1"])
+            .args(args)
+            .arg(path)
+            .status();
+        let Ok(status) = status else {
+            eprintln!("skipped: ffmpeg not found in PATH");
+            return false;
+        };
+        assert!(status.success(), "ffmpeg failed to write {path:?}");
+        true
     }
 }

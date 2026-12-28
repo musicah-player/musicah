@@ -24,7 +24,7 @@ use symphonia::core::units::{Time, TimeBase, Timestamp};
 use super::output::{OutputBackend, OutputStream, StreamSpec};
 use super::render::{Controls, Renderer};
 use super::ring::{RingShared, SampleWriter, ring};
-use super::{Command, Event, Msg, PendingSwitch, PlaybackState, RING_DURATION, Shared};
+use super::{Command, Event, Msg, PendingSwitch, PlaybackState, Playing, RING_DURATION, Shared};
 use crate::dsp::gain::{self, Normalization};
 use crate::dsp::loudness::LoudnessMeter;
 use crate::error::{Error, Result};
@@ -211,7 +211,7 @@ struct Track {
 }
 
 impl Track {
-    fn new(opened: OpenedTrack, norm: &Normalization) -> Self {
+    fn new(opened: OpenedTrack, norm: &Normalization) -> (Self, Playing) {
         let OpenedTrack {
             info,
             reader,
@@ -219,14 +219,20 @@ impl Track {
             track_id,
             time_base,
             format,
+            duration,
             net,
-            ..
         } = opened;
         let gain = gain::track_gain(&info.gain, norm);
         let meter = (info.gain.origin == GainOrigin::Unknown)
             .then(|| LoudnessMeter::new(format.sample_rate, format.channels).ok())
             .flatten();
-        Track {
+        let playing = Playing {
+            info: info.clone(),
+            format: format.clone(),
+            duration,
+            gain_db: gain::linear_to_db(gain),
+        };
+        let track = Track {
             info,
             reader: Some(reader),
             decoder,
@@ -240,7 +246,8 @@ impl Track {
             has_audio: false,
             net,
             meter,
-        }
+        };
+        (track, playing)
     }
 
     fn ts_to_frames(&self, ts: Timestamp) -> u64 {
@@ -456,7 +463,9 @@ impl Player {
                 self.norm = norm;
                 if let Some(t) = &mut self.track {
                     t.gain = gain::track_gain(&t.info.gain, &norm);
-                    self.shared.lock().unwrap().gain_db = gain::linear_to_db(t.gain);
+                    if let Some(playing) = &mut self.shared.lock().unwrap().playing {
+                        playing.gain_db = gain::linear_to_db(t.gain);
+                    }
                 }
             }
             Command::Shutdown => unreachable!("handled by the loop"),
@@ -501,15 +510,11 @@ impl Player {
         self.drop_track();
         self.output = None;
         self.pending.clear();
-        self.pending_pos = 0;
         {
             let mut s = self.shared.lock().unwrap();
             s.state = PlaybackState::Stopped;
             s.set_ring(None);
-            s.track = None;
-            s.format = None;
-            s.duration = None;
-            s.gain_db = 0.0;
+            s.playing = None;
             s.pending_switch = None;
             s.net = None;
         }
@@ -557,7 +562,6 @@ impl Player {
         // dropout.
         self.drop_track();
         self.pending.clear();
-        self.pending_pos = 0;
         if let Some(out) = &self.output {
             out.writer.set_end_of_input(true);
         }
@@ -669,9 +673,7 @@ impl Player {
     /// did not move on by itself.
     fn start_track(&mut self, opened: OpenedTrack, paused: bool, load: Option<u64>) -> Result<()> {
         self.pending.clear();
-        self.pending_pos = 0;
         let spec = opened.spec();
-        let (format, duration) = (opened.format.clone(), opened.duration);
         self.controls.set_paused(paused);
         let first_sample = match &mut self.output {
             Some(out) if out.spec == spec && !out.ring.output_lost() => out.writer.flush(),
@@ -680,44 +682,25 @@ impl Player {
                 0
             }
         };
-        let ring_shared = self.output.as_ref().map(|o| o.ring.clone());
-        let track = Track::new(opened, &self.norm);
+        let (track, playing) = Track::new(opened, &self.norm);
         self.watch_expiry(&track);
-        let net = track.net.clone();
-        let info = track.info.clone();
-        let gain_db = gain::linear_to_db(track.gain);
-        self.track = Some(track);
         {
             let mut s = self.shared.lock().unwrap();
-            s.set_ring_if_new(ring_shared);
             s.timeline.reset(first_sample, 0);
             s.pending_switch = None;
-            s.net = net;
-            s.track = Some(info.clone());
-            s.format = Some(format.clone());
-            s.duration = duration;
-            s.gain_db = gain_db;
+            s.net = track.net.clone();
+            s.playing = Some(playing.clone());
             s.state = if paused {
                 PlaybackState::Paused
             } else {
                 PlaybackState::Playing
             };
         }
-        let info = Box::new(info);
+        self.track = Some(track);
+        let playing = Box::new(playing);
         self.emit(match load {
-            Some(id) => Event::Loaded {
-                id,
-                info,
-                format,
-                duration,
-                gain_db,
-            },
-            None => Event::Advanced {
-                info,
-                format,
-                duration,
-                gain_db,
-            },
+            Some(id) => Event::Loaded { id, playing },
+            None => Event::Advanced(playing),
         });
         Ok(())
     }
@@ -729,6 +712,11 @@ impl Player {
         let (writer, reader, ring) = ring(frames, channels);
         let renderer = Renderer::new(reader, self.controls.clone(), spec.sample_rate);
         let stream = self.backend.open(spec, renderer, ring.clone())?;
+        {
+            let mut s = self.shared.lock().unwrap();
+            s.set_ring(Some(ring.clone()));
+            s.timeline.reset(0, 0);
+        }
         self.output = Some(Output {
             stream,
             running: true,
@@ -799,12 +787,6 @@ impl Player {
             self.lost_output = Some(lost);
             return Next::Continue;
         }
-        let ring = self.output.as_ref().map(|out| out.ring.clone());
-        {
-            let mut s = self.shared.lock().unwrap();
-            s.set_ring(ring);
-            s.timeline.reset(0, 0);
-        }
         // A seek in progress decides the position when it is done.
         if self.seeking.is_none() {
             self.seek(lost.position);
@@ -819,22 +801,16 @@ impl Player {
         let Some(out) = &mut self.output else { return };
         let first = out.writer.written_total();
         out.writer.set_end_of_input(false);
-        let (format, duration) = (opened.format.clone(), opened.duration);
-        let track = Track::new(opened, &self.norm);
-        let net = track.net.clone();
-        let switch = PendingSwitch {
-            sample: first,
-            info: track.info.clone(),
-            format,
-            duration,
-            gain_db: gain::linear_to_db(track.gain),
-        };
+        let (track, playing) = Track::new(opened, &self.norm);
         self.watch_expiry(&track);
-        self.track = Some(track);
         let mut s = self.shared.lock().unwrap();
         s.timeline.mark(first, 0);
-        s.pending_switch = Some(switch);
-        s.net = net;
+        s.pending_switch = Some(PendingSwitch {
+            sample: first,
+            playing,
+        });
+        s.net = track.net.clone();
+        self.track = Some(track);
     }
 
     /// Promotes a gapless switch once its first sample is being played.
@@ -842,36 +818,17 @@ impl Player {
         let Some(out) = &self.output else { return };
         let read = out.ring.read_total();
         let mut s = self.shared.lock().unwrap();
-        if s.pending_switch.as_ref().is_none_or(|p| read < p.sample) {
-            return;
-        }
-        let switch = s.pending_switch.take().expect("checked");
+        let heard = s.pending_switch.take_if(|switch| read >= switch.sample);
         drop(s);
-        self.advance(switch);
+        if let Some(switch) = heard {
+            self.advance(switch);
+        }
     }
 
     /// The track after a gapless switch is now the current one.
     fn advance(&self, switch: PendingSwitch) {
-        let PendingSwitch {
-            info,
-            format,
-            duration,
-            gain_db,
-            ..
-        } = switch;
-        {
-            let mut s = self.shared.lock().unwrap();
-            s.track = Some(info.clone());
-            s.format = Some(format.clone());
-            s.duration = duration;
-            s.gain_db = gain_db;
-        }
-        self.emit(Event::Advanced {
-            info: Box::new(info),
-            format,
-            duration,
-            gain_db,
-        });
+        self.shared.lock().unwrap().playing = Some(switch.playing.clone());
+        self.emit(Event::Advanced(Box::new(switch.playing)));
     }
 
     /// Reports the measured loudness of a track decoded to its end.
@@ -972,7 +929,6 @@ impl Player {
                 let actual = track.ts_to_frames(seeked.actual_ts);
                 track.skip_frames = required.saturating_sub(actual);
                 self.pending.clear();
-                self.pending_pos = 0;
                 let at = Duration::from_secs_f64(required as f64 / f64::from(track.sample_rate));
                 match &mut self.output {
                     Some(out) => {
@@ -1046,12 +1002,7 @@ impl Player {
             }
             // Closed by a command that is about to arrive.
             Err(_) if track.closed() => return Next::Wait(NET_POLL),
-            Err(e) => {
-                track.end_input(false);
-                let msg = format!("read error: {e}");
-                self.emit(Event::Error(msg));
-                return Next::Continue;
-            }
+            Err(e) => return self.fail_track(format!("read error: {e}")),
         };
         if packet.track_id != track.track_id {
             return Next::Continue;
@@ -1060,20 +1011,11 @@ impl Player {
             Ok(buf) => buf,
             // A corrupted packet: skip it, like every player does.
             Err(SymError::DecodeError(_)) => return Next::Continue,
-            Err(e) => {
-                track.end_input(false);
-                let msg = format!("decode error: {e}");
-                self.emit(Event::Error(msg));
-                return Next::Continue;
-            }
+            Err(e) => return self.fail_track(format!("decode error: {e}")),
         };
         if buf.spec().rate() != track.sample_rate || buf.spec().channels().count() != track.channels
         {
-            track.end_input(false);
-            self.emit(Event::Error(
-                "audio format changed mid-stream (unsupported)".into(),
-            ));
-            return Next::Continue;
+            return self.fail_track("audio format changed mid-stream (unsupported)".into());
         }
         self.pending.resize(buf.samples_interleaved(), 0.0);
         buf.copy_to_slice_interleaved(&mut self.pending);
@@ -1089,6 +1031,15 @@ impl Player {
             track.meter = None;
         }
         gain::apply(fresh, track.gain);
+        Next::Continue
+    }
+
+    /// Nothing more can be read from the current track.
+    fn fail_track(&mut self, message: String) -> Next {
+        if let Some(track) = &mut self.track {
+            track.end_input(false);
+        }
+        self.emit(Event::Error(message));
         Next::Continue
     }
 
@@ -1109,34 +1060,24 @@ impl Player {
             return Next::Wait(IDLE_POLL);
         };
         let spec = out.spec;
-        if self
-            .preloaded
-            .as_ref()
-            .is_some_and(|next| next.spec() == spec)
-        {
-            let next = self.preloaded.take().expect("checked");
+        if let Some(next) = self.preloaded.take_if(|next| next.spec() == spec) {
             self.switch_gapless(next);
             return Next::Continue;
         }
         // No gapless successor: the ring may now report its end.
         out.writer.set_end_of_input(true);
-        let drained = out.ring.drained();
+        if !out.ring.drained() {
+            return Next::Wait(DRAIN_POLL);
+        }
 
+        // A different format: the output has to be opened again.
         if let Some(next) = self.preloaded.take() {
-            if !drained {
-                // Different format: let the current track play out first.
-                self.preloaded = Some(next);
-                return Next::Wait(DRAIN_POLL);
-            }
             let paused = self.controls.paused();
             if let Err(e) = self.start_track(next, paused, None) {
                 self.stop(false);
                 self.emit(Event::Error(e.to_string()));
             }
             return Next::Continue;
-        }
-        if !drained {
-            return Next::Wait(DRAIN_POLL);
         }
         if self.preloading.is_some() {
             // The next track is still being opened: wait for it (silence)

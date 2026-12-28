@@ -34,9 +34,6 @@ pub trait OutputBackend: Send {
         renderer: Renderer,
         shared: Arc<RingShared>,
     ) -> Result<Box<dyn OutputStream>>;
-
-    /// Human-readable description (host and device).
-    fn describe(&self) -> String;
 }
 
 /// An output stream, running from the start; dropping it stops playback.
@@ -154,11 +151,6 @@ impl OutputBackend for CpalOutput {
             .map_err(|e| Error::Output(e.to_string()))?;
         stream.set_running(true)?;
         Ok(Box::new(stream))
-    }
-
-    fn describe(&self) -> String {
-        let device = self.find_device().and_then(|d| d.id().ok());
-        format!("{:?} / {:?}", self.host.id(), device)
     }
 }
 
@@ -388,10 +380,6 @@ impl OutputBackend for NullOutput {
             stop,
             thread: Some(thread),
         }))
-    }
-
-    fn describe(&self) -> String {
-        format!("null ({:?})", self.pace)
     }
 }
 

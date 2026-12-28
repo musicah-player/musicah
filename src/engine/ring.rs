@@ -129,10 +129,6 @@ impl SampleWriter {
     pub fn written_total(&self) -> u64 {
         self.written
     }
-
-    pub fn channels(&self) -> usize {
-        self.channels
-    }
 }
 
 /// Consumer side, owned by the real-time callback. Never allocates or blocks.
@@ -153,15 +149,13 @@ impl SampleReader {
         if self.read >= mark {
             return false;
         }
-        {
-            let n = ((mark - self.read) as usize).min(self.consumer.slots());
-            if let Ok(chunk) = self.consumer.read_chunk(n) {
-                chunk.commit_all();
-            }
-            self.read += n as u64;
-            self.primed = false;
-            self.shared.read_total.store(self.read, Ordering::Release);
+        let n = ((mark - self.read) as usize).min(self.consumer.slots());
+        if let Ok(chunk) = self.consumer.read_chunk(n) {
+            chunk.commit_all();
         }
+        self.read += n as u64;
+        self.primed = false;
+        self.shared.read_total.store(self.read, Ordering::Release);
         true
     }
 

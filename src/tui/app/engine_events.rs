@@ -14,13 +14,13 @@ use super::{App, MID_STREAM_REFRESH_RESET};
 impl App {
     pub(super) fn on_engine_event(&mut self, event: Event) {
         match event {
-            Event::Loaded { id, info, .. } => {
-                self.now_playing_changed(&info);
+            Event::Loaded { id, playing } => {
+                self.now_playing_changed(&playing.info);
                 self.on_loaded(id);
             }
-            Event::Advanced { info, .. } => {
-                self.now_playing_changed(&info);
-                self.on_advanced(&info.track_ref);
+            Event::Advanced(playing) => {
+                self.now_playing_changed(&playing.info);
+                self.on_advanced(&playing.info.track_ref);
             }
             Event::LoudnessMeasured { track_ref, gain } => self.on_loudness(&track_ref, gain),
             Event::PreloadFailed { track_ref, error } => {

@@ -57,13 +57,7 @@ pub(super) fn resolve_for_play(
         }
         TrackRef::Http(url) => Ok(MediaRequest {
             info: track.clone(),
-            input: MediaInput::Http(HttpStream {
-                url: url.clone(),
-                headers: Vec::new(),
-                content_length: None,
-                container_hint: None,
-                expires_at: None,
-            }),
+            input: MediaInput::Http(HttpStream::new(url.clone())),
         }),
         TrackRef::YouTube(_) | TrackRef::SoundCloud(_) => {
             let cached = if force_refresh {

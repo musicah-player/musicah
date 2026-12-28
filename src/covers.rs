@@ -20,6 +20,7 @@ use ratatui_image::picker::Picker;
 use ratatui_image::protocol::StatefulProtocol;
 use ureq::Agent;
 
+use crate::hash::fnv1a_64;
 use crate::logging;
 use crate::paths::default_cache_dir;
 use crate::source::http::agent_with_timeout;
@@ -495,15 +496,6 @@ pub fn square_crop_cover(img: DynamicImage) -> DynamicImage {
     } else {
         square
     }
-}
-
-fn fnv1a_64(bytes: &[u8]) -> u64 {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for &b in bytes {
-        hash ^= u64::from(b);
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
-    }
-    hash
 }
 
 #[cfg(test)]

@@ -14,6 +14,7 @@ use zbus::{OwnedObjectPath, OwnedVariant, Variant, conn, interface};
 use zruntime::Event;
 
 use crate::engine::PlaybackState;
+use crate::hash::fnv1a_64;
 use crate::logging;
 use crate::types::{TrackInfo, TrackRef};
 
@@ -138,29 +139,23 @@ async fn run_mpris(shared: Arc<Shared>, tx: Sender<MediaAction>) -> zbus::Result
         tx,
     };
 
-    let instance_name = format!("{BASE_BUS_NAME}.instance{}", std::process::id());
-    let conn = match conn::Builder::session()
-        .name(BASE_BUS_NAME)
-        .serve_at(OBJECT_PATH, root.clone())
-        .serve_at(OBJECT_PATH, player.clone())
-        .build()
-        .await
-    {
-        Ok(c) => {
-            logging::info("mpris", &format!("registered {BASE_BUS_NAME}"));
-            c
-        }
+    let connect = |name: String| {
+        conn::Builder::session()
+            .name(name)
+            .serve_at(OBJECT_PATH, root.clone())
+            .serve_at(OBJECT_PATH, player.clone())
+            .build()
+    };
+    let mut name = BASE_BUS_NAME.to_string();
+    let conn = match connect(name.clone()).await {
+        Ok(conn) => conn,
+        // Another musicah has it.
         Err(_) => {
-            let c = conn::Builder::session()
-                .name(instance_name.as_str())
-                .serve_at(OBJECT_PATH, root)
-                .serve_at(OBJECT_PATH, player)
-                .build()
-                .await?;
-            logging::info("mpris", &format!("registered {instance_name}"));
-            c
+            name = format!("{BASE_BUS_NAME}.instance{}", std::process::id());
+            connect(name.clone()).await?
         }
     };
+    logging::info("mpris", &format!("registered {name}"));
 
     let mut last = MediaSnapshot::default();
     let mut last_seeks = 0;
@@ -432,47 +427,31 @@ pub fn build_metadata(
         return map;
     };
 
-    let track_id = track_object_path(&track.track_ref);
-    if let Ok(path) = OwnedObjectPath::try_from(track_id)
-        && let Ok(val) = OwnedVariant::try_from(Variant::from(path))
-    {
-        map.insert("mpris:trackid".to_string(), val);
+    let mut insert = |key: &str, value: Variant<'_>| {
+        if let Ok(value) = OwnedVariant::try_from(value) {
+            map.insert(key.to_string(), value);
+        }
+    };
+    if let Ok(path) = OwnedObjectPath::try_from(track_object_path(&track.track_ref)) {
+        insert("mpris:trackid", path.into());
     }
-
-    if let Some(dur) = duration.or(track.duration)
-        && let Ok(micros) = i64::try_from(dur.as_micros())
-    {
-        map.insert("mpris:length".to_string(), OwnedVariant::from(micros));
+    let duration = duration.or(track.duration);
+    if let Some(micros) = duration.and_then(|d| i64::try_from(d.as_micros()).ok()) {
+        insert("mpris:length", micros.into());
     }
-
-    if let Ok(val) = OwnedVariant::try_from(Variant::from(track.title.as_str())) {
-        map.insert("xesam:title".to_string(), val);
+    insert("xesam:title", track.title.as_str().into());
+    if let Some(artist) = &track.artist {
+        insert("xesam:artist", vec![artist.as_str()].into());
     }
-
-    if let Some(artist) = &track.artist
-        && let Ok(val) = OwnedVariant::try_from(Variant::from(vec![artist.as_str()]))
-    {
-        map.insert("xesam:artist".to_string(), val);
+    if let Some(album) = &track.album {
+        insert("xesam:album", album.as_str().into());
     }
-
-    if let Some(album) = &track.album
-        && let Ok(val) = OwnedVariant::try_from(Variant::from(album.as_str()))
-    {
-        map.insert("xesam:album".to_string(), val);
+    if let Some(number) = track.track_number.and_then(|n| i32::try_from(n).ok()) {
+        insert("xesam:trackNumber", number.into());
     }
-
-    if let Some(num) = track.track_number
-        && let Ok(num) = i32::try_from(num)
-    {
-        map.insert("xesam:trackNumber".to_string(), OwnedVariant::from(num));
+    if let Some(cover) = &track.cover {
+        insert("mpris:artUrl", cover.as_str().into());
     }
-
-    if let Some(cover) = &track.cover
-        && let Ok(val) = OwnedVariant::try_from(Variant::from(cover.as_str()))
-    {
-        map.insert("mpris:artUrl".to_string(), val);
-    }
-
     map
 }
 
@@ -486,15 +465,6 @@ pub fn track_object_path(track_ref: &TrackRef) -> String {
     };
     let hash = fnv1a_64(raw.as_bytes());
     format!("/org/musicah/track/{prefix}_{hash:016x}")
-}
-
-fn fnv1a_64(bytes: &[u8]) -> u64 {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for &b in bytes {
-        hash ^= u64::from(b);
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
-    }
-    hash
 }
 
 #[cfg(test)]

@@ -6,7 +6,7 @@ use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use musicah::engine::output::{NullOutput, OutputBackend, OutputStream, Pace, StreamSpec};
+use musicah::engine::output::{OutputBackend, OutputStream, StreamSpec};
 use musicah::engine::render::Renderer;
 use musicah::engine::ring::RingShared;
 use musicah::engine::{Command, Engine, Event, PlaybackState};
@@ -14,7 +14,7 @@ use musicah::types::{GainInfo, GainOrigin, MediaInput, MediaRequest, TrackInfo, 
 
 mod common;
 
-use common::{RATE, frame_of, ramp_wav};
+use common::{RATE, capturing_engine, frame_of, ramp_wav};
 
 fn request(path: PathBuf, gain: GainInfo) -> MediaRequest {
     let mut info = TrackInfo::new(TrackRef::Local(path.clone()), "ramp");
@@ -38,39 +38,20 @@ fn wait_for(events: &Receiver<Event>, what: &str, pred: impl Fn(&Event) -> bool)
     }
 }
 
-fn engine_with_capture() -> (Engine, Receiver<Event>, Arc<Mutex<Vec<f32>>>) {
-    let capture = Arc::new(Mutex::new(Vec::new()));
-    let out = NullOutput::new(Pace::Fast).capturing(capture.clone());
-    let (engine, events) = Engine::spawn(Box::new(out));
-    // Unity volume and no normalization: the output must equal the source.
-    engine.send(Command::SetNormalization(
-        musicah::dsp::gain::Normalization {
-            enabled: false,
-            ..Default::default()
-        },
-    ));
-    (engine, events, capture)
-}
-
 #[test]
 fn plays_a_file_bit_exact_to_the_end() {
     let frames = RATE; // 1 s
     let path = ramp_wav("full.wav", frames);
-    let (engine, events, capture) = engine_with_capture();
+    let (engine, events, capture) = capturing_engine();
     engine.load(request(path, GainInfo::default()));
 
     let loaded = wait_for(&events, "Loaded", |e| matches!(e, Event::Loaded { .. }));
-    if let Event::Loaded {
-        format,
-        duration,
-        gain_db,
-        ..
-    } = loaded
-    {
+    if let Event::Loaded { playing, .. } = loaded {
+        let format = &playing.format;
         assert_eq!(format.codec, "pcm_s16le");
         assert_eq!((format.sample_rate, format.channels), (RATE, 2));
-        assert_eq!(duration, Some(Duration::from_secs(1)));
-        assert_eq!(gain_db, 0.0);
+        assert_eq!(playing.duration, Some(Duration::from_secs(1)));
+        assert_eq!(playing.gain_db, 0.0);
     }
     wait_for(&events, "Ended", |e| matches!(e, Event::Ended));
 
@@ -90,7 +71,7 @@ fn plays_a_file_bit_exact_to_the_end() {
 fn seek_while_paused_is_sample_accurate() {
     let frames = 2 * RATE;
     let path = ramp_wav("seek.wav", frames);
-    let (engine, events, capture) = engine_with_capture();
+    let (engine, events, capture) = capturing_engine();
     engine.send(Command::Load {
         id: 0,
         request: Box::new(request(path, GainInfo::default())),
@@ -130,7 +111,7 @@ fn seek_while_paused_is_sample_accurate() {
 #[test]
 fn normalization_attenuates_loud_tracks() {
     let path = ramp_wav("gain.wav", RATE / 10);
-    let (engine, events, _capture) = engine_with_capture();
+    let (engine, events, _capture) = capturing_engine();
     engine.send(Command::SetNormalization(Default::default())); // -14 LUFS target
     let gain = GainInfo {
         track_lufs: Some(-8.0),
@@ -139,16 +120,17 @@ fn normalization_attenuates_loud_tracks() {
     };
     engine.load(request(path, gain));
     let loaded = wait_for(&events, "Loaded", |e| matches!(e, Event::Loaded { .. }));
-    let Event::Loaded { gain_db, .. } = loaded else {
+    let Event::Loaded { playing, .. } = loaded else {
         unreachable!()
     };
+    let gain_db = playing.gain_db;
     assert!((gain_db + 6.0).abs() < 1e-3, "gain {gain_db}");
     wait_for(&events, "Ended", |e| matches!(e, Event::Ended));
 }
 
 #[test]
 fn missing_file_reports_an_error() {
-    let (engine, events, _capture) = engine_with_capture();
+    let (engine, events, _capture) = capturing_engine();
     engine.load(request(
         PathBuf::from("/nonexistent/musicah.flac"),
         GainInfo::default(),
@@ -189,10 +171,6 @@ impl OutputBackend for ManualOutput {
             running: self.running.clone(),
         }))
     }
-
-    fn describe(&self) -> String {
-        "manual".into()
-    }
 }
 
 #[test]
@@ -220,7 +198,7 @@ fn a_seek_in_the_last_instants_does_not_move_the_next_track() {
     engine.send(Command::Seek(Duration::from_millis(500)));
     let mut heard = vec![0.0; RATE as usize / 5];
     output.streams.lock().unwrap()[0].0.render(&mut heard);
-    wait_for(&events, "Advanced", |e| matches!(e, Event::Advanced { .. }));
+    wait_for(&events, "Advanced", |e| matches!(e, Event::Advanced(_)));
     let status = engine.status();
     assert_eq!(status.track.unwrap().track_ref, TrackRef::Local(second));
     assert!(
@@ -293,10 +271,6 @@ impl OutputBackend for DeadOutput {
             running: Arc::default(),
         }))
     }
-
-    fn describe(&self) -> String {
-        "dead".into()
-    }
 }
 
 #[test]
@@ -337,7 +311,7 @@ fn absurd_formats_are_refused() {
     let mut wav = std::fs::read(&path).unwrap();
     wav[24..28].copy_from_slice(&u32::MAX.to_le_bytes());
     std::fs::write(&path, wav).unwrap();
-    let (engine, events, _capture) = engine_with_capture();
+    let (engine, events, _capture) = capturing_engine();
     engine.load(request(path, GainInfo::default()));
     wait_for(&events, "LoadFailed", |e| {
         matches!(e, Event::LoadFailed { .. })
@@ -346,7 +320,7 @@ fn absurd_formats_are_refused() {
 
 #[test]
 fn a_track_without_audio_is_an_error() {
-    let (engine, events, _capture) = engine_with_capture();
+    let (engine, events, _capture) = capturing_engine();
     engine.load(request(ramp_wav("empty.wav", 0), GainInfo::default()));
     wait_for(&events, "Error", |e| matches!(e, Event::Error(_)));
     wait_for(&events, "Ended", |e| matches!(e, Event::Ended));

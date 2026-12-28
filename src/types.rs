@@ -163,6 +163,19 @@ pub struct HttpStream {
     pub expires_at: Option<u64>,
 }
 
+impl HttpStream {
+    /// Just an address, with nothing known about it.
+    pub fn new(url: impl Into<String>) -> Self {
+        HttpStream {
+            url: url.into(),
+            headers: Vec::new(),
+            content_length: None,
+            container_hint: None,
+            expires_at: None,
+        }
+    }
+}
+
 /// How the engine gets the bytes of a track.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MediaInput {

@@ -118,13 +118,7 @@ pub(super) fn prepare(target: Target, config: &Config, ytdlp: &YtDlp) -> Result<
         }
         Target::Url(url) => {
             let info = TrackInfo::new(TrackRef::Http(url.clone()), url.clone());
-            let input = MediaInput::Http(HttpStream {
-                url,
-                headers: Vec::new(),
-                content_length: None,
-                container_hint: None,
-                expires_at: None,
-            });
+            let input = MediaInput::Http(HttpStream::new(url));
             Ok(Prepared {
                 request: MediaRequest { info, input },
                 online: None,
@@ -215,8 +209,8 @@ pub(super) fn play(args: PlayArgs) -> ExitCode {
         }
 
         match events.recv_timeout(wait) {
-            Ok(Event::Loaded { info, .. }) => {
-                write_line(interactive, &format_track(&info));
+            Ok(Event::Loaded { playing, .. }) => {
+                write_line(interactive, &format_track(&playing.info));
             }
             Ok(Event::Ended) | Ok(Event::Stopped) => {
                 restore_raw(&mut raw, interactive);
@@ -294,7 +288,7 @@ pub(super) fn play(args: PlayArgs) -> ExitCode {
             // The CLI plays one track and never preloads.
             Ok(
                 Event::Seeked(_)
-                | Event::Advanced { .. }
+                | Event::Advanced(_)
                 | Event::PreloadFailed { .. }
                 | Event::LoudnessMeasured { .. },
             )

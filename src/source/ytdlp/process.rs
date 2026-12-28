@@ -4,7 +4,7 @@ use std::io::{self, Read};
 use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread;
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crate::tools;
@@ -14,16 +14,13 @@ use super::{PROGRESS_CHECK_INTERVAL, YtDlp};
 impl YtDlp {
     /// Standard output of yt-dlp with `args`.
     pub(crate) fn run_json(&self, args: &[&str]) -> crate::Result<String> {
-        self.run(args).and_then(json_output)
+        self.run_command(tools::command(&self.binary), args, RunOptions::default())
+            .and_then(json_output)
     }
 
     /// Runs `yt-dlp`, draining both pipes in reader threads while polling for
     /// completion. `-J` output can exceed the OS pipe buffer, so waiting for
     /// the child before reading its pipes would deadlock.
-    fn run(&self, args: &[&str]) -> crate::Result<ProcessOutput> {
-        self.run_command(tools::command(&self.binary), args, RunOptions::default())
-    }
-
     pub(super) fn run_command(
         &self,
         mut cmd: Command,
@@ -35,52 +32,28 @@ impl YtDlp {
             cancel,
             written,
         } = options;
-        cmd.args(args)
-            .stdin(Stdio::null())
-            .stdout(if inherit_stdio {
+        let stdio = || {
+            if inherit_stdio {
                 Stdio::inherit()
             } else {
                 Stdio::piped()
-            })
-            .stderr(if inherit_stdio {
-                Stdio::inherit()
-            } else {
-                Stdio::piped()
-            });
+            }
+        };
         let mut child = cmd
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(stdio())
+            .stderr(stdio())
             .spawn()
             .map_err(|error| spawn_error(&self.binary, error))?;
-
-        let stdout_reader = if inherit_stdio {
-            None
-        } else {
-            let Some(stdout) = child.stdout.take() else {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(crate::Error::Io(io::Error::other(
-                    "failed to capture yt-dlp stdout",
-                )));
-            };
-            Some(spawn_reader(stdout))
-        };
-        let stderr_reader = if inherit_stdio {
-            None
-        } else {
-            let Some(stderr) = child.stderr.take() else {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(crate::Error::Io(io::Error::other(
-                    "failed to capture yt-dlp stderr",
-                )));
-            };
-            Some(spawn_reader(stderr))
-        };
+        let stdout = child.stdout.take().map(spawn_reader);
+        let stderr = child.stderr.take().map(spawn_reader);
 
         let mut deadline = Instant::now() + self.timeout;
         let mut next_check = Instant::now() + PROGRESS_CHECK_INTERVAL;
         let mut last_size = 0;
 
-        loop {
+        let error = loop {
             if let Some(written) = written
                 && Instant::now() >= next_check
             {
@@ -93,53 +66,37 @@ impl YtDlp {
             }
             match child.try_wait() {
                 Ok(Some(status)) => {
-                    let stdout = stdout_reader
-                        .map(|r| r.join().unwrap_or_default())
-                        .unwrap_or_default();
-                    let stderr = stderr_reader
-                        .map(|r| r.join().unwrap_or_default())
-                        .unwrap_or_default();
+                    let output = |reader: Option<JoinHandle<Vec<u8>>>| {
+                        reader
+                            .and_then(|reader| reader.join().ok())
+                            .unwrap_or_default()
+                    };
                     return Ok(ProcessOutput {
                         status,
-                        stdout,
-                        stderr,
+                        stdout: output(stdout),
+                        stderr: output(stderr),
                     });
                 }
-                Ok(None) => {
-                    if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        drop((stdout_reader, stderr_reader));
-                        return Err(crate::Error::Io(io::Error::new(
-                            io::ErrorKind::Interrupted,
-                            "yt-dlp download cancelled",
-                        )));
-                    }
-                    if Instant::now() >= deadline {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        // Do not join the readers: a grandchild (e.g. the deno
-                        // JS runtime) may still hold the pipes open. They end
-                        // on their own when the last writer closes.
-                        drop((stdout_reader, stderr_reader));
-                        let message = format!("yt-dlp timed out after {:?}", self.timeout);
-                        return Err(crate::Error::Offline(message));
-                    }
-                    thread::sleep(Duration::from_millis(20));
+                Ok(None) if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) => {
+                    break crate::Error::Io(io::Error::new(
+                        io::ErrorKind::Interrupted,
+                        "yt-dlp download cancelled",
+                    ));
                 }
-                Err(error) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    if let Some(reader) = stdout_reader {
-                        let _ = reader.join();
-                    }
-                    if let Some(reader) = stderr_reader {
-                        let _ = reader.join();
-                    }
-                    return Err(crate::Error::Io(error));
+                Ok(None) if Instant::now() >= deadline => {
+                    let message = format!("yt-dlp timed out after {:?}", self.timeout);
+                    break crate::Error::Offline(message);
                 }
+                Ok(None) => thread::sleep(Duration::from_millis(20)),
+                Err(error) => break crate::Error::Io(error),
             }
-        }
+        };
+        // Do not join the readers: a grandchild (e.g. the deno JS runtime) may
+        // still hold the pipes open. They end on their own when the last writer
+        // closes.
+        let _ = child.kill();
+        let _ = child.wait();
+        Err(error)
     }
 }
 
@@ -230,7 +187,7 @@ pub(super) fn classify_failure(message: &str) -> crate::Error {
     }
 }
 
-fn spawn_reader<R>(mut reader: R) -> thread::JoinHandle<Vec<u8>>
+fn spawn_reader<R>(mut reader: R) -> JoinHandle<Vec<u8>>
 where
     R: Read + Send + 'static,
 {

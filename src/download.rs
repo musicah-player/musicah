@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::covers::CoverCache;
+use crate::hash::fnv1a_32;
 use crate::source::tags;
 use crate::source::ytdlp::YtDlp;
 use crate::types::{GainOrigin, TrackInfo, TrackRef};
@@ -240,15 +241,6 @@ fn cleanup_temp_files(dest_dir: &Path, prefix: &str) {
             let _ = fs::remove_file(entry.path());
         }
     }
-}
-
-fn fnv1a_32(bytes: &[u8]) -> u32 {
-    let mut hash: u32 = 0x811c_9dc5;
-    for &b in bytes {
-        hash ^= u32::from(b);
-        hash = hash.wrapping_mul(0x0100_0193);
-    }
-    hash
 }
 
 #[cfg(test)]

@@ -7,8 +7,9 @@ use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use common::{RATE, ServerOpts, frame_of, ramp_wav_bytes_custom, ramp_wav_custom, serve};
-use musicah::dsp::gain::Normalization;
+use common::{
+    RATE, ServerOpts, capturing_engine, frame_of, ramp_wav_bytes_custom, ramp_wav_custom, serve,
+};
 use musicah::engine::output::{NullOutput, Pace};
 use musicah::engine::{Command, Engine, Event, PlaybackState};
 use musicah::types::{
@@ -20,18 +21,6 @@ fn local(path: PathBuf, title: &str) -> MediaRequest {
         info: TrackInfo::new(TrackRef::Local(path.clone()), title),
         input: MediaInput::File(path),
     }
-}
-
-fn engine() -> (Engine, Receiver<Event>, Arc<Mutex<Vec<f32>>>) {
-    let capture = Arc::new(Mutex::new(Vec::new()));
-    let (engine, events) = Engine::spawn(Box::new(
-        NullOutput::new(Pace::Fast).capturing(capture.clone()),
-    ));
-    engine.send(Command::SetNormalization(Normalization {
-        enabled: false,
-        ..Default::default()
-    }));
-    (engine, events, capture)
 }
 
 /// Collects events until `Ended` (panics on errors or timeout).
@@ -53,8 +42,8 @@ fn names(events: &[Event]) -> Vec<String> {
     events
         .iter()
         .map(|e| match e {
-            Event::Loaded { info, .. } => format!("loaded {}", info.title),
-            Event::Advanced { info, .. } => format!("advanced {}", info.title),
+            Event::Loaded { playing, .. } => format!("loaded {}", playing.info.title),
+            Event::Advanced(playing) => format!("advanced {}", playing.info.title),
             Event::LoudnessMeasured { .. } => "loudness".into(),
             other => format!("{other:?}"),
         })
@@ -65,7 +54,7 @@ fn names(events: &[Event]) -> Vec<String> {
 fn same_format_tracks_play_gapless() {
     let a = ramp_wav_custom("gapless-a.wav", RATE, 0, RATE / 2);
     let b = ramp_wav_custom("gapless-b.wav", RATE, 20_000, RATE / 2);
-    let (engine, events, capture) = engine();
+    let (engine, events, capture) = capturing_engine();
     engine.load(local(a, "A"));
     engine.send(Command::Preload(Box::new(local(b, "B"))));
     let seen = names(&until_ended(&events));
@@ -98,12 +87,12 @@ fn same_format_tracks_play_gapless() {
 fn different_rate_advances_after_reopening() {
     let a = ramp_wav_custom("rate-a.wav", RATE, 0, RATE / 4);
     let b = ramp_wav_custom("rate-b.wav", 44_100, 5_000, 44_100 / 4);
-    let (engine, events, capture) = engine();
+    let (engine, events, capture) = capturing_engine();
     engine.load(local(a, "A"));
     engine.send(Command::Preload(Box::new(local(b, "B"))));
     let seen = until_ended(&events);
     let advanced = seen.iter().find_map(|e| match e {
-        Event::Advanced { info, format, .. } => Some((info.title.clone(), format.sample_rate)),
+        Event::Advanced(playing) => Some((playing.info.title.clone(), playing.format.sample_rate)),
         _ => None,
     });
     assert_eq!(advanced, Some(("B".to_string(), 44_100)));
@@ -127,8 +116,8 @@ fn status_follows_the_gapless_switch() {
     engine.send(Command::Preload(Box::new(local(b, "B"))));
     loop {
         match events.recv_timeout(Duration::from_secs(5)).expect("event") {
-            Event::Advanced { info, .. } => {
-                assert_eq!(info.title, "B");
+            Event::Advanced(playing) => {
+                assert_eq!(playing.info.title, "B");
                 break;
             }
             ev @ (Event::Error(_) | Event::LoadFailed { .. } | Event::PreloadFailed { .. }) => {
@@ -160,14 +149,11 @@ fn loading_the_preloaded_track_reuses_it() {
     let http = MediaRequest {
         info: TrackInfo::new(TrackRef::Http(server.url.clone()), "over http"),
         input: MediaInput::Http(HttpStream {
-            url: server.url.clone(),
-            headers: vec![],
-            content_length: None,
             container_hint: Some("wav".into()),
-            expires_at: None,
+            ..HttpStream::new(server.url.as_str())
         }),
     };
-    let (engine, events, capture) = engine();
+    let (engine, events, capture) = capturing_engine();
     engine.send(Command::Preload(Box::new(http.clone())));
     // Wait until the preload opened the stream (one request), then load it.
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
@@ -189,7 +175,7 @@ fn loading_the_preloaded_track_reuses_it() {
 #[test]
 fn loudness_is_measured_for_tracks_without_gain() {
     let path = ramp_wav_custom("loud.wav", RATE, 0, 2 * RATE);
-    let (engine, events, _capture) = engine();
+    let (engine, events, _capture) = capturing_engine();
     engine.load(local(path.clone(), "untagged"));
     let measured = until_ended(&events).into_iter().find_map(|e| match e {
         Event::LoudnessMeasured { track_ref, gain } => Some((track_ref, gain)),
@@ -238,7 +224,7 @@ fn explicit_load_discards_a_foreign_preload() {
     let a = ramp_wav_custom("discard-a.wav", RATE, 0, RATE / 4);
     let b = ramp_wav_custom("discard-b.wav", RATE, 0, RATE / 4);
     let c = ramp_wav_custom("discard-c.wav", RATE, 0, RATE / 4);
-    let (engine, events, _capture) = engine();
+    let (engine, events, _capture) = capturing_engine();
     engine.load(local(a, "A"));
     engine.send(Command::Preload(Box::new(local(b, "B"))));
     // The user picks C instead: B must not follow it.

@@ -173,16 +173,16 @@ fn select_hls(items: &[Value]) -> Option<&Value> {
 }
 
 fn select_from_formats(items: &[Value]) -> Option<&Value> {
-    let mut best: Option<&Value> = None;
-    for item in items {
-        if !is_usable_format(item) {
-            continue;
-        }
-        if best.is_none_or(|current| is_better_format(item, current)) {
-            best = Some(item);
-        }
-    }
-    best
+    items
+        .iter()
+        .filter(|item| is_usable_format(item))
+        .reduce(|best, item| {
+            if is_better_format(item, best) {
+                item
+            } else {
+                best
+            }
+        })
 }
 
 fn is_usable_format(format: &Value) -> bool {

@@ -67,10 +67,7 @@ pub enum Event {
     /// The track of `Command::Load { id, .. }` plays.
     Loaded {
         id: u64,
-        info: Box<TrackInfo>,
-        format: StreamFormat,
-        duration: Option<Duration>,
-        gain_db: f32,
+        playing: Box<Playing>,
     },
     /// The track of `Command::Load { id, .. }` could not be started.
     LoadFailed {
@@ -91,12 +88,7 @@ pub enum Event {
     },
     /// The engine moved on to the preloaded track by itself (sent when its
     /// first sample is heard). The previous track ended normally.
-    Advanced {
-        info: Box<TrackInfo>,
-        format: StreamFormat,
-        duration: Option<Duration>,
-        gain_db: f32,
-    },
+    Advanced(Box<Playing>),
     /// The preloaded track could not be opened; it can still be loaded
     /// normally when the current one ends.
     PreloadFailed {
@@ -114,6 +106,16 @@ pub enum Event {
     Stopped,
     /// Playback of the current track failed; the engine moves on by itself.
     Error(String),
+}
+
+/// A track, and how it is played.
+#[derive(Clone, Debug)]
+pub struct Playing {
+    pub info: TrackInfo,
+    pub format: StreamFormat,
+    pub duration: Option<Duration>,
+    /// Normalization gain, in dB (0 = none).
+    pub gain_db: f32,
 }
 
 /// Messages to the engine thread: client commands, and the results of the
@@ -135,10 +137,7 @@ enum Msg {
 struct PendingSwitch {
     /// Ring index of the first sample of the new track.
     sample: u64,
-    info: TrackInfo,
-    format: StreamFormat,
-    duration: Option<Duration>,
-    gain_db: f32,
+    playing: Playing,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -202,10 +201,7 @@ impl Timeline {
 /// Never touched by the real-time callback.
 struct Shared {
     state: PlaybackState,
-    track: Option<TrackInfo>,
-    format: Option<StreamFormat>,
-    duration: Option<Duration>,
-    gain_db: f32,
+    playing: Option<Playing>,
     ring: Option<Arc<RingShared>>,
     timeline: Timeline,
     underruns_before: u64,
@@ -219,10 +215,7 @@ impl Shared {
     fn new() -> Self {
         Shared {
             state: PlaybackState::Stopped,
-            track: None,
-            format: None,
-            duration: None,
-            gain_db: 0.0,
+            playing: None,
             ring: None,
             timeline: Timeline::default(),
             underruns_before: 0,
@@ -232,23 +225,11 @@ impl Shared {
         }
     }
 
-    /// Like [`Self::set_ring`], but keeps the current ring if it is the same.
-    fn set_ring_if_new(&mut self, ring: Option<Arc<RingShared>>) {
-        let same = match (&self.ring, &ring) {
-            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-            (None, None) => true,
-            _ => false,
-        };
-        if !same {
-            self.set_ring(ring);
-        }
-    }
-
     /// Position of what is being heard, plus the ring counters.
     fn position(&self) -> (Duration, u64, u64) {
         use std::sync::atomic::Ordering::Relaxed;
-        match (&self.ring, &self.format) {
-            (Some(ring), Some(format)) => {
+        match (&self.ring, &self.playing) {
+            (Some(ring), Some(Playing { format, .. })) => {
                 let frame = self
                     .timeline
                     .frame_at(ring.read_total(), u64::from(format.channels));
@@ -337,15 +318,16 @@ impl Engine {
 
     pub fn status(&self) -> Status {
         let s = self.shared.lock().unwrap();
+        let playing = s.playing.as_ref();
         let (position, underruns, output_errors) = s.position();
         Status {
             state: s.state,
-            track: s.track.clone(),
-            format: s.format.clone(),
+            track: playing.map(|p| p.info.clone()),
+            format: playing.map(|p| p.format.clone()),
             position,
-            duration: s.duration,
+            duration: playing.and_then(|p| p.duration),
             volume: self.controls.volume(),
-            gain_db: s.gain_db,
+            gain_db: playing.map_or(0.0, |p| p.gain_db),
             underruns: s.underruns_before + underruns,
             output_errors: s.output_errors_before + output_errors,
         }

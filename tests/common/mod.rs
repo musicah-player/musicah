@@ -1,13 +1,19 @@
 //! Helpers shared by the integration tests: WAV fixtures and a local HTTP server.
 #![allow(dead_code)] // each test binary uses a subset
 
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
+
+use musicah::dsp::gain::Normalization;
+use musicah::engine::output::{NullOutput, Pace};
+use musicah::engine::{Command, Engine, Event};
 
 pub const RATE: u32 = 48_000;
 
@@ -58,11 +64,20 @@ pub fn ramp_wav_custom(name: &str, rate: u32, start: u32, frames: u32) -> PathBu
 
 /// Writes [`ramp_wav_bytes`] to a temporary file.
 pub fn ramp_wav(name: &str, frames: u32) -> PathBuf {
-    let dir = test_dir();
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join(name);
-    std::fs::write(&path, ramp_wav_bytes(frames)).unwrap();
-    path
+    ramp_wav_custom(name, RATE, 0, frames)
+}
+
+/// An engine whose output, always as fast as possible, ends up in the vector.
+/// Unity volume and no normalization: it must be equal to the source.
+pub fn capturing_engine() -> (Engine, Receiver<Event>, Arc<Mutex<Vec<f32>>>) {
+    let capture = Arc::new(Mutex::new(Vec::new()));
+    let output = NullOutput::new(Pace::Fast).capturing(capture.clone());
+    let (engine, events) = Engine::spawn(Box::new(output));
+    engine.send(Command::SetNormalization(Normalization {
+        enabled: false,
+        ..Default::default()
+    }));
+    (engine, events, capture)
 }
 
 /// Decoded left sample back to the frame index it encodes.
@@ -101,84 +116,129 @@ pub struct TestServer {
     pub paths: Arc<Mutex<Vec<String>>>,
 }
 
-/// Serves several files by path (query ignored; a leading `/fresh` prefix is
-/// stripped so refreshed URLs map to the same files). `url` is the base URL.
-pub fn serve_files(files: Vec<(String, Vec<u8>)>, opts: ServerOpts) -> TestServer {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    let ranges = Arc::new(Mutex::new(Vec::new()));
-    let paths = Arc::new(Mutex::new(Vec::new()));
-    let files: Arc<std::collections::HashMap<String, Vec<u8>>> =
-        Arc::new(files.into_iter().collect());
-    let count = Arc::new(AtomicUsize::new(0));
-    let (log, path_log) = (ranges.clone(), paths.clone());
-    thread::spawn(move || {
-        for conn in listener.incoming().flatten() {
-            let (files, opts, log, path_log, count) = (
-                files.clone(),
-                opts.clone(),
-                log.clone(),
-                path_log.clone(),
-                count.clone(),
-            );
-            thread::spawn(move || {
-                let _ = handle_multi(conn, &files, &opts, &log, &path_log, &count);
-            });
-        }
-    });
-    TestServer { url, ranges, paths }
+/// Serves `data` on 127.0.0.1 until the test process exits.
+pub fn serve(data: Vec<u8>, opts: ServerOpts) -> TestServer {
+    let mut server = serve_files(vec![("/track.bin".into(), data)], opts);
+    server.url.push_str("/track.bin");
+    server
 }
 
-fn handle_multi(
-    conn: TcpStream,
-    files: &std::collections::HashMap<String, Vec<u8>>,
-    opts: &ServerOpts,
-    log: &Mutex<Vec<Option<String>>>,
-    path_log: &Mutex<Vec<String>>,
-    count: &AtomicUsize,
-) -> std::io::Result<()> {
-    let mut reader = BufReader::new(conn.try_clone()?);
-    let mut request_line = String::new();
-    reader.read_line(&mut request_line)?;
-    let path = request_line
-        .split_whitespace()
-        .nth(1)
-        .unwrap_or("")
-        .to_string();
-    loop {
-        let mut line = String::new();
-        if reader.read_line(&mut line)? == 0 || line == "\r\n" {
-            break;
+/// Serves several files by path (the query is ignored). `url` is the base URL.
+pub fn serve_files(files: Vec<(String, Vec<u8>)>, opts: ServerOpts) -> TestServer {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let server = Arc::new(Server {
+        files: files.into_iter().collect(),
+        opts,
+        count: AtomicUsize::new(0),
+        ranges: Arc::default(),
+        paths: Arc::default(),
+    });
+    let test_server = TestServer {
+        url: format!("http://{}", listener.local_addr().unwrap()),
+        ranges: server.ranges.clone(),
+        paths: server.paths.clone(),
+    };
+    thread::spawn(move || {
+        for conn in listener.incoming().flatten() {
+            let server = server.clone();
+            thread::spawn(move || server.answer(conn));
         }
-    }
-    let index = count.fetch_add(1, Ordering::SeqCst);
-    log.lock().unwrap().push(None);
-    path_log.lock().unwrap().push(path.clone());
-    let mut out = conn;
-    let fresh = opts
-        .fresh_token
-        .as_deref()
-        .is_some_and(|t| path.contains(t));
-    if !fresh && (index < opts.forbid_first || opts.forbid_from.is_some_and(|n| index >= n)) {
-        out.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")?;
-        return Ok(());
-    }
-    let key = path.split('?').next().unwrap_or("");
-    let key = key.strip_prefix("/fresh").unwrap_or(key);
-    match files.get(key) {
-        Some(body) => {
-            let head = format!(
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                body.len()
+    });
+    test_server
+}
+
+struct Server {
+    files: HashMap<String, Vec<u8>>,
+    opts: ServerOpts,
+    count: AtomicUsize,
+    ranges: Arc<Mutex<Vec<Option<String>>>>,
+    paths: Arc<Mutex<Vec<String>>>,
+}
+
+impl Server {
+    fn answer(&self, conn: TcpStream) -> std::io::Result<()> {
+        let mut reader = BufReader::new(conn.try_clone()?);
+        let mut request_line = String::new();
+        reader.read_line(&mut request_line)?;
+        let path = request_line
+            .split_whitespace()
+            .nth(1)
+            .unwrap_or("")
+            .to_string();
+        let mut range = None;
+        loop {
+            let mut line = String::new();
+            if reader.read_line(&mut line)? == 0 || line == "\r\n" {
+                break;
+            }
+            if let Some((k, v)) = line.split_once(':')
+                && k.eq_ignore_ascii_case("range")
+            {
+                range = Some(v.trim().to_string());
+            }
+        }
+        let index = self.count.fetch_add(1, Ordering::SeqCst);
+        self.ranges.lock().unwrap().push(range.clone());
+        self.paths.lock().unwrap().push(path.clone());
+        let mut out = conn;
+        let opts = &self.opts;
+        let fresh = opts
+            .fresh_token
+            .as_deref()
+            .is_some_and(|t| path.contains(t));
+        if !fresh && (index < opts.forbid_first || opts.forbid_from.is_some_and(|n| index >= n)) {
+            out.write_all(
+                b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            )?;
+            return Ok(());
+        }
+        let Some(data) = self.files.get(path.split('?').next().unwrap_or("")) else {
+            return out.write_all(
+                b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
             );
-            out.write_all(head.as_bytes())?;
-            out.write_all(body)?;
+        };
+        let total = data.len();
+        let parsed = range
+            .as_deref()
+            .and_then(|r| r.strip_prefix("bytes="))
+            .and_then(|r| {
+                let (a, b) = r.split_once('-')?;
+                let a: usize = a.parse().ok()?;
+                let b: usize = if b.is_empty() {
+                    total - 1
+                } else {
+                    b.parse::<usize>().ok()?.min(total - 1)
+                };
+                Some((a, b))
+            });
+        let (head, body) = match parsed {
+            Some((a, b)) if opts.ranges => (
+                format!(
+                    "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {a}-{b}/{total}\r\nConnection: close\r\n\r\n",
+                    b - a + 1
+                ),
+                &data[a..=b],
+            ),
+            _ => (
+                format!("HTTP/1.1 200 OK\r\nContent-Length: {total}\r\nConnection: close\r\n\r\n"),
+                &data[..],
+            ),
+        };
+        out.write_all(head.as_bytes())?;
+        let limit = if index == 0 {
+            opts.cut_first_after.unwrap_or(usize::MAX)
+        } else {
+            usize::MAX
+        };
+        let body = &body[..body.len().min(limit)];
+        for chunk in body.chunks(16 * 1024) {
+            out.write_all(chunk)?;
+            if let Some(d) = opts.chunk_delay {
+                thread::sleep(d);
+            }
         }
-        None => out.write_all(
-            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-        )?,
+        out.flush()
     }
-    out.flush()
 }
 
 /// An HLS fMP4 VOD rendition (AAC, 2 s segments) made by ffmpeg, loaded in
@@ -243,115 +303,6 @@ pub fn hls_fixture(seconds: u32) -> Option<Vec<(String, Vec<u8>)>> {
     }
     let _ = std::fs::remove_dir_all(&dir);
     Some(files)
-}
-
-/// Serves `data` on 127.0.0.1 until the test process exits.
-pub fn serve(data: Vec<u8>, opts: ServerOpts) -> TestServer {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}/track.bin", listener.local_addr().unwrap());
-    let ranges = Arc::new(Mutex::new(Vec::new()));
-    let paths = Arc::new(Mutex::new(Vec::new()));
-    let data = Arc::new(data);
-    let count = Arc::new(AtomicUsize::new(0));
-    let (log, path_log) = (ranges.clone(), paths.clone());
-    thread::spawn(move || {
-        for conn in listener.incoming().flatten() {
-            let (data, opts, log, path_log, count) = (
-                data.clone(),
-                opts.clone(),
-                log.clone(),
-                path_log.clone(),
-                count.clone(),
-            );
-            thread::spawn(move || {
-                let _ = handle(conn, &data, &opts, &log, &path_log, &count);
-            });
-        }
-    });
-    TestServer { url, ranges, paths }
-}
-
-fn handle(
-    conn: TcpStream,
-    data: &[u8],
-    opts: &ServerOpts,
-    log: &Mutex<Vec<Option<String>>>,
-    path_log: &Mutex<Vec<String>>,
-    count: &AtomicUsize,
-) -> std::io::Result<()> {
-    let mut reader = BufReader::new(conn.try_clone()?);
-    let mut request_line = String::new();
-    reader.read_line(&mut request_line)?;
-    let path = request_line
-        .split_whitespace()
-        .nth(1)
-        .unwrap_or("")
-        .to_string();
-    let mut range = None;
-    loop {
-        let mut line = String::new();
-        if reader.read_line(&mut line)? == 0 || line == "\r\n" {
-            break;
-        }
-        if let Some((k, v)) = line.split_once(':')
-            && k.eq_ignore_ascii_case("range")
-        {
-            range = Some(v.trim().to_string());
-        }
-    }
-    let index = count.fetch_add(1, Ordering::SeqCst);
-    log.lock().unwrap().push(range.clone());
-    path_log.lock().unwrap().push(path.clone());
-    let mut out = conn;
-    let fresh = opts
-        .fresh_token
-        .as_deref()
-        .is_some_and(|t| path.contains(t));
-    if !fresh && (index < opts.forbid_first || opts.forbid_from.is_some_and(|n| index >= n)) {
-        out.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")?;
-        return Ok(());
-    }
-    let total = data.len();
-    let parsed = range
-        .as_deref()
-        .and_then(|r| r.strip_prefix("bytes="))
-        .and_then(|r| {
-            let (a, b) = r.split_once('-')?;
-            let a: usize = a.parse().ok()?;
-            let b: usize = if b.is_empty() {
-                total - 1
-            } else {
-                b.parse::<usize>().ok()?.min(total - 1)
-            };
-            Some((a, b))
-        });
-    let (head, body) = match parsed {
-        Some((a, b)) if opts.ranges => (
-            format!(
-                "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {a}-{b}/{total}\r\nConnection: close\r\n\r\n",
-                b - a + 1
-            ),
-            &data[a..=b],
-        ),
-        _ => (
-            format!("HTTP/1.1 200 OK\r\nContent-Length: {total}\r\nConnection: close\r\n\r\n"),
-            data,
-        ),
-    };
-    out.write_all(head.as_bytes())?;
-    let limit = if index == 0 {
-        opts.cut_first_after.unwrap_or(usize::MAX)
-    } else {
-        usize::MAX
-    };
-    let body = &body[..body.len().min(limit)];
-    for chunk in body.chunks(16 * 1024) {
-        out.write_all(chunk)?;
-        if let Some(d) = opts.chunk_delay {
-            thread::sleep(d);
-        }
-    }
-    out.flush()
 }
 
 /// Noise, so that it does not compress; `None` without ffmpeg.

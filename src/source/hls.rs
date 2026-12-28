@@ -254,18 +254,14 @@ fn fetch_all(
 /// from `#EXTINF`. An expired URL gives [`Error::StreamExpired`].
 pub fn open(stream: &HttpStream) -> Result<(Cursor<Vec<u8>>, Duration)> {
     let agent = agent();
-    let text = get(&agent, &stream.url, &stream.headers, 4 * 1024 * 1024).map_err(Error::from)?;
+    let text = get(&agent, &stream.url, &stream.headers, 4 * 1024 * 1024)?;
     let text =
         String::from_utf8(text).map_err(|_| Error::Media("HLS playlist is not UTF-8".into()))?;
     let playlist = parse_playlist(&text, &stream.url)?;
     let mut urls = Vec::with_capacity(playlist.segments.len() + 1);
     urls.push(playlist.init);
     urls.extend(playlist.segments);
-    let parts = fetch_all(&agent, &urls, &stream.headers).map_err(Error::from)?;
-    let mut data = Vec::with_capacity(parts.iter().map(Vec::len).sum());
-    for part in parts {
-        data.extend_from_slice(&part);
-    }
+    let data = fetch_all(&agent, &urls, &stream.headers)?.concat();
     Ok((Cursor::new(data), playlist.duration))
 }
 

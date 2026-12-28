@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use super::ring::SampleReader;
+use crate::dsp::gain;
 
 /// Length of the volume/pause ramp, in seconds (avoids clicks).
 const RAMP_SECONDS: f32 = 0.010;
@@ -148,13 +149,7 @@ impl Renderer {
 
     fn apply_gain(&mut self, samples: &mut [f32], target: f32) {
         if self.gain == target {
-            // Exact unity is left untouched (bit-transparent path).
-            if target != 1.0 {
-                for s in samples.iter_mut() {
-                    *s *= target;
-                }
-            }
-            return;
+            return gain::apply(samples, target);
         }
         for frame in samples.chunks_exact_mut(self.channels) {
             if self.gain < target {
@@ -169,45 +164,22 @@ impl Renderer {
     }
 
     fn publish_meters(&self, samples: &[f32]) {
-        if samples.is_empty() || self.channels == 0 {
-            self.controls.set_meters(0.0, 0.0, 0.0);
-            return;
-        }
         let frames = samples.len() / self.channels;
         if frames == 0 {
             self.controls.set_meters(0.0, 0.0, 0.0);
             return;
         }
-        let mut sum_l = 0.0f32;
-        let mut sum_r = 0.0f32;
-        let mut peak = 0.0f32;
-        if self.channels == 1 {
-            for &s in samples {
-                let a = s.abs();
-                if a > peak {
-                    peak = a;
-                }
-                sum_l += s * s;
+        let right = usize::from(self.channels > 1);
+        let (mut sum_l, mut sum_r, mut peak) = (0.0f32, 0.0f32, 0.0f32);
+        for frame in samples.chunks_exact(self.channels) {
+            sum_l += frame[0] * frame[0];
+            sum_r += frame[right] * frame[right];
+            for s in frame {
+                peak = peak.max(s.abs());
             }
-            let rms = (sum_l / frames as f32).sqrt();
-            self.controls.set_meters(rms, rms, peak);
-        } else {
-            for frame in samples.chunks_exact(self.channels) {
-                let l = frame[0];
-                let r = frame[1];
-                sum_l += l * l;
-                sum_r += r * r;
-                for &s in frame {
-                    let a = s.abs();
-                    if a > peak {
-                        peak = a;
-                    }
-                }
-            }
-            let inv = 1.0 / frames as f32;
-            self.controls
-                .set_meters((sum_l * inv).sqrt(), (sum_r * inv).sqrt(), peak);
         }
+        let rms = |sum: f32| (sum / frames as f32).sqrt();
+        self.controls.set_meters(rms(sum_l), rms(sum_r), peak);
     }
 }
 
