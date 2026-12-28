@@ -822,6 +822,22 @@ impl AppState {
         self.main_selected = self.main_selected.min(self.main_len().saturating_sub(1));
     }
 
+    /// Selects the row of `track_ref` closest to the current selection, if any.
+    pub fn select_nearest(&mut self, track_ref: &TrackRef) {
+        let MainView::TrackList { rows, .. } = &self.main_view else {
+            return;
+        };
+        let selected = self.main_selected;
+        if let Some((index, _)) = rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| row.info.track_ref == *track_ref)
+            .min_by_key(|(index, _)| index.abs_diff(selected))
+        {
+            self.main_selected = index;
+        }
+    }
+
     pub fn can_go_back(&self) -> bool {
         !self.nav_stack.is_empty()
     }

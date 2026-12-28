@@ -7,6 +7,7 @@
 use crate::catalog::{ArtistPage, ArtistSummary};
 use crate::i18n;
 use crate::library::{Library, PlaylistSummary};
+use crate::logging;
 
 use super::state::{
     AlbumListKind, AlbumSummary, AppState, ArtistListKind, MainView, TrackListKind, TrackRow,
@@ -66,13 +67,14 @@ fn favorite_rows(library: &Library, state: &mut AppState) -> Option<Vec<TrackRow
 
 pub(super) fn load_saved_albums_view(library: &Library, state: &mut AppState) {
     let t = i18n::text(state.language);
-    if let Ok(albums) = library.list_saved_albums() {
-        let summaries = albums
-            .into_iter()
-            .map(|info| AlbumSummary { info, tracks: None })
-            .collect();
-        state.show_albums(t.nav_saved_albums, AlbumListKind::Saved, summaries);
+    if let Ok(albums) = saved_album_summaries(library) {
+        state.show_albums(t.nav_saved_albums, AlbumListKind::Saved, albums);
     }
+}
+
+fn saved_album_summaries(library: &Library) -> crate::Result<Vec<AlbumSummary>> {
+    let albums = library.list_saved_albums()?;
+    Ok(albums.into_iter().map(|info| AlbumSummary { info, tracks: None }).collect())
 }
 
 pub(super) fn load_library_artists_view(library: &Library, state: &mut AppState) {
@@ -202,6 +204,46 @@ pub(super) fn open_playlist_view(
         TrackListKind::Playlist { id: playlist.id },
         rows,
     );
+    Ok(())
+}
+
+/// Returns to the previous view. What comes from the library is read again:
+/// it may have changed while the view was in the history.
+pub(super) fn go_back(library: &Library, state: &mut AppState) {
+    if !state.pop_view() {
+        return;
+    }
+    let result = match &state.main_view {
+        MainView::TrackList { kind: TrackListKind::Playlist { .. }, .. } => {
+            let selected = state.selected_row().map(|row| row.info.track_ref.clone());
+            refresh_playlist_view(library, state).map(|()| {
+                if let Some(track_ref) = selected {
+                    state.select_nearest(&track_ref);
+                }
+            })
+        }
+        MainView::TrackList { kind: TrackListKind::Favorites, .. } => {
+            refresh_favorites_view(library, state);
+            Ok(())
+        }
+        MainView::TrackList { kind: TrackListKind::LocalFiles, .. } => {
+            refresh_local_files_view(library, state);
+            Ok(())
+        }
+        MainView::AlbumList { kind: AlbumListKind::Saved, .. } => {
+            refresh_saved_albums_view(library, state)
+        }
+        _ => Ok(()),
+    };
+    if let Err(err) = result {
+        logging::warn("library", &format!("cannot refresh the view: {err}"));
+    }
+}
+
+fn refresh_saved_albums_view(library: &Library, state: &mut AppState) -> crate::Result<()> {
+    let t = i18n::text(state.language);
+    let albums = saved_album_summaries(library)?;
+    state.refresh_view(MainView::album_list(t.nav_saved_albums, AlbumListKind::Saved, albums));
     Ok(())
 }
 

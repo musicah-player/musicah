@@ -768,8 +768,16 @@ impl Library {
         Ok(())
     }
 
-    /// Remove a 0-based playlist position and compact the remaining positions.
-    pub fn remove_playlist_position(&self, playlist_id: i64, position: usize) -> Result<bool> {
+    /// Remove the entry at a 0-based playlist position and compact the
+    /// remaining positions. Returns `false`, changing nothing, when the entry
+    /// there is not `expected`.
+    pub fn remove_playlist_entry(
+        &self,
+        playlist_id: i64,
+        position: usize,
+        expected: &TrackRef,
+    ) -> Result<bool> {
+        let (source_kind, ref_value) = track_ref_parts(expected);
         let position = i64::try_from(position).map_err(|_| {
             Error::Io(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -780,8 +788,9 @@ impl Library {
         let tx = self.conn.unchecked_transaction()?;
         let deleted = tx.execute(
             "DELETE FROM playlist_tracks \
-             WHERE playlist_id = ?1 AND position = ?2",
-            params![playlist_id, position],
+             WHERE playlist_id = ?1 AND position = ?2 AND track_id = \
+                 (SELECT id FROM tracks WHERE source_kind = ?3 AND ref_value = ?4)",
+            params![playlist_id, position, source_kind, ref_value],
         )?;
         if deleted == 0 {
             tx.commit()?;
@@ -982,6 +991,7 @@ fn table_has_column(conn: &Connection, table: &str, column: &str) -> Result<bool
 }
 
 fn upsert_track_conn(conn: &Connection, info: &TrackInfo, overwrite_title: bool) -> Result<i64> {
+    let overwrite_title = overwrite_title && !info.has_placeholder_title();
     let (source_kind, ref_value) = track_ref_parts(&info.track_ref);
     let now = now_nanos();
     let duration_nanos = info
@@ -1535,7 +1545,7 @@ mod tests {
         assert!(entries[0].1.favorited_at.is_some());
         assert!(entries[1].1.favorited_at.is_none());
 
-        assert!(library.remove_playlist_position(id, 0).expect("remove"));
+        assert!(library.remove_playlist_entry(id, 0, &a.track_ref).expect("remove"));
         let positions: Vec<usize> = library
             .list_playlist_entries(id)
             .expect("entries")
@@ -1592,7 +1602,7 @@ mod tests {
 
         assert!(
             library
-                .remove_playlist_position(id, 1)
+                .remove_playlist_entry(id, 1, &second.track_ref)
                 .expect("remove middle")
         );
         assert_eq!(
@@ -1601,13 +1611,18 @@ mod tests {
         );
         assert!(
             !library
-                .remove_playlist_position(id, 99)
+                .remove_playlist_entry(id, 99, &first.track_ref)
                 .expect("remove missing")
         );
         assert!(
             library
-                .remove_playlist_position(id, 0)
+                .remove_playlist_entry(id, 0, &first.track_ref)
                 .expect("remove first")
+        );
+        assert!(
+            !library
+                .remove_playlist_entry(id, 0, &second.track_ref)
+                .expect("remove another track")
         );
 
         let positions: Vec<i64> = library
@@ -1924,5 +1939,20 @@ mod tests {
         assert_eq!(deftones_tracks.len(), 2);
         let deftones_albums = library.list_albums_by_artist("deftones").expect("albums by artist");
         assert_eq!(deftones_albums.len(), 1);
+    }
+
+    #[test]
+    fn a_placeholder_title_never_replaces_a_real_one() {
+        let library = Library::open_in_memory().expect("open");
+        let track_ref = TrackRef::YouTube("dQw4w9WgXcQ".into());
+        library
+            .upsert_track(&TrackInfo::new(track_ref.clone(), "Real title"))
+            .expect("upsert");
+        let id = library.create_playlist("Imported").expect("create");
+        library
+            .add_track_to_playlist(id, &TrackInfo::new(track_ref.clone(), "YouTube dQw4w9WgXcQ"))
+            .expect("add");
+        let stored = library.get_track(&track_ref).expect("get").expect("track");
+        assert_eq!(stored.info.title, "Real title");
     }
 }

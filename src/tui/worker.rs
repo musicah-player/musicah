@@ -810,7 +810,7 @@ fn merge_local_track_info(
 fn merge_track_info(existing: &TrackInfo, resolved: &TrackInfo) -> TrackInfo {
     TrackInfo {
         track_ref: existing.track_ref.clone(),
-        title: if existing.title.is_empty() {
+        title: if existing.has_placeholder_title() {
             resolved.title.clone()
         } else {
             existing.title.clone()
@@ -872,11 +872,7 @@ fn resolve_import_entries(
                 track_ref,
                 title_hint,
             } => {
-                let title = title_hint.unwrap_or_else(|| match &track_ref {
-                    TrackRef::YouTube(id) => format!("YouTube {id}"),
-                    TrackRef::SoundCloud(url) | TrackRef::Http(url) => url.clone(),
-                    TrackRef::Local(p) => p.display().to_string(),
-                });
+                let title = title_hint.unwrap_or_else(|| track_ref.placeholder_title());
                 tracks.push(TrackInfo::new(track_ref, title));
             }
             PlaylistEntry::SearchQuery { query, artist, title } => {

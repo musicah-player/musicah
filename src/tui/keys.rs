@@ -25,7 +25,7 @@ use super::state::{
 };
 use super::ui::CoverProtocols;
 use super::views::{
-    load_favorites_view, load_library_artists_view, load_local_files_view, load_most_played_view,
+    go_back, load_favorites_view, load_library_artists_view, load_local_files_view, load_most_played_view,
     load_recently_played_view, load_saved_albums_view, open_library_artist_view,
     open_playlist_view, playlist_is_visible, playlist_title, refresh_favorites_view,
     refresh_playlist_view, reload_playlists,
@@ -119,6 +119,7 @@ fn handle_global_key(key: KeyEvent, state: &mut AppState, ctx: &mut KeyCtx<'_>) 
         KeyCode::Char('z') => {
             let next = !state.queue.shuffle();
             state.queue.set_shuffle(next);
+            state.queue_selected = state.queue.current_index().unwrap_or(0);
             let label = if next { t.on } else { t.off };
             set_toast(state, ctx.toast_until, format!("{}: {label}", t.toast_shuffle));
         }
@@ -152,7 +153,7 @@ fn handle_list_key(key: KeyEvent, state: &mut AppState, ctx: &mut KeyCtx<'_>) {
                 if state.clear_view_filter() {
                     set_toast(state, ctx.toast_until, t.toast_filter_cleared);
                 } else {
-                    state.pop_view();
+                    go_back(ctx.library, state);
                 }
             }
         }
@@ -568,14 +569,14 @@ pub(super) fn toggle_album_saved(
     let t = i18n::text(state.language);
     let MainView::TrackList {
         kind: TrackListKind::Album(album),
-        rows,
+        all_rows,
         ..
     } = &mut state.main_view
     else {
         return;
     };
     let new_saved = !album.saved;
-    let tracks: Vec<TrackInfo> = rows.iter().map(|r| r.info.clone()).collect();
+    let tracks: Vec<TrackInfo> = all_rows.iter().map(|r| r.info.clone()).collect();
     let mut updated = album.clone();
     updated.saved = new_saved;
     let result = library
@@ -650,7 +651,7 @@ pub(super) fn remove_selected_playlist_entry(
     else {
         return;
     };
-    match library.remove_playlist_position(pid, position) {
+    match library.remove_playlist_entry(pid, position, &info.track_ref) {
         Ok(true) => {
             reload_playlists(library, state);
             if let Err(err) = refresh_playlist_view(library, state) {
@@ -1911,5 +1912,56 @@ mod tests {
         assert_eq!(state.playlists.len(), 1);
         assert_eq!(state.playlists[0].track_count, 1);
         assert_eq!(state.toast.as_deref(), Some("Added to \"Fresh\": A"));
+    }
+
+    #[test]
+    fn saving_a_filtered_album_keeps_all_its_tracks() {
+        let (mut state, library) = setup();
+        let album = AlbumInfo {
+            id: "ytm:album".into(),
+            title: "Album".into(),
+            artist: None,
+            year: None,
+            cover: None,
+            saved: false,
+        };
+        let tracks = vec![yt("aaaaaaaaaaa", "One"), yt("bbbbbbbbbbb", "Two")];
+        state.enter_album(album.clone(), tracks);
+        state.view_filter = "two".into();
+        state.apply_view_transform();
+        assert_eq!(state.main_len(), 1);
+
+        toggle_album_saved(&mut state, &library, &mut None);
+
+        let (_, stored) = library.get_album(&album.id).unwrap().expect("album");
+        assert_eq!(stored.len(), 2);
+    }
+
+    #[test]
+    fn going_back_after_an_undo_shows_the_playlist_as_stored() {
+        let (mut state, library) = setup();
+        let id = library.create_playlist("Mix").unwrap();
+        for (vid, title) in [("aaaaaaaaaaa", "A"), ("bbbbbbbbbbb", "B"), ("ccccccccccc", "C")] {
+            library.add_track_to_playlist(id, &yt(vid, title)).unwrap();
+        }
+        reload_playlists(&library, &mut state);
+        let pl = state.playlists[0].clone();
+        open_playlist_view(&library, &mut state, &pl).unwrap();
+        state.pane = Pane::Main;
+
+        remove_selected_playlist_entry(&mut state, &library, &mut None);
+        state.push_view(MainView::track_list("Album", TrackListKind::Results, Vec::new()));
+        undo_last(&mut state, &library, &mut None);
+        go_back(&library, &mut state);
+        assert_eq!(state.selected_row().unwrap().info.title, "B", "same row as before");
+        remove_selected_playlist_entry(&mut state, &library, &mut None);
+
+        let left: Vec<String> = library
+            .list_playlist_tracks(id)
+            .unwrap()
+            .into_iter()
+            .map(|t| t.info.title)
+            .collect();
+        assert_eq!(left, ["A", "C"]);
     }
 }
