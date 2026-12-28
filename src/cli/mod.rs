@@ -1,11 +1,4 @@
-//! Minimal interactive command-line player.
-//!
-//! Usage: `musicah play <file | URL | search words>` (or without `play`).
-//! Local files get their tags (and ReplayGain/R128) read; YouTube and
-//! SoundCloud URLs and free-text queries are resolved through `yt-dlp`, and
-//! an expired stream URL is renewed in the background. While playing, the
-//! keyboard controls pause, seek and volume; the technical line is refreshed
-//! a few times per second from the public engine status.
+//! The commands of `musicah`. Without any, the terminal interface opens.
 
 mod args;
 mod download;

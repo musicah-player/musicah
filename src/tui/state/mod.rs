@@ -1,7 +1,6 @@
-//! Pure TUI state machine (nav, tracks, album view, search, overlays, help).
+//! What the interface shows: views, selection, queue and open windows.
 //!
-//! Kept free of terminal I/O and threads so navigation and transitions are
-//! unit-tested directly without a real TTY.
+//! No terminal and no threads here, so that every change can be tested.
 
 mod activity;
 mod navigation;

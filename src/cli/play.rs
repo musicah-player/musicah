@@ -1,4 +1,7 @@
 //! `musicah play`: one track, without the interface.
+//!
+//! The target is a file, a link or words to search for. The keyboard controls
+//! pause, seek and volume; a line with the technical details is kept up to date.
 
 use std::io::{self, IsTerminal};
 use std::path::Path;
