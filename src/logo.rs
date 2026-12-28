@@ -6,7 +6,7 @@ use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 
 /// Logo used unless `logo` in `config.toml` names another one.
-pub const DEFAULT: &str = "shadow";
+pub const DEFAULT: &str = "sources";
 
 /// Cells between the left edges of two notes.
 const NOTE_STEP: usize = 5;
