@@ -30,7 +30,7 @@ sha2 = { version = "0.11.3", default-features = false }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 cpal = { version = "0.18.2", features = ["pipewire"] }
-zbus = { version = "6.6.0", default-features = false, features = ["default-rt", "service"] }
+zbus = { version = "6.9.0", default-features = false, features = ["default-rt", "service"] }
 zruntime = { version = "0.2.5", default-features = false, features = ["event"] }
 
 # Windows has no system SQLite and Opus.
