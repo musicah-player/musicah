@@ -1,7 +1,7 @@
 //! What each job does.
 
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
@@ -11,51 +11,48 @@ use crate::config::SearchSource;
 use crate::import::{self, PlaylistEntry};
 use crate::library::Library;
 use crate::logging;
-use crate::source::scan;
+use crate::source::StreamRefresh;
+use crate::source::scan::{self, ScanReport};
 use crate::source::tags;
 use crate::source::ytdlp::YtDlp;
-use crate::track_details;
+use crate::track_details::{self, TrackDetails};
 use crate::tui::state::{ArtistSection, SearchMode};
-use crate::types::{TrackInfo, TrackRef};
+use crate::types::{MediaRequest, TrackInfo, TrackRef};
 
 use super::lookup::{artist_search_queries, pick_album, pick_artist};
 use super::resolve::{lock, resolve_for_play};
 use super::{ArtistMore, Cache, DetailsCache, Job, JobResult, NotFoundKind, Reply, Request};
 
-/// Sends back the results of one job.
-pub(super) struct Replies<'a> {
-    pub(super) tx: &'a Sender<Reply>,
-    pub(super) activity: u64,
+/// Runs the jobs of one thread.
+pub(super) struct JobRunner {
+    pub(super) db_path: PathBuf,
+    pub(super) ytdlp: YtDlp,
+    pub(super) catalog: Catalog,
+    pub(super) cache: Cache,
+    pub(super) details_cache: DetailsCache,
+    pub(super) latest_play_generation: Arc<AtomicU64>,
 }
 
-impl Replies<'_> {
-    /// Nobody listens any more while the program closes: not an error.
-    pub(super) fn send(&self, result: JobResult) {
-        let _ = self.tx.send(Reply {
-            activity: self.activity,
-            result,
-        });
+impl JobRunner {
+    /// Works until told to stop.
+    pub(super) fn run(&self, requests: &Receiver<Request>, replies: &Sender<Reply>) {
+        while let Ok(Request { activity, job }) = requests.recv() {
+            if matches!(job, Job::Shutdown) {
+                break;
+            }
+            if let Some(result) = self.perform(job) {
+                // Nobody listens any more while the program closes: not an error.
+                let _ = replies.send(Reply { activity, result });
+            }
+        }
     }
-}
 
-pub(super) fn run_worker(
-    library_path: PathBuf,
-    rx: Receiver<Request>,
-    replies: Sender<Reply>,
-    cache: Cache,
-    details_cache: DetailsCache,
-    latest_play_generation: Arc<AtomicU64>,
-) {
-    let ytdlp = YtDlp::default();
-    let catalog = Catalog::default();
-
-    while let Ok(Request { activity, job }) = rx.recv() {
-        let tx = Replies {
-            tx: &replies,
-            activity,
-        };
-        match job {
-            Job::Shutdown => break,
+    /// `None` when there is nothing to tell, such as for a track that is no
+    /// longer wanted.
+    fn perform(&self, job: Job) -> Option<JobResult> {
+        let failed = |what: &str, err: crate::Error| JobResult::Error(format!("{what}: {err}"));
+        Some(match job {
+            Job::Shutdown => return None,
             Job::ResolveAndPlay {
                 generation,
                 track,
@@ -63,49 +60,32 @@ pub(super) fn run_worker(
                 force_refresh,
                 use_fallback_format,
             } => {
-                if latest_play_generation.load(Ordering::Acquire) != generation {
-                    continue;
+                if !self.is_wanted(generation) {
+                    return None;
                 }
-                match resolve_for_play(
-                    &track,
-                    local_override.as_deref(),
-                    force_refresh,
-                    use_fallback_format,
-                    &ytdlp,
-                    &cache,
-                ) {
-                    Ok(request) => {
-                        tx.send(JobResult::Resolved {
-                            generation,
-                            request: Box::new(request),
-                        });
-                    }
-                    Err(err) => {
-                        logging::warn("worker", &format!("resolve failed: {err}"));
-                        tx.send(JobResult::ResolveError {
-                            generation,
-                            error: err,
-                        });
+                let override_path = local_override.as_deref();
+                match self.resolve(&track, override_path, force_refresh, use_fallback_format) {
+                    Ok(request) => JobResult::Resolved {
+                        generation,
+                        request: Box::new(request),
+                    },
+                    Err(error) => {
+                        logging::warn("worker", &format!("resolve failed: {error}"));
+                        JobResult::ResolveError { generation, error }
                     }
                 }
             }
             Job::PreResolve {
                 track,
                 local_override,
-            } => match resolve_for_play(
-                &track,
-                local_override.as_deref(),
-                false,
-                false,
-                &ytdlp,
-                &cache,
-            ) {
-                Ok(request) => {
-                    tx.send(JobResult::PreResolved {
-                        request: Box::new(request),
-                    });
+            } => match self.resolve(&track, local_override.as_deref(), false, false) {
+                Ok(request) => JobResult::PreResolved {
+                    request: Box::new(request),
+                },
+                Err(err) => {
+                    logging::warn("worker", &format!("pre-resolve failed: {err}"));
+                    return None;
                 }
-                Err(err) => logging::warn("worker", &format!("pre-resolve failed: {err}")),
             },
             Job::RefreshExpired {
                 generation,
@@ -113,29 +93,22 @@ pub(super) fn run_worker(
                 refresh,
                 max_attempts,
             } => {
-                let wanted = || latest_play_generation.load(Ordering::Acquire) == generation;
-                lock(&cache).remove(&track_ref);
-                let result = ytdlp
-                    .renew(&track_ref, &refresh, max_attempts, wanted)
-                    .map(|resolved| drop(lock(&cache).insert(track_ref, resolved)));
-                if wanted() {
-                    tx.send(JobResult::Refreshed(result));
+                let result = self.renew(generation, track_ref, &refresh, max_attempts);
+                if !self.is_wanted(generation) {
+                    return None;
                 }
+                JobResult::Refreshed(result)
             }
             Job::SearchBest {
                 query,
                 local_tracks,
-            } => match catalog.search_best(&query, &local_tracks, 25) {
-                Ok(tracks) => {
-                    tx.send(JobResult::SongsFound {
-                        mode: SearchMode::BestAll,
-                        query,
-                        tracks,
-                    });
-                }
-                Err(err) => {
-                    tx.send(JobResult::Error(format!("search failed: {err}")));
-                }
+            } => match self.catalog.search_best(&query, &local_tracks, 25) {
+                Ok(tracks) => JobResult::SongsFound {
+                    mode: SearchMode::BestAll,
+                    query,
+                    tracks,
+                },
+                Err(err) => failed("search failed", err),
             },
             Job::SearchSongs { query, mode } => {
                 let source = match mode {
@@ -145,55 +118,27 @@ pub(super) fn run_worker(
                     SearchMode::BestAll
                     | SearchMode::YouTubeMusicAlbums
                     | SearchMode::YouTubeMusicArtists
-                    | SearchMode::Library => {
-                        continue;
-                    }
+                    | SearchMode::Library => return None,
                 };
-                match catalog.search_songs(source, &query, 20) {
-                    Ok(tracks) => {
-                        tx.send(JobResult::SongsFound {
-                            mode,
-                            query,
-                            tracks,
-                        });
-                    }
-                    Err(err) => {
-                        tx.send(JobResult::Error(format!("search failed: {err}")));
-                    }
+                match self.catalog.search_songs(source, &query, 20) {
+                    Ok(tracks) => JobResult::SongsFound {
+                        mode,
+                        query,
+                        tracks,
+                    },
+                    Err(err) => failed("search failed", err),
                 }
             }
-            Job::SearchAlbums { query } => match catalog.search_ytm_albums_fast(&query, 12) {
-                Ok(albums) => {
-                    tx.send(JobResult::AlbumListFound { query, albums });
-                }
-                Err(err) => {
-                    tx.send(JobResult::Error(format!("album search failed: {err}")));
-                }
+            Job::SearchAlbums { query } => match self.catalog.search_ytm_albums_fast(&query, 12) {
+                Ok(albums) => JobResult::AlbumListFound { query, albums },
+                Err(err) => failed("album search failed", err),
             },
-            Job::FetchAlbum { browse_id } => match catalog.fetch_ytm_album(&browse_id) {
-                Ok(album) => {
-                    tx.send(JobResult::AlbumFetched(album));
-                }
-                Err(err) => {
-                    tx.send(JobResult::Error(format!("album fetch failed: {err}")));
-                }
+            Job::SearchArtists { query } => match self.catalog.search_ytm_artists(&query, 20) {
+                Ok(artists) => JobResult::ArtistListFound { query, artists },
+                Err(err) => failed("artist search failed", err),
             },
-            Job::SearchArtists { query } => match catalog.search_ytm_artists(&query, 20) {
-                Ok(artists) => {
-                    tx.send(JobResult::ArtistListFound { query, artists });
-                }
-                Err(err) => {
-                    tx.send(JobResult::Error(format!("artist search failed: {err}")));
-                }
-            },
-            Job::FetchArtist { browse_id } => match catalog.fetch_ytm_artist(&browse_id) {
-                Ok(page) => {
-                    tx.send(JobResult::ArtistFetched(Box::new(page)));
-                }
-                Err(err) => {
-                    tx.send(JobResult::Error(format!("artist fetch failed: {err}")));
-                }
-            },
+            Job::FetchAlbum { browse_id } => self.fetch_album(&browse_id),
+            Job::FetchArtist { browse_id } => self.fetch_artist(&browse_id),
             Job::FetchArtistMore {
                 artist_id,
                 artist_name,
@@ -202,139 +147,171 @@ pub(super) fn run_worker(
             } => {
                 let fallback = Some(artist_name.as_str());
                 let more = match section {
-                    ArtistSection::TopSongs => catalog
+                    ArtistSection::TopSongs => self
+                        .catalog
                         .fetch_ytm_artist_more_songs(&more, fallback)
                         .map(ArtistMore::Songs),
-                    ArtistSection::Albums | ArtistSection::Singles => catalog
+                    ArtistSection::Albums | ArtistSection::Singles => self
+                        .catalog
                         .fetch_ytm_artist_more_albums(&more, fallback)
                         .map(ArtistMore::Albums),
                 };
-                let more = more.map_err(|err| format!("artist expand failed: {err}"));
-                tx.send(JobResult::ArtistMoreFetched {
+                JobResult::ArtistMoreFetched {
                     artist_id,
                     section,
-                    more,
-                });
+                    more: more.map_err(|err| format!("artist expand failed: {err}")),
+                }
             }
             Job::FetchAlbumForQueue {
                 album,
                 play_next,
                 shuffle_play,
-            } => match catalog.fetch_ytm_album(&album.id) {
+            } => match self.catalog.fetch_ytm_album(&album.id) {
                 Ok(mut full) => {
                     full.album.saved = album.saved;
-                    tx.send(JobResult::AlbumForQueue {
+                    JobResult::AlbumForQueue {
                         full,
                         play_next,
                         shuffle_play,
-                    });
-                }
-                Err(err) => {
-                    tx.send(JobResult::Error(format!("album fetch failed: {err}")));
-                }
-            },
-            Job::GoToArtist { name } => {
-                let mut failure = None;
-                let found = artist_search_queries(&name).into_iter().find_map(|q| {
-                    let artists = catalog.search_ytm_artists(&q, 8);
-                    let artists = artists.map_err(|err| failure = Some(err)).ok()?;
-                    pick_artist(&artists, &name).cloned()
-                });
-                tx.send(match found {
-                    None if let Some(err) = failure => {
-                        JobResult::Error(format!("artist search failed: {err}"))
                     }
-                    None => JobResult::NotFound(NotFoundKind::Artist),
-                    Some(artist) => match catalog.fetch_ytm_artist(&artist.id) {
-                        Ok(page) => JobResult::ArtistFetched(Box::new(page)),
-                        Err(err) => JobResult::Error(format!("artist fetch failed: {err}")),
-                    },
-                });
-            }
-            Job::GoToAlbum { title, artist } => {
-                let query = match &artist {
-                    Some(a) => format!("{title} {a}"),
-                    None => title.clone(),
-                };
-                let found = catalog
-                    .search_ytm_albums_fast(&query, 10)
-                    .map(|albums| pick_album(&albums, &title, artist.as_deref()).cloned());
-                tx.send(match found {
-                    Err(err) => JobResult::Error(format!("album search failed: {err}")),
-                    Ok(None) => JobResult::NotFound(NotFoundKind::Album),
-                    Ok(Some(album)) => match catalog.fetch_ytm_album(&album.id) {
-                        Ok(full) => JobResult::AlbumFetched(full),
-                        Err(err) => JobResult::Error(format!("album fetch failed: {err}")),
-                    },
-                });
-            }
-            Job::FetchTrackDetails { track_ref } => {
-                let cached = details_cache
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .get(&track_ref)
-                    .cloned();
-                let details = match cached {
-                    Some(d) => Ok(d),
-                    None => match track_details::fetch_details(&track_ref) {
-                        Ok(d) => {
-                            details_cache
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner())
-                                .insert(track_ref.clone(), d.clone());
-                            Ok(d)
-                        }
-                        Err(err) => Err(err.to_string()),
-                    },
-                };
-                tx.send(JobResult::TrackDetailsFetched { track_ref, details });
-            }
-            Job::ScanLocal { dir } => {
-                let scanned = scan::scan_dir(&dir).and_then(|report| {
-                    Library::open(&library_path)?
-                        .record_scan(&report.tracks, &report.untagged_refs)?;
-                    Ok(report)
-                });
-                tx.send(match scanned {
-                    Ok(report) => JobResult::LocalScanned {
-                        tracks: report.tracks.len(),
-                        errors: report.errors.len(),
-                    },
-                    Err(err) => JobResult::Error(format!("scan failed: {err}")),
-                });
-            }
+                }
+                Err(err) => failed("album fetch failed", err),
+            },
+            Job::GoToArtist { name } => self.go_to_artist(&name),
+            Job::GoToAlbum { title, artist } => self.go_to_album(&title, artist.as_deref()),
+            Job::FetchTrackDetails { track_ref } => JobResult::TrackDetailsFetched {
+                details: self.track_details(&track_ref),
+                track_ref,
+            },
+            Job::ScanLocal { dir } => match self.scan(&dir) {
+                Ok(report) => JobResult::LocalScanned {
+                    tracks: report.tracks.len(),
+                    errors: report.errors.len(),
+                },
+                Err(err) => failed("scan failed", err),
+            },
             Job::ImportPlaylist {
                 path,
                 default_source,
-            } => {
-                let name = path
-                    .file_stem()
-                    .map(|s| s.to_string_lossy().into_owned())
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or_else(|| "Imported".to_string());
-                let imported = import::parse_playlist_file(&path).and_then(|entries| {
-                    let ImportedTracks {
-                        tracks,
-                        untagged,
-                        skipped,
-                    } = resolve_import_entries(entries, |query| {
-                        catalog.search_songs(default_source, query, 1)
-                    })?;
-                    let id =
-                        Library::open(&library_path)?.import_playlist(&name, &tracks, &untagged)?;
-                    Ok((id, tracks.len(), skipped))
-                });
-                tx.send(match imported {
-                    Ok((id, tracks, skipped)) => JobResult::PlaylistImported {
-                        id,
-                        name,
-                        tracks,
-                        skipped,
-                    },
-                    Err(err) => JobResult::Error(format!("playlist import failed: {err}")),
-                });
-            }
+            } => self
+                .import_playlist(&path, default_source)
+                .unwrap_or_else(|err| failed("playlist import failed", err)),
+        })
+    }
+
+    /// Whether the user still waits for the track with this number.
+    fn is_wanted(&self, generation: u64) -> bool {
+        self.latest_play_generation.load(Ordering::Acquire) == generation
+    }
+
+    fn resolve(
+        &self,
+        track: &TrackInfo,
+        local_override: Option<&Path>,
+        force_refresh: bool,
+        use_fallback_format: bool,
+    ) -> crate::Result<MediaRequest> {
+        resolve_for_play(
+            track,
+            local_override,
+            force_refresh,
+            use_fallback_format,
+            &self.ytdlp,
+            &self.cache,
+        )
+    }
+
+    fn renew(
+        &self,
+        generation: u64,
+        track_ref: TrackRef,
+        refresh: &StreamRefresh,
+        max_attempts: u32,
+    ) -> crate::Result<()> {
+        lock(&self.cache).remove(&track_ref);
+        let wanted = || self.is_wanted(generation);
+        let resolved = self
+            .ytdlp
+            .renew(&track_ref, refresh, max_attempts, wanted)?;
+        lock(&self.cache).insert(track_ref, resolved);
+        Ok(())
+    }
+
+    fn fetch_album(&self, browse_id: &str) -> JobResult {
+        match self.catalog.fetch_ytm_album(browse_id) {
+            Ok(album) => JobResult::AlbumFetched(album),
+            Err(err) => JobResult::Error(format!("album fetch failed: {err}")),
         }
+    }
+
+    fn fetch_artist(&self, browse_id: &str) -> JobResult {
+        match self.catalog.fetch_ytm_artist(browse_id) {
+            Ok(page) => JobResult::ArtistFetched(Box::new(page)),
+            Err(err) => JobResult::Error(format!("artist fetch failed: {err}")),
+        }
+    }
+
+    fn go_to_artist(&self, name: &str) -> JobResult {
+        let mut failure = None;
+        let found = artist_search_queries(name).into_iter().find_map(|q| {
+            let artists = self.catalog.search_ytm_artists(&q, 8);
+            let artists = artists.map_err(|err| failure = Some(err)).ok()?;
+            pick_artist(&artists, name).cloned()
+        });
+        match (found, failure) {
+            (Some(artist), _) => self.fetch_artist(&artist.id),
+            (None, Some(err)) => JobResult::Error(format!("artist search failed: {err}")),
+            (None, None) => JobResult::NotFound(NotFoundKind::Artist),
+        }
+    }
+
+    fn go_to_album(&self, title: &str, artist: Option<&str>) -> JobResult {
+        let query = match artist {
+            Some(artist) => format!("{title} {artist}"),
+            None => title.to_string(),
+        };
+        match self.catalog.search_ytm_albums_fast(&query, 10) {
+            Ok(albums) => match pick_album(&albums, title, artist) {
+                Some(album) => self.fetch_album(&album.id),
+                None => JobResult::NotFound(NotFoundKind::Album),
+            },
+            Err(err) => JobResult::Error(format!("album search failed: {err}")),
+        }
+    }
+
+    fn track_details(&self, track_ref: &TrackRef) -> Result<TrackDetails, String> {
+        let cache = || self.details_cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(details) = cache().get(track_ref) {
+            return Ok(details.clone());
+        }
+        let details = track_details::fetch_details(track_ref).map_err(|err| err.to_string())?;
+        cache().insert(track_ref.clone(), details.clone());
+        Ok(details)
+    }
+
+    fn scan(&self, dir: &Path) -> crate::Result<ScanReport> {
+        let report = scan::scan_dir(dir)?;
+        Library::open(&self.db_path)?.record_scan(&report.tracks, &report.untagged_refs)?;
+        Ok(report)
+    }
+
+    fn import_playlist(&self, path: &Path, source: SearchSource) -> crate::Result<JobResult> {
+        let name = path
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "Imported".to_string());
+        let entries = import::parse_playlist_file(path)?;
+        let found =
+            resolve_import_entries(entries, |query| self.catalog.search_songs(source, query, 1))?;
+        let library = Library::open(&self.db_path)?;
+        let id = library.import_playlist(&name, &found.tracks, &found.untagged)?;
+        Ok(JobResult::PlaylistImported {
+            id,
+            name,
+            tracks: found.tracks.len(),
+            skipped: found.skipped,
+        })
     }
 }
 

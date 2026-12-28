@@ -22,16 +22,16 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 
-use crate::catalog::{AlbumWithTracks, ArtistMoreRef, ArtistPage, ArtistSummary};
+use crate::catalog::{AlbumWithTracks, ArtistMoreRef, ArtistPage, ArtistSummary, Catalog};
 use crate::config::SearchSource;
 use crate::library::AlbumInfo;
 use crate::source::StreamRefresh;
-use crate::source::ytdlp::ResolvedTrack;
+use crate::source::ytdlp::{ResolvedTrack, YtDlp};
 use crate::track_details::TrackDetails;
 use crate::tui::state::{ArtistSection, SearchMode};
 use crate::types::{MediaRequest, TrackInfo, TrackRef};
 
-use jobs::run_worker;
+use jobs::JobRunner;
 use resolve::lock;
 
 /// Requests sent from the TUI loop to the background worker.
@@ -240,8 +240,8 @@ pub struct Worker {
 }
 
 impl Worker {
-    /// `library_path` is the database that scans and imports write to.
-    pub fn spawn(library_path: &Path) -> Self {
+    /// `db_path` is the library that scans and imports write to.
+    pub fn spawn(db_path: &Path) -> Self {
         let (res_tx, res_rx) = mpsc::channel();
         let cache: Cache = Arc::default();
         let details_cache: DetailsCache = Arc::default();
@@ -249,25 +249,18 @@ impl Worker {
         let mut threads = Vec::new();
         let mut queue = |name: &str| {
             let (job_tx, job_rx) = mpsc::channel();
-            let (library_path, res_tx, cache, details_cache, latest_gen) = (
-                library_path.to_path_buf(),
-                res_tx.clone(),
-                cache.clone(),
-                details_cache.clone(),
-                latest_play_generation.clone(),
-            );
+            let replies = res_tx.clone();
+            let runner = JobRunner {
+                db_path: db_path.to_path_buf(),
+                ytdlp: YtDlp::default(),
+                catalog: Catalog::default(),
+                cache: cache.clone(),
+                details_cache: details_cache.clone(),
+                latest_play_generation: latest_play_generation.clone(),
+            };
             let thread = thread::Builder::new()
                 .name(name.into())
-                .spawn(move || {
-                    run_worker(
-                        library_path,
-                        job_rx,
-                        res_tx,
-                        cache,
-                        details_cache,
-                        latest_gen,
-                    )
-                })
+                .spawn(move || runner.run(&job_rx, &replies))
                 .expect("spawn tui worker");
             threads.push(thread);
             job_tx
