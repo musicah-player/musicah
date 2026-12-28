@@ -118,23 +118,27 @@ impl Queue {
 
     /// Enables or disables shuffle with an explicit seed.
     ///
-    /// Enabling keeps the currently playing track at its current position and
-    /// shuffles the remaining tracks. Disabling restores the original order
-    /// while keeping `current_index` on the same playing track.
+    /// Enabling moves the current track to the front and shuffles all the
+    /// others after it, so that each of them still gets its turn. Disabling
+    /// restores the original order around the same current track.
     pub fn set_shuffle_with_seed(&mut self, enabled: bool, seed: u64) {
         if enabled {
             if !self.shuffle {
                 self.shuffle = true;
-                self.shuffle_remaining(seed);
+                self.shuffle_after_current(seed);
             }
             return;
         }
 
         if self.shuffle {
             let current_id = self.current.and_then(|index| self.ids.get(index).copied());
+            let resume_id = self.resume_at.and_then(|index| self.ids.get(index).copied());
             self.items.clone_from(&self.original);
             self.ids.clone_from(&self.original_ids);
-            self.current = current_id.and_then(|id| self.ids.iter().position(|&item| item == id));
+            self.current = current_id.and_then(|id| self.position_of(id));
+            if let Some(id) = resume_id {
+                self.resume_at = self.position_of(id);
+            }
             self.shuffle = false;
         }
     }
@@ -493,41 +497,38 @@ impl Queue {
         }
     }
 
+    fn position_of(&self, id: u64) -> Option<usize> {
+        self.ids.iter().position(|&item| item == id)
+    }
+
     fn allocate_id(&mut self) -> u64 {
         let id = self.next_id;
         self.next_id = self.next_id.wrapping_add(1);
         id
     }
 
-    /// Shuffles everything except the currently playing track.
-    fn shuffle_remaining(&mut self, seed: u64) {
-        if self.items.len() < 2 {
-            return;
+    /// Moves the current track to the front and shuffles the rest behind it.
+    fn shuffle_after_current(&mut self, seed: u64) {
+        let mut rest = 0;
+        if let Some(current) = self.current.filter(|&index| index < self.items.len()) {
+            self.items[..=current].rotate_right(1);
+            self.ids[..=current].rotate_right(1);
+            self.current = Some(0);
+            rest = 1;
+        } else if self.resume_at.is_some() {
+            self.resume_at = Some(0);
         }
 
-        let keep = self.current.filter(|&index| index < self.items.len());
-        let slots: Vec<usize> = (0..self.items.len())
-            .filter(|&index| Some(index) != keep)
-            .collect();
-        let mut pairs: Vec<(u64, TrackInfo)> = slots
-            .iter()
-            .map(|&index| (self.ids[index], self.items[index].clone()))
-            .collect();
-        let before: Vec<u64> = pairs.iter().map(|(id, _)| *id).collect();
+        let before = self.ids[rest..].to_vec();
+        // The same seed gives the same permutation, so ids follow their items.
+        shuffle_slice(&mut self.items[rest..], seed);
+        shuffle_slice(&mut self.ids[rest..], seed);
 
-        shuffle_slice(&mut pairs, seed);
-
-        // For tiny queues a seeded shuffle can be the identity permutation.
-        // Rotating guarantees that enabling shuffle actually reorders the
-        // remaining tracks, while staying fully deterministic.
-        let after: Vec<u64> = pairs.iter().map(|(id, _)| *id).collect();
-        if pairs.len() > 1 && before == after {
-            pairs.rotate_left(1);
-        }
-
-        for (slot, (id, track)) in slots.into_iter().zip(pairs) {
-            self.ids[slot] = id;
-            self.items[slot] = track;
+        // In a tiny queue the shuffle may change nothing: rotate, so that
+        // turning it on always has a visible effect.
+        if before.len() > 1 && self.ids[rest..] == before {
+            self.items[rest..].rotate_left(1);
+            self.ids[rest..].rotate_left(1);
         }
     }
 }
@@ -700,7 +701,7 @@ mod tests {
         queue.set_shuffle_with_seed(true, 42);
         assert!(queue.shuffle());
         assert_eq!(queue.current().unwrap(), &playing);
-        assert_eq!(queue.current_index(), Some(2));
+        assert_eq!(queue.current_index(), Some(0));
         assert_ne!(queue.items(), original.as_slice());
 
         // The same seed produces the same order.
@@ -892,5 +893,49 @@ mod tests {
         assert_eq!(restored.current(), None);
         restored.set_shuffle(false);
         assert_eq!(restored.len(), 4);
+    }
+
+    /// Plays the queue to its end and returns the titles in playback order.
+    fn play_through(queue: &mut Queue) -> Vec<String> {
+        let mut played: Vec<String> = queue.current().map(|t| t.title.clone()).into_iter().collect();
+        while let Some(next) = queue.advance_auto() {
+            played.push(next.title.clone());
+        }
+        played
+    }
+
+    #[test]
+    fn shuffled_queue_plays_every_track_once() {
+        let names = ["a", "b", "c", "d", "e", "f", "g"];
+        for seed in 0..50 {
+            let mut queue = Queue::new();
+            queue.set_tracks_shuffled_with_seed(tracks(&names), seed);
+            let mut played = play_through(&mut queue);
+            played.sort();
+            assert_eq!(played, names, "seed {seed}");
+        }
+    }
+
+    #[test]
+    fn enabling_shuffle_midway_still_reaches_the_other_tracks() {
+        let names = ["a", "b", "c", "d", "e"];
+        let mut queue = Queue::new();
+        queue.set_tracks(tracks(&names), 3);
+        queue.set_shuffle_with_seed(true, 7);
+        let mut played = play_through(&mut queue);
+        assert_eq!(played[0], "d", "the playing track is not interrupted");
+        played.sort();
+        assert_eq!(played, names);
+    }
+
+    #[test]
+    fn shuffle_off_after_removing_the_playing_track_keeps_what_comes_next() {
+        let mut queue = Queue::new();
+        queue.set_tracks(tracks(&["a", "b", "c", "d", "e"]), 0);
+        queue.set_shuffle_with_seed(true, 3);
+        queue.remove_keep_playing(0);
+        let next = queue.peek_next().unwrap().title.clone();
+        queue.set_shuffle(false);
+        assert_eq!(queue.peek_next().unwrap().title, next);
     }
 }
