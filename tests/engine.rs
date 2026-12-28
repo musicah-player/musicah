@@ -1,7 +1,7 @@
 //! Engine integration tests on the null output (no sound card needed).
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -162,11 +162,19 @@ fn missing_file_reports_an_error() {
 #[derive(Clone, Default)]
 struct ManualOutput {
     streams: Arc<Mutex<Vec<(Renderer, Arc<RingShared>)>>>,
+    running: Arc<AtomicBool>,
 }
 
-struct ManualStream;
+struct ManualStream {
+    running: Arc<AtomicBool>,
+}
 
-impl OutputStream for ManualStream {}
+impl OutputStream for ManualStream {
+    fn set_running(&self, running: bool) -> musicah::Result<()> {
+        self.running.store(running, Ordering::SeqCst);
+        Ok(())
+    }
+}
 
 impl OutputBackend for ManualOutput {
     fn open(
@@ -176,7 +184,10 @@ impl OutputBackend for ManualOutput {
         shared: Arc<RingShared>,
     ) -> musicah::Result<Box<dyn OutputStream>> {
         self.streams.lock().unwrap().push((renderer, shared));
-        Ok(Box::new(ManualStream))
+        self.running.store(true, Ordering::SeqCst);
+        Ok(Box::new(ManualStream {
+            running: self.running.clone(),
+        }))
     }
 
     fn describe(&self) -> String {
@@ -220,6 +231,35 @@ fn a_seek_in_the_last_instants_does_not_move_the_next_track() {
 }
 
 #[test]
+fn the_output_rests_during_a_long_pause_and_wakes_at_the_next_command() {
+    let output = ManualOutput::default();
+    let running = || output.running.load(Ordering::SeqCst);
+    let wait_until_running_is = |wanted: bool| {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while running() != wanted {
+            assert!(Instant::now() < deadline, "still {}", running());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    let (engine, events) = Engine::spawn(Box::new(output.clone()));
+    engine.load(request(ramp_wav("rest.wav", 2 * RATE), GainInfo::default()));
+    wait_for(&events, "Loaded", |e| matches!(e, Event::Loaded { .. }));
+    engine.send(Command::Pause);
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(running(), "a short pause does not stop it");
+    wait_until_running_is(false);
+
+    engine.send(Command::Seek(Duration::from_secs(1)));
+    wait_for(&events, "Seeked", |e| matches!(e, Event::Seeked(_)));
+    assert!(running());
+    wait_until_running_is(false);
+
+    engine.send(Command::Play);
+    wait_until_running_is(true);
+    assert_eq!(engine.status().state, PlaybackState::Playing);
+}
+
+#[test]
 fn playback_resumes_on_a_new_output_when_the_device_is_lost() {
     let output = ManualOutput::default();
     let (engine, events) = Engine::spawn(Box::new(output.clone()));
@@ -249,7 +289,9 @@ impl OutputBackend for DeadOutput {
     ) -> musicah::Result<Box<dyn OutputStream>> {
         self.opened.fetch_add(1, Ordering::SeqCst);
         shared.set_output_lost();
-        Ok(Box::new(ManualStream))
+        Ok(Box::new(ManualStream {
+            running: Arc::default(),
+        }))
     }
 
     fn describe(&self) -> String {

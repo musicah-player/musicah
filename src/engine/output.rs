@@ -39,8 +39,11 @@ pub trait OutputBackend: Send {
     fn describe(&self) -> String;
 }
 
-/// A running output stream; dropping it stops playback.
-pub trait OutputStream {}
+/// An output stream, running from the start; dropping it stops playback.
+pub trait OutputStream {
+    /// Stops asking for audio, so that the sound card can sleep, or starts again.
+    fn set_running(&self, running: bool) -> Result<()>;
+}
 
 // ---------------------------------------------------------------------------
 // cpal
@@ -106,11 +109,12 @@ impl Default for CpalOutput {
     }
 }
 
-struct CpalStream {
-    _stream: cpal::Stream,
+impl OutputStream for cpal::Stream {
+    fn set_running(&self, running: bool) -> Result<()> {
+        let changed = if running { self.play() } else { self.pause() };
+        changed.map_err(|e| Error::Output(e.to_string()))
+    }
 }
-
-impl OutputStream for CpalStream {}
 
 impl OutputBackend for CpalOutput {
     fn open(
@@ -148,8 +152,8 @@ impl OutputBackend for CpalOutput {
                 None,
             )
             .map_err(|e| Error::Output(e.to_string()))?;
-        stream.play().map_err(|e| Error::Output(e.to_string()))?;
-        Ok(Box::new(CpalStream { _stream: stream }))
+        stream.set_running(true)?;
+        Ok(Box::new(stream))
     }
 
     fn describe(&self) -> String {
@@ -329,7 +333,11 @@ struct NullStream {
     thread: Option<JoinHandle<()>>,
 }
 
-impl OutputStream for NullStream {}
+impl OutputStream for NullStream {
+    fn set_running(&self, _running: bool) -> Result<()> {
+        Ok(())
+    }
+}
 
 impl Drop for NullStream {
     fn drop(&mut self) {

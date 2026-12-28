@@ -28,6 +28,7 @@ use super::{Command, Event, Msg, PendingSwitch, PlaybackState, RING_DURATION, Sh
 use crate::dsp::gain::{self, Normalization};
 use crate::dsp::loudness::LoudnessMeter;
 use crate::error::{Error, Result};
+use crate::logging;
 use crate::source::{self, NetSource, StreamRefresh};
 use crate::types::{GainOrigin, MediaRequest, StreamFormat, TrackInfo, TrackRef};
 
@@ -37,6 +38,8 @@ const RING_POLL: Duration = Duration::from_millis(40);
 const IDLE_POLL: Duration = Duration::from_millis(500);
 /// Wait while the last samples of a track are being played.
 const DRAIN_POLL: Duration = Duration::from_millis(20);
+/// A pause longer than this also stops the output stream.
+const REST_AFTER: Duration = Duration::from_secs(3);
 /// Network inputs: bytes that must be buffered ahead before decoding, so a
 /// stall becomes an interruptible wait instead of a blocked read.
 const NET_READY_BYTES: u64 = 64 * 1024;
@@ -154,11 +157,32 @@ pub(super) fn open_track(request: MediaRequest) -> Result<OpenedTrack> {
 }
 
 struct Output {
-    _stream: Box<dyn OutputStream>,
+    stream: Box<dyn OutputStream>,
+    running: bool,
     writer: SampleWriter,
     ring: Arc<RingShared>,
     spec: StreamSpec,
     opened_at: Instant,
+    last_used: Instant,
+}
+
+impl Output {
+    fn set_running(&mut self, running: bool) {
+        if self.running == running {
+            return;
+        }
+        self.running = running;
+        if let Err(e) = self.stream.set_running(running) {
+            logging::warn("engine", &format!("output stream: {e}"));
+            self.ring.set_output_lost();
+        }
+    }
+
+    /// Wakes the stream, if a long pause had stopped it.
+    fn wake(&mut self) {
+        self.last_used = Instant::now();
+        self.set_running(true);
+    }
 }
 
 /// The track being decoded.
@@ -377,6 +401,7 @@ pub(super) fn run(
             }
         }
         if let Next::Wait(timeout) = player.step() {
+            let timeout = player.rest(timeout);
             match inbox_rx.recv_timeout(timeout) {
                 Ok(Msg::Cmd(Command::Shutdown)) | Err(RecvTimeoutError::Disconnected) => {
                     return player.stop(false);
@@ -398,6 +423,10 @@ impl Player {
     }
 
     fn handle(&mut self, msg: Msg) {
+        // Even a seek during a pause needs it, to drop the samples in the ring.
+        if let Some(out) = &mut self.output {
+            out.wake();
+        }
         let cmd = match msg {
             Msg::Cmd(cmd) => cmd,
             Msg::Opened { token, result } => return self.opened(token, result),
@@ -432,6 +461,20 @@ impl Player {
             }
             Command::Shutdown => unreachable!("handled by the loop"),
         }
+    }
+
+    /// During a pause there is nothing to do until the next command: waits
+    /// longer than `timeout`, and after a while stops the output too.
+    fn rest(&mut self, timeout: Duration) -> Duration {
+        if !self.controls.paused() {
+            return timeout;
+        }
+        if let Some(out) = &mut self.output
+            && out.last_used.elapsed() >= REST_AFTER
+        {
+            out.set_running(false);
+        }
+        timeout.max(IDLE_POLL)
     }
 
     fn set_paused(&mut self, paused: bool) {
@@ -687,11 +730,13 @@ impl Player {
         let renderer = Renderer::new(reader, self.controls.clone(), spec.sample_rate);
         let stream = self.backend.open(spec, renderer, ring.clone())?;
         self.output = Some(Output {
-            _stream: stream,
+            stream,
+            running: true,
             writer,
             ring,
             spec,
             opened_at: Instant::now(),
+            last_used: Instant::now(),
         });
         Ok(())
     }
