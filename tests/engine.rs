@@ -1,6 +1,7 @@
 //! Engine integration tests on the null output (no sound card needed).
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -24,8 +25,8 @@ fn request(path: PathBuf, gain: GainInfo) -> MediaRequest {
 fn wait_for(events: &Receiver<Event>, what: &str, pred: impl Fn(&Event) -> bool) -> Event {
     loop {
         match events.recv_timeout(Duration::from_secs(10)) {
-            Ok(Event::Error(e) | Event::LoadFailed { message: e, .. }) => panic!("engine error while waiting for {what}: {e}"),
             Ok(ev) if pred(&ev) => return ev,
+            Ok(Event::Error(e) | Event::LoadFailed { message: e, .. }) => panic!("engine error while waiting for {what}: {e}"),
             Ok(_) => {}
             Err(e) => panic!("timeout waiting for {what}: {e}"),
         }
@@ -154,7 +155,7 @@ impl OutputBackend for ManualOutput {
 }
 
 #[test]
-fn seeking_before_a_gapless_switch_is_heard_still_reports_it() {
+fn a_seek_in_the_last_instants_does_not_move_the_next_track() {
     let output = ManualOutput::default();
     let (engine, events) = Engine::spawn(Box::new(output.clone()));
     let first = ramp_wav("switch-a.wav", RATE / 20); // fits in the ring
@@ -170,11 +171,12 @@ fn seeking_before_a_gapless_switch_is_heard_still_reports_it() {
         std::thread::sleep(Duration::from_millis(5));
     }
     engine.send(Command::Seek(Duration::from_millis(500)));
-    let event = wait_for(&events, "Advanced or Seeked", |e| {
-        matches!(e, Event::Advanced { .. } | Event::Seeked(_))
-    });
-    assert!(matches!(event, Event::Advanced { .. }), "{event:?}");
-    assert_eq!(engine.status().track.unwrap().track_ref, TrackRef::Local(second));
+    let mut heard = vec![0.0; RATE as usize / 5];
+    output.streams.lock().unwrap()[0].0.render(&mut heard);
+    wait_for(&events, "Advanced", |e| matches!(e, Event::Advanced { .. }));
+    let status = engine.status();
+    assert_eq!(status.track.unwrap().track_ref, TrackRef::Local(second));
+    assert!(status.position < Duration::from_millis(100), "{:?}", status.position);
 }
 
 #[test]
@@ -191,4 +193,61 @@ fn playback_resumes_on_a_new_output_when_the_device_is_lost() {
     let status = engine.status();
     assert_eq!(status.state, PlaybackState::Playing);
     assert_eq!(status.position, Duration::from_secs(1), "from where it was");
+}
+
+/// Output that opens and dies at once, or that cannot even be opened.
+struct DeadOutput {
+    opened: Arc<AtomicUsize>,
+}
+
+impl OutputBackend for DeadOutput {
+    fn open(
+        &mut self,
+        _spec: StreamSpec,
+        _renderer: Renderer,
+        shared: Arc<RingShared>,
+    ) -> musicah::Result<Box<dyn OutputStream>> {
+        self.opened.fetch_add(1, Ordering::SeqCst);
+        shared.set_output_lost();
+        Ok(Box::new(ManualStream))
+    }
+
+    fn describe(&self) -> String {
+        "dead".into()
+    }
+}
+
+#[test]
+fn an_output_that_dies_at_once_is_given_up() {
+    let opened = Arc::new(AtomicUsize::new(0));
+    let (engine, events) = Engine::spawn(Box::new(DeadOutput { opened: opened.clone() }));
+    engine.load(request(ramp_wav("dead.wav", 2 * RATE), GainInfo::default()));
+    wait_for(&events, "Error", |e| matches!(e, Event::Error(_)));
+    assert!(opened.load(Ordering::SeqCst) < 10, "opened {opened:?} times");
+    assert_eq!(engine.status().state, PlaybackState::Stopped);
+}
+
+#[test]
+fn a_seek_without_an_output_is_remembered() {
+    let output = ManualOutput::default();
+    let (engine, events) = Engine::spawn(Box::new(output.clone()));
+    engine.load(request(ramp_wav("lost-seek.wav", 3 * RATE), GainInfo::default()));
+    wait_for(&events, "Loaded", |e| matches!(e, Event::Loaded { .. }));
+    // Lost right after opening: the next attempt waits a moment.
+    output.streams.lock().unwrap()[0].1.set_output_lost();
+    std::thread::sleep(Duration::from_millis(250));
+    engine.send(Command::Seek(Duration::from_secs(2)));
+    wait_for(&events, "Seeked", |e| matches!(e, Event::Seeked(_)));
+    assert_eq!(engine.status().position, Duration::from_secs(2));
+}
+
+#[test]
+fn absurd_formats_are_refused() {
+    let path = ramp_wav("absurd.wav", RATE);
+    let mut wav = std::fs::read(&path).unwrap();
+    wav[24..28].copy_from_slice(&u32::MAX.to_le_bytes());
+    std::fs::write(&path, wav).unwrap();
+    let (engine, events, _capture) = engine_with_capture();
+    engine.load(request(path, GainInfo::default()));
+    wait_for(&events, "LoadFailed", |e| matches!(e, Event::LoadFailed { .. }));
 }

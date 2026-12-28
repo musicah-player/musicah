@@ -65,6 +65,8 @@ pub enum Event {
     LoadFailed { id: u64, message: String },
     /// Seek done; the position is the one requested (sample-accurate).
     Seeked(Duration),
+    /// The track cannot be moved there. It goes on, if it still can.
+    SeekFailed(String),
     /// The stream URL of `track_ref` expired. Playback continues from the
     /// buffer and then waits: resolve the track again and call
     /// `refresh.refresh(new_stream)` (from any thread) to resume at the same
@@ -86,13 +88,17 @@ pub enum Event {
     Error(String),
 }
 
-/// Messages to the engine thread: client commands, and tracks opened by the
+/// Messages to the engine thread: client commands, and the results of the
 /// background threads (so that a finished one wakes the engine at once).
 enum Msg {
     Cmd(Command),
     Opened {
         token: u64,
         result: std::result::Result<Box<decoder::OpenedTrack>, String>,
+    },
+    Sought {
+        token: u64,
+        outcome: decoder::SeekOutcome,
     },
 }
 

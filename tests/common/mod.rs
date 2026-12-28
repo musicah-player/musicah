@@ -268,3 +268,13 @@ fn handle(
     }
     out.flush()
 }
+
+/// Noise, so that it does not compress; `None` without ffmpeg.
+pub fn noise_flac(seconds: u32) -> Option<Vec<u8>> {
+    let source = format!("anoisesrc=d={seconds}:r=48000");
+    let output = std::process::Command::new("ffmpeg")
+        .args(["-loglevel", "error", "-f", "lavfi", "-i", &source, "-ac", "2", "-f", "flac", "-"])
+        .output()
+        .ok()?;
+    output.status.success().then_some(output.stdout)
+}

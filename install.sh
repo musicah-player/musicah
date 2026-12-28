@@ -171,6 +171,9 @@ main() {
     [ -z "$glibc" ] || fail "$E_GLIBC $glibc"
     missing=$(printf '%s\n' "$libs" | awk '/=> not found/ { print $1 }' | sort -u | tr '\n' ' ')
     [ -z "$missing" ] || fail "$E_LIBS $missing"
+    # Any other mismatch, in the words of the system.
+    problem=$(printf '%s\n' "$libs" | grep 'not found' | head -n 1)
+    [ -z "$problem" ] || fail "$E_LIBS $problem"
     ok "$T_LIBS"
   fi
 

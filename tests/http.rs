@@ -7,9 +7,9 @@ use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use common::{RATE, ServerOpts, frame_of, pattern, ramp_wav_bytes, serve};
+use common::{RATE, ServerOpts, frame_of, noise_flac, pattern, ramp_wav_bytes, serve};
 use musicah::engine::output::{NullOutput, Pace};
-use musicah::engine::{Command, Engine, Event};
+use musicah::engine::{Command, Engine, Event, PlaybackState};
 use musicah::source::http::{self, BLOCK_SIZE, NetError, REQUEST_MAX, StreamRefresh};
 use musicah::types::{HttpStream, MediaInput, MediaRequest, TrackInfo, TrackRef};
 
@@ -277,4 +277,90 @@ fn impossible_ranges_are_refused() {
         "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-99/10\r\nContent-Length: 0\r\n\r\n",
     );
     assert!(http::open(&stream(&url)).is_err());
+}
+
+#[test]
+fn addresses_refused_again_and_again_end_the_track() {
+    let opts = ServerOpts { forbid_from: Some(1), ..ranged() };
+    let server = serve(ramp_wav_bytes(30 * RATE), opts);
+    let (engine, events) = Engine::spawn(Box::new(NullOutput::new(Pace::Fast)));
+    let mut request = http_request(&server.url);
+    if let MediaInput::Http(s) = &mut request.input {
+        s.container_hint = Some("wav".into());
+    }
+    engine.load(request);
+    let (mut renewals, mut failed) = (0, false);
+    loop {
+        match events.recv_timeout(Duration::from_secs(10)).expect("engine event") {
+            Event::StreamExpired { refresh, .. } => {
+                renewals += 1;
+                assert!(renewals < 10, "it never ends");
+                refresh.refresh(stream(&server.url));
+            }
+            Event::Error(_) => failed = true,
+            Event::Ended => break,
+            _ => {}
+        }
+    }
+    assert!(failed);
+}
+
+/// Serves only the first `good` bytes of `data`: what comes after never
+/// arrives.
+fn stalling_server(data: Vec<u8>, good: usize) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/a.flac", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        let mut open = Vec::new();
+        for mut socket in listener.incoming().flatten() {
+            let mut head = [0; 4096];
+            let read = socket.read(&mut head).unwrap_or(0);
+            let head = String::from_utf8_lossy(&head[..read]).to_lowercase();
+            let range = head.split("bytes=").nth(1).and_then(|rest| rest.lines().next()).unwrap();
+            let (start, end) = range.trim().split_once('-').unwrap();
+            let start: usize = start.parse().unwrap();
+            let end = end.parse::<usize>().unwrap().min(data.len() - 1);
+            let head = format!(
+                "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {start}-{end}/{}\r\nContent-Length: {}\r\n\r\n",
+                data.len(),
+                end - start + 1
+            );
+            let _ = socket.write_all(head.as_bytes());
+            if start < good {
+                let _ = socket.write_all(&data[start..(end + 1).min(good)]);
+            }
+            open.push(socket);
+        }
+    });
+    url
+}
+
+#[test]
+fn seeking_where_nothing_arrives_does_not_block_the_engine() {
+    let Some(flac) = noise_flac(60) else {
+        eprintln!("skipped: ffmpeg not available");
+        return;
+    };
+    let (engine, events) = Engine::spawn(Box::new(NullOutput::new(Pace::Realtime)));
+    let mut request = http_request(&stalling_server(flac, 1_000_000));
+    if let MediaInput::Http(s) = &mut request.input {
+        s.container_hint = Some("flac".into());
+    }
+    engine.load(request);
+    loop {
+        if let Event::Loaded { .. } = events.recv_timeout(Duration::from_secs(5)).unwrap() {
+            break;
+        }
+    }
+    engine.send(Command::Seek(Duration::from_secs(40)));
+    std::thread::sleep(Duration::from_millis(100));
+    engine.send(Command::Pause);
+    engine.send(Command::SetVolume(0.5));
+    std::thread::sleep(Duration::from_millis(100));
+    let status = engine.status();
+    assert_eq!((status.state, status.volume), (PlaybackState::Paused, 0.5));
+    assert!(events.try_recv().is_err(), "the seek cannot be over");
+
+    engine.send(Command::Stop);
+    assert!(matches!(events.recv_timeout(Duration::from_secs(1)), Ok(Event::Stopped)));
 }

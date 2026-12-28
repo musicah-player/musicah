@@ -459,7 +459,7 @@ fn run_download(args: DownloadArgs) -> ExitCode {
     };
 
     let ytdlp = YtDlp::for_download();
-    let target = classify(&args.target, Path::exists);
+    let target = classify(&args.target, Path::is_file);
     prepare_tools(&target, &config);
 
     let outcome = match target {
@@ -498,7 +498,7 @@ fn run_download(args: DownloadArgs) -> ExitCode {
             let results = match catalog.search_songs(config.default_source, &query, 1) {
                 Ok(r) => r,
                 Err(err) => {
-                    eprintln!("error: {err}");
+                    print_error(&err);
                     return ExitCode::FAILURE;
                 }
             };
@@ -525,7 +525,7 @@ fn run_download(args: DownloadArgs) -> ExitCode {
     let outcome = match outcome {
         Ok(o) => o,
         Err(err) => {
-            eprintln!("error: {err}");
+            print_error(&err);
             return ExitCode::FAILURE;
         }
     };
@@ -559,12 +559,12 @@ fn is_http_url(target: &str) -> bool {
 fn play(args: PlayArgs) -> ExitCode {
     let config = load_config();
     let ytdlp = YtDlp::default();
-    let target = classify(&args.target, Path::exists);
+    let target = classify(&args.target, Path::is_file);
     prepare_tools(&target, &config);
     let prepared = match prepare(target, &config, &ytdlp) {
         Ok(prepared) => prepared,
         Err(err) => {
-            eprintln!("error: {err}");
+            print_error(&err);
             return ExitCode::FAILURE;
         }
     };
@@ -637,7 +637,7 @@ fn play(args: PlayArgs) -> ExitCode {
             },
             Ok(Event::Error(message)) => {
                 restore_raw(&mut raw, interactive);
-                eprintln!("error: {message}");
+                print_error(&message);
                 return ExitCode::FAILURE;
             }
             Ok(Event::LoadFailed { message, .. }) => {
@@ -671,22 +671,21 @@ fn play(args: PlayArgs) -> ExitCode {
                         }
                         Err((err, used)) => {
                             restore_raw(&mut raw, interactive);
-                            eprintln!(
-                                "error: could not play track after {used} attempts: {err}"
-                            );
+                            print_error(&format!("could not play track after {used} attempts: {err}"));
                             return ExitCode::FAILURE;
                         }
                     }
                 }
                 restore_raw(&mut raw, interactive);
                 if attempts_used > 1 {
-                    eprintln!(
-                        "error: could not play track after {attempts_used} attempts: {message}"
-                    );
+                    print_error(&format!("could not play track after {attempts_used} attempts: {message}"));
                 } else {
-                    eprintln!("error: {message}");
+                    print_error(&message);
                 }
                 return ExitCode::FAILURE;
+            }
+            Ok(Event::SeekFailed(message)) => {
+                write_line(interactive, &format!("cannot move there: {message}"));
             }
             // The CLI plays one track and never preloads.
             Ok(Event::Seeked(_) | Event::Advanced { .. } | Event::PreloadFailed { .. } | Event::LoudnessMeasured { .. })
@@ -801,14 +800,14 @@ fn change_volume(engine: &Engine, delta: i32) {
     engine.send(Command::SetVolume(volume));
 }
 
-/// Seek target clamped to `0..=duration` when the duration is known.
+/// Seek target inside the track: its last second always plays.
 fn seek_target(position: Duration, delta_seconds: i64, duration: Option<Duration>) -> Duration {
     let target = if delta_seconds >= 0 {
         position.saturating_add(Duration::from_secs(delta_seconds as u64))
     } else {
         position.saturating_sub(Duration::from_secs(delta_seconds.unsigned_abs()))
     };
-    duration.map_or(target, |max| target.min(max))
+    duration.map_or(target, |total| target.min(total.saturating_sub(Duration::from_secs(1))))
 }
 
 /// Volume step through integer percentages so 100% is exactly `1.0f32`.
@@ -837,7 +836,7 @@ fn format_track(info: &TrackInfo) -> String {
         line.push_str(" · ");
         line.push_str(album);
     }
-    line
+    printable(&line).replace('\n', " ")
 }
 
 fn state_icon(state: PlaybackState) -> &'static str {
@@ -895,7 +894,17 @@ fn print_status(status: &Status, interactive: bool) {
     }
 }
 
+/// Titles and messages from outside must not control the terminal.
+fn printable(text: &str) -> String {
+    text.chars().filter(|c| !c.is_control() || *c == '\n').collect()
+}
+
+fn print_error(error: &impl std::fmt::Display) {
+    eprintln!("error: {}", printable(&error.to_string()));
+}
+
 fn write_line(interactive: bool, text: &str) {
+    let text = printable(text);
     if interactive {
         // Raw mode disables the usual newline -> carriage return mapping.
         eprint!("\r{text}\r\n");
@@ -1163,10 +1172,17 @@ mod tests {
     }
 
     #[test]
+    fn titles_do_not_control_the_terminal() {
+        let title = "\u{1b}]0;owned\u{7}\u{1b}[31mSong\nname";
+        let info = TrackInfo::new(TrackRef::YouTube("dQw4w9WgXcQ".into()), title);
+        assert_eq!(format_track(&info), "♪ ]0;owned[31mSong name");
+    }
+
+    #[test]
     fn seeks_are_clamped() {
         let duration = Some(Duration::from_secs(60));
         assert_eq!(seek_target(Duration::from_secs(10), -30, duration), Duration::ZERO);
-        assert_eq!(seek_target(Duration::from_secs(50), 30, duration), Duration::from_secs(60));
+        assert_eq!(seek_target(Duration::from_secs(50), 30, duration), Duration::from_secs(59));
         assert_eq!(seek_target(Duration::from_secs(10), 5, duration), Duration::from_secs(15));
         assert_eq!(seek_target(Duration::from_secs(50), 30, None), Duration::from_secs(80));
     }

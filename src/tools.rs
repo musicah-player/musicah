@@ -108,6 +108,8 @@ struct Saved {
     rejected: Option<String>,
     /// Release that does not start on this system.
     broken: Option<String>,
+    /// The same for Deno.
+    broken_deno: Option<String>,
     /// Unix time of the last check for a newer Deno.
     deno_checked_at: u64,
 }
@@ -140,15 +142,12 @@ impl State {
         copies
     }
 
-    /// Managed copies that would never be used: one is enough next to the
-    /// system copy, two without it, so that there is always a spare.
+    /// Managed copies beyond the best ones: one is enough next to the system
+    /// copy, two without it, so that there is always a spare.
     fn obsolete(&self) -> Vec<Copy> {
         let keep = if self.system.is_some() { 1 } else { 2 };
-        let is_system = |copy: &Copy| Some(copy) == self.system.as_ref();
-        let ranked = self.ranked();
-        let useful = ranked.iter().take_while(|copy| !is_system(copy)).take(keep).count();
-        let managed = ranked.into_iter().filter(|copy| !is_system(copy));
-        managed.skip(useful).cloned().collect()
+        let managed = self.ranked().into_iter().filter(|copy| Some(*copy) != self.system.as_ref());
+        managed.skip(keep).cloned().collect()
     }
 }
 
@@ -597,8 +596,15 @@ impl Toolbox {
         deno_asset().is_some()
             && find_in_path("deno").is_none()
             && !state.stopping
-            && (scan_dirs(&self.root.join("deno")).is_empty()
-                || self.is_older(state.saved.deno_checked_at, DENO_CHECK_INTERVAL))
+            && self.is_older(
+                state.saved.deno_checked_at,
+                match scan_dirs(&self.root.join("deno")).is_empty() {
+                    false => DENO_CHECK_INTERVAL,
+                    // The latest one does not start: maybe the next one will.
+                    true if state.saved.broken_deno.is_some() => CHECK_INTERVAL,
+                    true => Duration::ZERO,
+                },
+            )
     }
 
     /// Downloads Deno if the system has none, and renews it now and then.
@@ -614,6 +620,10 @@ impl Toolbox {
             if installed.is_some_and(|(installed, _)| installed >= version) {
                 return Ok(tag);
             }
+            let unusable = || failed(format!("deno {tag} does not start on this system"));
+            if self.lock().saved.broken_deno.as_deref() == Some(&*version.to_string()) {
+                return Err(unusable());
+            }
             let url = format!("{DENO_REPO}/releases/download/{tag}/{asset}");
             let sum = checksum_for(&get_text(&format!("{url}.sha256sum"))?, "")
                 .ok_or_else(|| failed(format!("no checksum for {asset}")))?;
@@ -621,16 +631,16 @@ impl Toolbox {
             let program = dir.join(format!("deno{}", std::env::consts::EXE_SUFFIX));
             if program_version(&program).as_ref() != Some(&version) {
                 let _ = fs::remove_dir_all(&dir);
-                return Err(failed(format!("deno {tag} does not start on this system")));
+                self.lock().saved.broken_deno = Some(version.to_string());
+                return Err(unusable());
             }
+            self.lock().saved.broken_deno = None;
             Ok(tag)
         };
         match install() {
             Ok(tag) => logging::info("tools", &format!("deno {tag} ready")),
             Err(err) => logging::warn("tools", &format!("cannot install deno: {err}")),
         }
-        // Also after a failure: an old Deno works, and a missing one is
-        // looked for anyway.
         let mut state = self.lock();
         state.saved.deno_checked_at = now();
         self.save(&state);
@@ -901,7 +911,7 @@ mod tests {
         state.managed = vec![copy("2026.12.12")];
         assert!(obsolete(&state).is_empty());
         state.saved.rejected = None;
-        assert_eq!(obsolete(&state), ["2026.12.12"], "the system caught up");
+        assert!(obsolete(&state).is_empty(), "the system caught up, but a spare stays");
 
         state.system = None;
         state.managed = vec![copy("2026.10.1"), copy("2026.12.12"), copy("2026.11.23")];
@@ -1011,5 +1021,21 @@ mod tests {
         #[cfg(unix)]
         assert_eq!(program_version(&copies[0].program), Some(latest));
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_deno_that_does_not_start_is_left_alone_for_a_day() {
+        if deno_asset().is_none() || find_in_path("deno").is_some() {
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("musicah-test-deno-{}", std::process::id()));
+        let toolbox = Toolbox::open(root);
+        assert!(toolbox.needs_deno());
+        toolbox.lock().saved.deno_checked_at = now();
+        assert!(toolbox.needs_deno(), "the last download may have been interrupted");
+        toolbox.lock().saved.broken_deno = Some("2.9.10".into());
+        assert!(!toolbox.needs_deno());
+        toolbox.lock().saved.deno_checked_at = now() - CHECK_INTERVAL.as_secs();
+        assert!(toolbox.needs_deno());
     }
 }

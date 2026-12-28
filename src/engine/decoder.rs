@@ -2,19 +2,20 @@
 //! preloading of the next track, gapless transitions and loudness metering.
 //!
 //! This thread may block (disk, waiting for network data after a seek); the
-//! real-time callback never waits for it. Tracks are opened (network
-//! download, probe) on separate threads, so commands are always answered.
+//! real-time callback never waits for it. What needs data that may not have
+//! been downloaded yet (opening a track, seeking in a stream) runs on separate
+//! threads, so commands are always answered.
 
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
 use symphonia::core::codecs::registry::CodecRegistry;
 use symphonia::core::errors::Error as SymError;
-use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo, TrackType};
+use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo, SeekedTo, TrackType};
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::units::{Time, TimeBase, Timestamp};
 
@@ -43,6 +44,12 @@ const NET_POLL: Duration = Duration::from_millis(20);
 /// between them (the system needs a moment to choose another device).
 const REOPEN_ATTEMPTS: u32 = 6;
 const REOPEN_POLL: Duration = Duration::from_millis(500);
+/// An output that fails sooner than this did not really work.
+const OUTPUT_SETTLED: Duration = Duration::from_secs(3);
+/// Formats beyond these come from damaged files, and would only ask for
+/// absurd amounts of memory.
+const MAX_SAMPLE_RATE: u32 = 768_000;
+const MAX_CHANNELS: usize = 32;
 
 /// Symphonia codecs plus Opus through system libopus.
 fn codecs() -> &'static CodecRegistry {
@@ -97,8 +104,11 @@ pub(super) fn open_track(request: MediaRequest) -> Result<OpenedTrack> {
     let decoder = codecs().make_audio_decoder(params, &AudioDecoderOptions::default())?;
     let sample_rate = params.sample_rate.ok_or_else(|| Error::Media("unknown sample rate".into()))?;
     let channels = params.channels.as_ref().map_or(0, |c| c.count());
-    if channels == 0 || channels > usize::from(u16::MAX) {
+    if channels == 0 {
         return Err(Error::Media("unknown channel layout".into()));
+    }
+    if sample_rate == 0 || sample_rate > MAX_SAMPLE_RATE || channels > MAX_CHANNELS {
+        return Err(Error::Media(format!("impossible audio format: {sample_rate} Hz, {channels} channels")));
     }
     let format = StreamFormat {
         codec: decoder.codec_info().short_name.to_string(),
@@ -123,12 +133,14 @@ struct Output {
     writer: SampleWriter,
     ring: Arc<RingShared>,
     spec: StreamSpec,
+    opened_at: Instant,
 }
 
 /// The track being decoded.
 struct Track {
     info: TrackInfo,
-    reader: Box<dyn FormatReader>,
+    /// `None` while a thread is seeking with it.
+    reader: Option<Box<dyn FormatReader>>,
     decoder: Box<dyn AudioDecoder>,
     track_id: u32,
     time_base: Option<TimeBase>,
@@ -156,7 +168,7 @@ impl Track {
             .flatten();
         Track {
             info,
-            reader,
+            reader: Some(reader),
             decoder,
             track_id,
             time_base,
@@ -181,6 +193,13 @@ impl Track {
 
     fn closed(&self) -> bool {
         self.net.as_ref().is_some_and(|net| net.closed())
+    }
+
+    /// Ends the download, also for a thread that is waiting for its data.
+    fn close(&self) {
+        if let Some(net) = &self.net {
+            net.close();
+        }
     }
 
     /// Marks the end of the input; `clean` is false after an error. The
@@ -217,11 +236,34 @@ struct Preloading {
     track_ref: TrackRef,
 }
 
+/// A thread is moving the demuxer of the current track.
+struct Seeking {
+    token: u64,
+    /// Seek received in the meantime.
+    next: Option<Duration>,
+}
+
 /// Playback interrupted by the loss of the output device.
 struct LostOutput {
     spec: StreamSpec,
     position: Duration,
-    attempts: u32,
+    retry_at: Instant,
+}
+
+/// Moves `reader` to `time`. It is lost if the demuxer panics.
+fn seek_reader(mut reader: Box<dyn FormatReader>, track_id: u32, time: Time) -> SeekOutcome {
+    catch_unwind(AssertUnwindSafe(move || {
+        let to = SeekTo::Time { time, track_id: Some(track_id) };
+        let result = reader.seek(SeekMode::Accurate, to).map_err(|e| e.to_string());
+        SeekOutcome { reader: Some(reader), result }
+    }))
+    .unwrap_or_else(|_| SeekOutcome { reader: None, result: Err("malformed audio file".into()) })
+}
+
+/// What comes back from [`seek_reader`].
+pub(super) struct SeekOutcome {
+    reader: Option<Box<dyn FormatReader>>,
+    result: std::result::Result<SeekedTo, String>,
 }
 
 struct Player {
@@ -243,7 +285,10 @@ struct Player {
     preloading: Option<Preloading>,
     /// Next track, opened and ready.
     preloaded: Option<OpenedTrack>,
+    seeking: Option<Seeking>,
     lost_output: Option<LostOutput>,
+    /// Outputs that failed in a row, while opening or right after.
+    output_failures: u32,
 }
 
 pub(super) fn run(
@@ -269,7 +314,9 @@ pub(super) fn run(
         loading: None,
         preloading: None,
         preloaded: None,
+        seeking: None,
         lost_output: None,
+        output_failures: 0,
     };
     loop {
         // Messages first, so commands are never delayed by decoding.
@@ -304,6 +351,7 @@ impl Player {
         let cmd = match msg {
             Msg::Cmd(cmd) => cmd,
             Msg::Opened { token, result } => return self.opened(token, result),
+            Msg::Sought { token, outcome } => return self.sought(token, outcome),
         };
         match cmd {
             Command::Load { id, request, paused } => self.load(id, *request, paused),
@@ -346,7 +394,7 @@ impl Player {
         self.clear_preload();
         self.loading = None;
         self.lost_output = None;
-        self.track = None;
+        self.drop_track();
         self.output = None;
         self.pending.clear();
         self.pending_pos = 0;
@@ -363,6 +411,13 @@ impl Player {
         }
         if notify {
             self.emit(Event::Stopped);
+        }
+    }
+
+    fn drop_track(&mut self) {
+        self.seeking = None;
+        if let Some(track) = self.track.take() {
+            track.close();
         }
     }
 
@@ -390,7 +445,7 @@ impl Player {
 
         // What is in the ring plays out; the silence that follows is not a
         // dropout.
-        self.track = None;
+        self.drop_track();
         self.pending.clear();
         self.pending_pos = 0;
         if let Some(out) = &self.output {
@@ -452,6 +507,8 @@ impl Player {
     }
 
     fn start_loaded(&mut self, id: u64, opened: OpenedTrack, paused: bool) {
+        self.output_failures = 0;
+        self.drop_track();
         if let Err(e) = self.start_track(opened, paused, false) {
             self.load_failed(id, e.to_string());
         }
@@ -537,13 +594,18 @@ impl Player {
         let (writer, reader, ring) = ring(frames, channels);
         let renderer = Renderer::new(reader, self.controls.clone(), spec.sample_rate);
         let stream = self.backend.open(spec, renderer, ring.clone())?;
-        self.output = Some(Output { _stream: stream, writer, ring, spec });
+        self.output = Some(Output { _stream: stream, writer, ring, spec, opened_at: Instant::now() });
         Ok(())
     }
 
     /// The output device is gone: remembers where playback was.
-    fn output_lost(&mut self, spec: StreamSpec) {
+    fn output_lost(&mut self, spec: StreamSpec, opened_at: Instant) {
         self.output = None;
+        if opened_at.elapsed() < OUTPUT_SETTLED {
+            self.output_failures += 1;
+        } else {
+            self.output_failures = 0;
+        }
         let mut s = self.shared.lock().unwrap();
         let position = s.position().0;
         let switch = s.pending_switch.take();
@@ -556,7 +618,8 @@ impl Player {
             }
             None => position,
         };
-        self.lost_output = Some(LostOutput { spec, position, attempts: 0 });
+        let wait = if self.output_failures > 0 { REOPEN_POLL } else { Duration::ZERO };
+        self.lost_output = Some(LostOutput { spec, position, retry_at: Instant::now() + wait });
     }
 
     /// Resumes playback on whatever output the system offers now.
@@ -564,15 +627,26 @@ impl Player {
         if self.track.is_none() {
             return Next::Continue;
         }
-        if let Err(e) = self.open_output(lost.spec) {
-            lost.attempts += 1;
-            if lost.attempts >= REOPEN_ATTEMPTS {
+        let wait = lost.retry_at.saturating_duration_since(Instant::now());
+        if !wait.is_zero() {
+            self.lost_output = Some(lost);
+            return Next::Wait(wait);
+        }
+        let opened = if self.output_failures >= REOPEN_ATTEMPTS {
+            Err(Error::Output("the audio output keeps failing".into()))
+        } else {
+            self.open_output(lost.spec)
+        };
+        if let Err(e) = opened {
+            self.output_failures += 1;
+            if self.output_failures >= REOPEN_ATTEMPTS {
                 self.stop(false);
                 self.emit(Event::Error(e.to_string()));
                 return Next::Continue;
             }
+            lost.retry_at = Instant::now() + REOPEN_POLL;
             self.lost_output = Some(lost);
-            return Next::Wait(REOPEN_POLL);
+            return Next::Continue;
         }
         let ring = self.output.as_ref().map(|out| out.ring.clone());
         {
@@ -580,7 +654,10 @@ impl Player {
             s.set_ring(ring);
             s.timeline.reset(0, 0);
         }
-        self.seek(lost.position);
+        // A seek in progress decides the position when it is done.
+        if self.seeking.is_none() {
+            self.seek(lost.position);
+        }
         Next::Continue
     }
 
@@ -654,14 +731,63 @@ impl Player {
             loading.seek = Some(pos);
             return;
         }
-        let (Some(track), Some(out)) = (&mut self.track, &mut self.output) else {
+        if let Some(seeking) = &mut self.seeking {
+            seeking.next = Some(pos);
             return;
-        };
+        }
+        if let Some(lost) = &mut self.lost_output {
+            lost.position = pos;
+            return;
+        }
+        // In the last instants before a gapless switch is heard, the position
+        // is about a track that is already closed.
+        if self.shared.lock().unwrap().pending_switch.is_some() {
+            return;
+        }
         let Some(time) = Time::try_from_secs_f64(pos.as_secs_f64()) else {
             return;
         };
-        let to = SeekTo::Time { time, track_id: Some(track.track_id) };
-        match track.reader.seek(SeekMode::Accurate, to) {
+        let (Some(track), Some(out)) = (&mut self.track, &self.output) else {
+            return;
+        };
+        let Some(reader) = track.reader.take() else {
+            return;
+        };
+        self.last_token += 1;
+        let token = self.last_token;
+        self.seeking = Some(Seeking { token, next: None });
+        let track_id = track.track_id;
+        if track.net.is_none() {
+            return self.sought(token, seek_reader(reader, track_id, time));
+        }
+        // The silence while the data arrives is not a dropout.
+        out.writer.set_end_of_input(true);
+        let inbox = self.inbox.clone();
+        let spawned = thread::Builder::new().name("musicah-seek".into()).spawn(move || {
+            let outcome = seek_reader(reader, track_id, time);
+            let _ = inbox.send(Msg::Sought { token, outcome });
+        });
+        if let Err(e) = spawned {
+            self.sought(token, SeekOutcome { reader: None, result: Err(e.to_string()) });
+        }
+    }
+
+    /// A seek is done: playback goes on from there.
+    fn sought(&mut self, token: u64, outcome: SeekOutcome) {
+        let Some(Seeking { next, .. }) = self.seeking.take_if(|seeking| seeking.token == token) else {
+            return;
+        };
+        let Some(track) = &mut self.track else { return };
+        track.reader = outcome.reader;
+        if let Some(out) = &self.output {
+            out.writer.set_end_of_input(false);
+        }
+        if let Some(position) = next
+            && track.reader.is_some()
+        {
+            return self.seek(position);
+        }
+        match outcome.result {
             Ok(seeked) => {
                 track.decoder.reset();
                 track.input_done = false;
@@ -672,23 +798,23 @@ impl Player {
                 track.skip_frames = required.saturating_sub(actual);
                 self.pending.clear();
                 self.pending_pos = 0;
-                let first = out.writer.flush();
                 let at = Duration::from_secs_f64(required as f64 / f64::from(track.sample_rate));
-                let switch = {
-                    let mut s = self.shared.lock().unwrap();
-                    s.timeline.mark(first, required);
-                    s.pending_switch.take()
-                };
-                // Seeking right after a gapless switch: the new track is
-                // the one being heard from now on.
-                if let Some(switch) = switch {
-                    self.advance(switch);
+                match &mut self.output {
+                    Some(out) => {
+                        let first = out.writer.flush();
+                        self.shared.lock().unwrap().timeline.mark(first, required);
+                    }
+                    None => {
+                        if let Some(lost) = &mut self.lost_output {
+                            lost.position = at;
+                        }
+                    }
                 }
                 self.emit(Event::Seeked(at));
             }
             // Closed by a command that is about to arrive.
             Err(_) if track.closed() => {}
-            Err(e) => self.emit(Event::Error(format!("seek failed: {e}"))),
+            Err(message) => self.emit(Event::SeekFailed(message)),
         }
     }
 
@@ -701,13 +827,17 @@ impl Player {
         if let Some(out) = &self.output
             && out.ring.output_lost()
         {
-            self.output_lost(out.spec);
+            let (spec, opened_at) = (out.spec, out.opened_at);
+            self.output_lost(spec, opened_at);
             return Next::Continue;
         }
         self.promote_switch();
         let (Some(track), Some(out)) = (&mut self.track, &mut self.output) else {
             return Next::Wait(IDLE_POLL);
         };
+        if self.seeking.is_some() {
+            return Next::Wait(IDLE_POLL);
+        }
 
         if self.pending_pos < self.pending.len() {
             self.pending_pos += out.writer.write(&self.pending[self.pending_pos..]);
@@ -721,7 +851,11 @@ impl Player {
         if track.net.as_ref().is_some_and(|net| !net.ready_ahead(NET_READY_BYTES)) {
             return Next::Wait(NET_POLL);
         }
-        let packet = match track.reader.next_packet() {
+        let Some(reader) = &mut track.reader else {
+            track.end_input(false);
+            return Next::Continue;
+        };
+        let packet = match reader.next_packet() {
             Ok(Some(p)) => p,
             Ok(None) | Err(SymError::ResetRequired) => {
                 track.end_input(true);

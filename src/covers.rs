@@ -31,6 +31,8 @@ pub const MAX_COVER_BYTES: usize = 5 * 1024 * 1024;
 const MAX_COVER_DIM: u32 = 512;
 const FETCH_TIMEOUT: Duration = Duration::from_secs(10);
 const RAM_CACHE_MAX: usize = 64;
+/// Covers loaded between two checks of their size on disk.
+const PRUNE_EVERY: u32 = 200;
 /// Size of the covers kept on disk.
 const DISK_CACHE_MAX: u64 = 200 * 1024 * 1024;
 
@@ -171,12 +173,8 @@ impl CoverCache {
     /// Extracts embedded picture art from a local audio file via `lofty`.
     fn load_embedded_local(&self, audio_path: &Path) -> crate::Result<Option<DynamicImage>> {
         // A changed file may have another cover.
-        let modified = fs::metadata(audio_path)
-            .and_then(|metadata| metadata.modified())
-            .ok()
-            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-            .unwrap_or_default();
-        let key = format!("embedded:{}:{}", modified.as_nanos(), audio_path.to_string_lossy());
+        let modified = modified_at(audio_path).as_nanos();
+        let key = format!("embedded:{modified}:{}", audio_path.to_string_lossy());
         let cache = self.cache_path(&key);
         if let Ok(bytes) = fs::read(&cache)
             && let Ok(img) = decode_square(&bytes)
@@ -233,6 +231,9 @@ impl CoverLoader {
             .spawn(move || {
                 cache.prune(DISK_CACHE_MAX);
                 let mut ram_cache: HashMap<CoverKey, DynamicImage> = HashMap::new();
+                // Local files, with their time when the cover was read.
+                let mut read_at: HashMap<CoverKey, Duration> = HashMap::new();
+                let mut loads = 0u32;
 
                 while let Ok(first) = job_rx.recv() {
                     if matches!(first, CoverJob::Shutdown) {
@@ -258,6 +259,12 @@ impl CoverLoader {
                         let (key, img_res) = match job {
                             CoverJob::Track { track, .. } => {
                                 let key = CoverKey::Track(track.track_ref.clone());
+                                if let TrackRef::Local(path) = &track.track_ref {
+                                    let modified = modified_at(path);
+                                    if read_at.insert(key.clone(), modified) != Some(modified) {
+                                        ram_cache.remove(&key);
+                                    }
+                                }
                                 if let Some(img) = ram_cache.get(&key) {
                                     (key, Ok(Some(img.clone())))
                                 } else {
@@ -277,11 +284,16 @@ impl CoverLoader {
                             CoverJob::Shutdown => return,
                         };
 
+                        loads += 1;
+                        if loads.is_multiple_of(PRUNE_EVERY) {
+                            cache.prune(DISK_CACHE_MAX);
+                        }
                         let protocol = match img_res {
                             Ok(Some(img)) => {
                                 if ram_cache.len() >= RAM_CACHE_MAX && !ram_cache.contains_key(&key)
                                 {
                                     ram_cache.clear();
+                                    read_at.clear();
                                 }
                                 ram_cache.entry(key.clone()).or_insert_with(|| img.clone());
                                 Some(picker.new_resize_protocol(img))
@@ -329,6 +341,15 @@ impl Drop for CoverLoader {
     fn drop(&mut self) {
         let _ = self.tx.send(CoverJob::Shutdown);
     }
+}
+
+/// Last change of a file, since the Unix epoch.
+fn modified_at(path: &Path) -> Duration {
+    fs::metadata(path)
+        .and_then(|metadata| metadata.modified())
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .unwrap_or_default()
 }
 
 fn insert_job(map: &mut HashMap<CoverSlot, CoverJob>, job: CoverJob) {

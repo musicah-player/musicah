@@ -502,6 +502,7 @@ pub fn run() -> ExitCode {
                         set_toast(&mut state, &mut toast_until, msg);
                     }
                 }
+                Event::SeekFailed(message) => logging::warn("engine", &format!("seek failed: {message}")),
                 Event::Seeked(_) | Event::Stopped => {}
             }
         }

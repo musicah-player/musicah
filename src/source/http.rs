@@ -50,6 +50,8 @@ const MAX_FORBIDDEN_OPEN_RETRIES: u32 = 4;
 const MAX_FORBIDDEN_FETCHER_RETRIES: u32 = 2;
 /// Below this many buffered bytes ahead, the reader counts as starving.
 const STARVING: u64 = 64 * 1024;
+/// New URLs refused in a row before giving up on the track.
+const MAX_REFUSED_RENEWALS: u32 = 3;
 
 /// Why a network source stopped delivering data.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -97,6 +99,8 @@ struct State {
     /// New URL handed over after expiry, picked up by the fetcher.
     refreshed: Option<HttpStream>,
     on_expired: Option<Box<dyn Fn() + Send>>,
+    /// URLs renewed since the last byte received.
+    renewals: u32,
     closed: bool,
 }
 
@@ -154,6 +158,7 @@ impl State {
     /// Copies downloaded bytes at `pos` (contiguous with what each touched
     /// block already holds).
     fn store(&mut self, pos: u64, bytes: &[u8]) {
+        self.renewals = 0;
         let end = pos + bytes.len() as u64;
         self.data[pos as usize..end as usize].copy_from_slice(bytes);
         let mut b = (pos / BLOCK_SIZE) as usize;
@@ -184,6 +189,7 @@ impl NetBuffer {
                 error: None,
                 refreshed: None,
                 on_expired: None,
+                renewals: 0,
                 closed: false,
             }),
             cond: Condvar::new(),
@@ -240,6 +246,11 @@ impl NetBuffer {
     /// Returns `None` if the source was closed or given up meanwhile.
     fn wait_refresh(&self) -> Option<HttpStream> {
         let mut s = self.lock();
+        if s.renewals >= MAX_REFUSED_RENEWALS {
+            s.error = Some(NetError::Network("every new address is refused".into()));
+            self.cond.notify_all();
+            return None;
+        }
         s.error = Some(NetError::Expired);
         if let Some(notify) = &s.on_expired {
             notify();
@@ -250,6 +261,7 @@ impl NetBuffer {
                 return None;
             }
             if let Some(stream) = s.refreshed.take() {
+                s.renewals += 1;
                 return Some(stream);
             }
             if s.error != Some(NetError::Expired) {
