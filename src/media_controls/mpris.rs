@@ -13,73 +13,16 @@ use zbus::object_server::SignalEmitter;
 use zbus::{OwnedObjectPath, OwnedVariant, Variant, conn, interface};
 use zruntime::Event;
 
-use crate::engine::{PlaybackState, Status};
+use crate::engine::PlaybackState;
 use crate::logging;
 use crate::types::{TrackInfo, TrackRef};
+
+use super::{MediaAction, MediaSnapshot};
 
 const OBJECT_PATH: &str = "/org/mpris/MediaPlayer2";
 const BASE_BUS_NAME: &str = "org.mpris.MediaPlayer2.musicah";
 /// Position difference that counts as a seek rather than normal playback.
 const SEEK_THRESHOLD: Duration = Duration::from_millis(1500);
-
-/// Incoming control action triggered by a D-Bus MPRIS client (`playerctl`,
-/// `waybar`, hardware media keys).
-#[derive(Clone, Debug, PartialEq)]
-pub enum MprisAction {
-    Play,
-    Pause,
-    PlayPause,
-    Stop,
-    Next,
-    Previous,
-    /// Relative seek offset in microseconds (may be negative).
-    Seek(i64),
-    /// Absolute target position.
-    SetPosition(Duration),
-    /// Linear volume clamped to `0.0..=1.0`.
-    SetVolume(f32),
-    Quit,
-}
-
-/// Snapshot of player state published over MPRIS.
-#[derive(Clone, Debug, PartialEq)]
-pub struct MprisSnapshot {
-    pub state: PlaybackState,
-    pub track: Option<TrackInfo>,
-    pub position: Duration,
-    pub duration: Option<Duration>,
-    pub volume: f32,
-    pub can_go_next: bool,
-    pub can_go_previous: bool,
-}
-
-impl Default for MprisSnapshot {
-    fn default() -> Self {
-        Self {
-            state: PlaybackState::Stopped,
-            track: None,
-            position: Duration::ZERO,
-            duration: None,
-            volume: 0.85,
-            can_go_next: false,
-            can_go_previous: false,
-        }
-    }
-}
-
-impl MprisSnapshot {
-    pub fn from_status(status: &Status, can_go_next: bool, can_go_previous: bool) -> Self {
-        Self {
-            state: status.state,
-            track: status.track.clone(),
-            position: status.position,
-            duration: status.duration,
-            volume: status.volume,
-            can_go_next,
-            can_go_previous,
-        }
-    }
-}
 
 /// What the player thread and the D-Bus thread have in common.
 #[derive(Default)]
@@ -92,7 +35,7 @@ struct Shared {
 }
 
 struct Published {
-    snapshot: MprisSnapshot,
+    snapshot: MediaSnapshot,
     updated: Instant,
     /// Seeks so far; clients track the position by themselves in between.
     seeks: u64,
@@ -101,7 +44,7 @@ struct Published {
 impl Default for Published {
     fn default() -> Self {
         Self {
-            snapshot: MprisSnapshot::default(),
+            snapshot: MediaSnapshot::default(),
             updated: Instant::now(),
             seeks: 0,
         }
@@ -110,7 +53,7 @@ impl Default for Published {
 
 impl Published {
     /// Stores the new state. True when clients have to be told.
-    fn replace(&mut self, new: MprisSnapshot, now: Instant) -> bool {
+    fn replace(&mut self, new: MediaSnapshot, now: Instant) -> bool {
         let old = &self.snapshot;
         let expected = if old.state == PlaybackState::Playing {
             old.position + now.saturating_duration_since(self.updated)
@@ -133,13 +76,13 @@ impl Published {
 }
 
 /// Handle to the background MPRIS D-Bus service. Dropping it stops the service.
-pub struct MprisHandle {
+pub struct MediaControls {
     shared: Arc<Shared>,
-    rx: Receiver<MprisAction>,
+    rx: Receiver<MediaAction>,
     thread: Option<JoinHandle<()>>,
 }
 
-impl MprisHandle {
+impl MediaControls {
     /// Spawns the MPRIS service thread. Always returns a usable handle; if the
     /// D-Bus session bus is unavailable, the background thread logs a warning
     /// and exits cleanly while `try_recv()` simply returns `None`.
@@ -161,7 +104,7 @@ impl MprisHandle {
     }
 
     /// Updates the snapshot visible to D-Bus clients.
-    pub fn update(&self, snapshot: MprisSnapshot) {
+    pub fn update(&self, snapshot: MediaSnapshot) {
         let notify = self
             .shared
             .published
@@ -173,12 +116,12 @@ impl MprisHandle {
     }
 
     /// Non-blocking receive of the next incoming MPRIS action.
-    pub fn try_recv(&self) -> Option<MprisAction> {
+    pub fn try_recv(&self) -> Option<MediaAction> {
         self.rx.try_recv().ok()
     }
 }
 
-impl Drop for MprisHandle {
+impl Drop for MediaControls {
     fn drop(&mut self) {
         self.shared.shutdown.store(true, Ordering::SeqCst);
         self.shared.changed.notify(usize::MAX);
@@ -188,7 +131,7 @@ impl Drop for MprisHandle {
     }
 }
 
-async fn run_mpris(shared: Arc<Shared>, tx: Sender<MprisAction>) -> zbus::Result<()> {
+async fn run_mpris(shared: Arc<Shared>, tx: Sender<MediaAction>) -> zbus::Result<()> {
     let root = RootInterface { tx: tx.clone() };
     let player = PlayerInterface {
         shared: shared.clone(),
@@ -219,7 +162,7 @@ async fn run_mpris(shared: Arc<Shared>, tx: Sender<MprisAction>) -> zbus::Result
         }
     };
 
-    let mut last = MprisSnapshot::default();
+    let mut last = MediaSnapshot::default();
     let mut last_seeks = 0;
     loop {
         // Listening before looking: no change can slip in between. Waiting here
@@ -275,7 +218,7 @@ async fn run_mpris(shared: Arc<Shared>, tx: Sender<MprisAction>) -> zbus::Result
 
 #[derive(Clone)]
 struct RootInterface {
-    tx: Sender<MprisAction>,
+    tx: Sender<MediaAction>,
 }
 
 #[interface(name = "org.mpris.MediaPlayer2")]
@@ -283,7 +226,7 @@ impl RootInterface {
     fn raise(&self) {}
 
     fn quit(&self) {
-        let _ = self.tx.send(MprisAction::Quit);
+        let _ = self.tx.send(MediaAction::Quit);
     }
 
     #[zbus(property)]
@@ -333,11 +276,11 @@ impl RootInterface {
 #[derive(Clone)]
 struct PlayerInterface {
     shared: Arc<Shared>,
-    tx: Sender<MprisAction>,
+    tx: Sender<MediaAction>,
 }
 
 impl PlayerInterface {
-    fn snapshot(&self) -> MprisSnapshot {
+    fn snapshot(&self) -> MediaSnapshot {
         self.shared
             .published
             .lock()
@@ -349,31 +292,31 @@ impl PlayerInterface {
 #[interface(name = "org.mpris.MediaPlayer2.Player")]
 impl PlayerInterface {
     fn next(&self) {
-        let _ = self.tx.send(MprisAction::Next);
+        let _ = self.tx.send(MediaAction::Next);
     }
 
     fn previous(&self) {
-        let _ = self.tx.send(MprisAction::Previous);
+        let _ = self.tx.send(MediaAction::Previous);
     }
 
     fn pause(&self) {
-        let _ = self.tx.send(MprisAction::Pause);
+        let _ = self.tx.send(MediaAction::Pause);
     }
 
     fn play_pause(&self) {
-        let _ = self.tx.send(MprisAction::PlayPause);
+        let _ = self.tx.send(MediaAction::PlayPause);
     }
 
     fn stop(&self) {
-        let _ = self.tx.send(MprisAction::Stop);
+        let _ = self.tx.send(MediaAction::Stop);
     }
 
     fn play(&self) {
-        let _ = self.tx.send(MprisAction::Play);
+        let _ = self.tx.send(MediaAction::Play);
     }
 
     fn seek(&self, offset: i64) {
-        let _ = self.tx.send(MprisAction::Seek(offset));
+        let _ = self.tx.send(MediaAction::Seek(offset));
     }
 
     fn set_position(&self, track_id: OwnedObjectPath, position: i64) {
@@ -383,7 +326,7 @@ impl PlayerInterface {
             .track
             .is_some_and(|track| track_object_path(&track.track_ref) == track_id.as_str());
         if is_current && position >= 0 {
-            let _ = self.tx.send(MprisAction::SetPosition(Duration::from_micros(
+            let _ = self.tx.send(MediaAction::SetPosition(Duration::from_micros(
                 position as u64,
             )));
         }
@@ -419,7 +362,7 @@ impl PlayerInterface {
     fn set_volume(&self, value: f64) {
         if value.is_finite() {
             let clamped = (value.clamp(0.0, 1.0) * 100.0).round() as f32 / 100.0;
-            let _ = self.tx.send(MprisAction::SetVolume(clamped));
+            let _ = self.tx.send(MediaAction::SetVolume(clamped));
         }
     }
 
@@ -602,10 +545,10 @@ mod tests {
     fn clients_hear_about_changes_and_seeks_but_not_plain_playback() {
         let start = Instant::now();
         let secs = Duration::from_secs;
-        let at = |position| MprisSnapshot {
+        let at = |position| MediaSnapshot {
             state: PlaybackState::Playing,
             position,
-            ..MprisSnapshot::default()
+            ..MediaSnapshot::default()
         };
         let mut published = Published::default();
         assert!(published.replace(at(secs(0)), start), "started playing");

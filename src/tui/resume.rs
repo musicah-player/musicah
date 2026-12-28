@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use crate::config::default_state_dir;
+use crate::paths::default_state_dir;
 use crate::queue::{Queue, QueueSnapshot};
 use crate::types::{TrackInfo, TrackRef};
 

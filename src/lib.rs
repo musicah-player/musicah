@@ -10,13 +10,12 @@ pub mod engine;
 pub mod error;
 pub(crate) mod i18n;
 pub(crate) mod import;
-pub(crate) mod info;
 pub(crate) mod library;
 pub(crate) mod links;
 pub(crate) mod logging;
 pub(crate) mod logo;
-#[cfg_attr(not(target_os = "linux"), path = "mpris_unsupported.rs")]
-pub(crate) mod mpris;
+pub(crate) mod media_controls;
+pub(crate) mod paths;
 pub(crate) mod queue;
 pub mod source;
 pub(crate) mod tools;

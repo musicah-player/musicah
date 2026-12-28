@@ -9,13 +9,15 @@
 
 mod args;
 mod download;
+mod info;
 mod output;
 mod play;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use crate::config::{Config, default_config_path, default_tools_dir};
+use crate::config::Config;
+use crate::paths::{default_config_path, default_tools_dir, expand_tilde, home_dir};
 use crate::tools;
 
 use args::{Action, Target, USAGE, parse_args};
@@ -41,7 +43,7 @@ pub fn run() -> ExitCode {
             println!("musicah {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
         }
-        Ok(Action::Info(logo)) => crate::info::run(logo),
+        Ok(Action::Info(logo)) => info::run(logo),
         Ok(Action::Play(args)) => play(args),
         Ok(Action::Download(args)) => run_download(args),
         Err(err) => {
@@ -61,7 +63,7 @@ pub(crate) fn load_config() -> Config {
 }
 
 fn expand_cli_tilde(path: &Path) -> PathBuf {
-    crate::config::expand_tilde(path, crate::config::home_dir().as_deref())
+    expand_tilde(path, home_dir().as_deref())
 }
 
 #[cfg(test)]

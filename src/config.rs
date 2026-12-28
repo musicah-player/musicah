@@ -4,19 +4,17 @@
 //! is optional as well, so a partial file keeps the defaults for everything it
 //! does not mention.
 
-use std::collections::HashMap;
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use crate::dsp::gain::Normalization;
 use crate::i18n::Language;
-use crate::queue::RepeatMode;
+use crate::paths::{expand_tilde, home_dir};
 
 /// Default online catalog source for searches.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum DefaultSearchSource {
+pub enum SearchSource {
     #[default]
     #[serde(rename = "youtube_music")]
     YouTubeMusic,
@@ -45,7 +43,7 @@ pub struct Config {
     /// Loudness normalization settings (default: `Normalization::default()`).
     pub normalization: Normalization,
     /// Default online catalog source for searches.
-    pub default_source: DefaultSearchSource,
+    pub default_source: SearchSource,
     /// Interface language (`en` default, `it` for Italian).
     pub language: Language,
     /// Maximum number of concurrent offline downloads in the TUI (clamped `1..=8`, default `4`).
@@ -68,7 +66,7 @@ impl Default for Config {
             audio_device: None,
             volume: 0.85,
             normalization: Normalization::default(),
-            default_source: DefaultSearchSource::default(),
+            default_source: SearchSource::default(),
             language: Language::default(),
             download_parallel: DEFAULT_DOWNLOAD_PARALLEL,
             stream_resolve_attempts: DEFAULT_STREAM_RESOLVE_ATTEMPTS,
@@ -140,111 +138,7 @@ impl Config {
     }
 }
 
-/// Path of the configuration file:
-/// `$XDG_CONFIG_HOME/musicah/config.toml`, then
-/// `$HOME/.config/musicah/config.toml`, then `./config.toml`.
-/// On Windows: `%APPDATA%\\musicah\\config.toml`.
-pub fn default_config_path() -> PathBuf {
-    if cfg!(windows) {
-        return windows_dir("APPDATA", "").join("config.toml");
-    }
-    let xdg = std::env::var_os("XDG_CONFIG_HOME");
-    let home = home_dir();
-    let xdg_missing = xdg.as_ref().is_none_or(|value| value.is_empty());
-    if xdg_missing && home.is_none() {
-        return PathBuf::from("config.toml");
-    }
-    xdg_dir(xdg, home.as_deref(), ".config", "musicah").join("config.toml")
-}
-
-/// Data directory: `$XDG_DATA_HOME/musicah` or `$HOME/.local/share/musicah`;
-/// `%LOCALAPPDATA%\\musicah\\data` on Windows.
-pub fn default_data_dir() -> PathBuf {
-    app_dir("XDG_DATA_HOME", ".local/share", "data")
-}
-
-/// Cache directory: `$XDG_CACHE_HOME/musicah` or `$HOME/.cache/musicah`;
-/// `%LOCALAPPDATA%\\musicah\\cache` on Windows.
-pub fn default_cache_dir() -> PathBuf {
-    app_dir("XDG_CACHE_HOME", ".cache", "cache")
-}
-
-/// State directory: `$XDG_STATE_HOME/musicah` or `$HOME/.local/state/musicah`;
-/// `%LOCALAPPDATA%\\musicah\\state` on Windows.
-pub fn default_state_dir() -> PathBuf {
-    app_dir("XDG_STATE_HOME", ".local/state", "state")
-}
-
-/// Programs managed by musicah (see [`crate::tools`]).
-pub fn default_tools_dir() -> PathBuf {
-    default_data_dir().join("tools")
-}
-
-fn app_dir(xdg_var: &str, fallback_rel: &str, windows_name: &str) -> PathBuf {
-    if cfg!(windows) {
-        return windows_dir("LOCALAPPDATA", windows_name);
-    }
-    xdg_dir(
-        std::env::var_os(xdg_var),
-        home_dir().as_deref(),
-        fallback_rel,
-        "musicah",
-    )
-}
-
-/// `%VAR%\\musicah\\name`, next to the program when the variable is missing.
-fn windows_dir(var: &str, name: &str) -> PathBuf {
-    std::env::var_os(var)
-        .map(PathBuf::from)
-        .unwrap_or_default()
-        .join("musicah")
-        .join(name)
-}
-
-/// Expands a leading `~` component using `home`.
-///
-/// Paths that do not start with `~`, or calls without a known home directory,
-/// are returned unchanged. This function is pure: it never reads the
-/// environment.
-pub(crate) fn expand_tilde(path: &Path, home: Option<&Path>) -> PathBuf {
-    let Some(home) = home else {
-        return path.to_path_buf();
-    };
-    match path.strip_prefix("~") {
-        Ok(rest) => home.join(rest),
-        Err(_) => path.to_path_buf(),
-    }
-}
-
-/// Builds an application directory from an XDG variable and a home fallback.
-///
-/// `xdg_var` wins when it is set and non-empty. Otherwise the directory is
-/// `home/fallback_rel/app`; without a home directory the relative
-/// `fallback_rel/app` is returned. This function is pure: it never reads the
-/// environment.
-pub(crate) fn xdg_dir(
-    xdg_var: Option<OsString>,
-    home: Option<&Path>,
-    fallback_rel: &str,
-    app: &str,
-) -> PathBuf {
-    if let Some(xdg) = xdg_var.filter(|value| !value.is_empty()) {
-        return PathBuf::from(xdg).join(app);
-    }
-    match home {
-        Some(home) => home.join(fallback_rel).join(app),
-        None => PathBuf::from(fallback_rel).join(app),
-    }
-}
-
-/// Home directory of the user, if known.
-pub(crate) fn home_dir() -> Option<PathBuf> {
-    std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-}
-
-fn toml_error(err: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> crate::Error {
+pub(crate) fn toml_error(err: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> crate::Error {
     crate::Error::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, err))
 }
 
@@ -256,7 +150,7 @@ struct ConfigFile {
     audio_device: Option<String>,
     volume: f32,
     normalization: NormalizationFile,
-    default_source: DefaultSearchSource,
+    default_source: SearchSource,
     language: Language,
     download_parallel: usize,
     stream_resolve_attempts: u32,
@@ -326,188 +220,6 @@ impl From<NormalizationFile> for Normalization {
     }
 }
 
-/// Sort criterion applied in memory to track/album lists in the TUI.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SortKey {
-    #[default]
-    Default,
-    Title,
-    Artist,
-    Album,
-    Duration,
-    PlayCount,
-    Recent,
-}
-
-impl SortKey {
-    pub fn next_for_tracks(self) -> Self {
-        match self {
-            SortKey::Default => SortKey::Title,
-            SortKey::Title => SortKey::Artist,
-            SortKey::Artist => SortKey::Album,
-            SortKey::Album => SortKey::Duration,
-            SortKey::Duration => SortKey::PlayCount,
-            SortKey::PlayCount => SortKey::Recent,
-            SortKey::Recent => SortKey::Default,
-        }
-    }
-
-    pub fn next_for_albums(self) -> Self {
-        match self {
-            SortKey::Default => SortKey::Title,
-            SortKey::Title => SortKey::Artist,
-            SortKey::Artist => SortKey::Recent,
-            _ => SortKey::Default,
-        }
-    }
-
-    /// Sensible initial direction when switching onto this sort key.
-    pub fn default_dir(self) -> SortDir {
-        match self {
-            SortKey::PlayCount | SortKey::Recent => SortDir::Desc,
-            _ => SortDir::Asc,
-        }
-    }
-}
-
-/// Sort direction (`Asc` / `Desc`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SortDir {
-    #[default]
-    Asc,
-    Desc,
-}
-
-impl SortDir {
-    pub fn toggle(self) -> Self {
-        match self {
-            SortDir::Asc => SortDir::Desc,
-            SortDir::Desc => SortDir::Asc,
-        }
-    }
-
-    pub fn arrow(self) -> &'static str {
-        match self {
-            SortDir::Asc => "↑",
-            SortDir::Desc => "↓",
-        }
-    }
-}
-
-/// Pair of sort key and direction persisted per view kind.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SortSpec {
-    #[serde(default)]
-    pub key: SortKey,
-    #[serde(default)]
-    pub dir: SortDir,
-}
-
-/// Ephemeral UI session state persisted in `~/.local/state/musicah/session.toml`
-/// so the user's hand-edited `config.toml` is never overwritten.
-#[derive(Clone, Debug, PartialEq)]
-pub struct SessionState {
-    pub volume: f32,
-    pub repeat: RepeatMode,
-    pub shuffle: bool,
-    /// Only set when the user explicitly toggles language inside the TUI.
-    pub language: Option<Language>,
-    /// Per-view sort preferences keyed by stable bucket name (e.g. `"favorites"`).
-    pub view_sorts: HashMap<String, SortSpec>,
-    /// Level meters under the track list (`M` in the TUI).
-    pub show_meters: bool,
-}
-
-impl SessionState {
-    pub fn default_path() -> PathBuf {
-        default_state_dir().join("session.toml")
-    }
-
-    pub fn load(path: &Path) -> Option<Self> {
-        let content = std::fs::read_to_string(path).ok()?;
-        let file: SessionFile = toml::from_str(&content).ok()?;
-        let volume = if file.volume.is_finite() {
-            file.volume.clamp(0.0, 1.0)
-        } else {
-            return None;
-        };
-        let repeat = match file.repeat.as_str() {
-            "all" => RepeatMode::All,
-            "one" => RepeatMode::One,
-            _ => RepeatMode::Off,
-        };
-        Some(Self {
-            volume,
-            repeat,
-            shuffle: file.shuffle,
-            language: file.language,
-            view_sorts: file.view_sorts,
-            show_meters: file.show_meters,
-        })
-    }
-
-    pub fn load_default() -> Option<Self> {
-        Self::load(&Self::default_path())
-    }
-
-    pub fn save(&self, path: &Path) -> crate::Result<()> {
-        if let Some(parent) = path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            std::fs::create_dir_all(parent)?;
-        }
-        let repeat = match self.repeat {
-            RepeatMode::Off => "off",
-            RepeatMode::All => "all",
-            RepeatMode::One => "one",
-        };
-        let file = SessionFile {
-            volume: if self.volume.is_finite() {
-                self.volume.clamp(0.0, 1.0)
-            } else {
-                0.85
-            },
-            repeat: repeat.to_string(),
-            shuffle: self.shuffle,
-            language: self.language,
-            view_sorts: self
-                .view_sorts
-                .iter()
-                .filter(|(k, spec)| spec.key != SortKey::Default && k.as_str() != "album")
-                .map(|(k, v)| (k.clone(), *v))
-                .collect(),
-            show_meters: self.show_meters,
-        };
-        let body = toml::to_string(&file).map_err(toml_error)?;
-        std::fs::write(path, body)?;
-        Ok(())
-    }
-
-    pub fn save_default(&self) -> crate::Result<()> {
-        self.save(&Self::default_path())
-    }
-}
-
-#[derive(Debug, Deserialize, Serialize)]
-struct SessionFile {
-    volume: f32,
-    repeat: String,
-    shuffle: bool,
-    #[serde(default)]
-    language: Option<Language>,
-    // Scalars must precede tables in TOML.
-    #[serde(default = "enabled")]
-    show_meters: bool,
-    #[serde(default)]
-    view_sorts: HashMap<String, SortSpec>,
-}
-
-fn enabled() -> bool {
-    true
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -548,7 +260,7 @@ mod tests {
         assert_eq!(config.music_dir, Config::default().music_dir);
         assert_eq!(config.audio_device, None);
         assert_eq!(config.normalization, Normalization::default());
-        assert_eq!(config.default_source, DefaultSearchSource::YouTubeMusic);
+        assert_eq!(config.default_source, SearchSource::YouTubeMusic);
 
         let config = Config::from_toml_str("[normalization]\nenabled = false").unwrap();
         assert_eq!(
@@ -618,7 +330,7 @@ mod tests {
                     target_lufs: -18.0,
                     max_boost_db: 3.0
                 },
-                default_source: DefaultSearchSource::SoundCloud,
+                default_source: SearchSource::SoundCloud,
                 language: Language::It,
                 download_parallel: 6,
                 stream_resolve_attempts: 7,
@@ -634,94 +346,19 @@ mod tests {
             Config::from_toml_str("default_source = \"youtube_music\"")
                 .unwrap()
                 .default_source,
-            DefaultSearchSource::YouTubeMusic
+            SearchSource::YouTubeMusic
         );
         assert_eq!(
             Config::from_toml_str("default_source = \"youtube\"")
                 .unwrap()
                 .default_source,
-            DefaultSearchSource::YouTube
+            SearchSource::YouTube
         );
         assert_eq!(
             Config::from_toml_str("default_source = \"soundcloud\"")
                 .unwrap()
                 .default_source,
-            DefaultSearchSource::SoundCloud
-        );
-    }
-
-    #[test]
-    fn expand_tilde_with_home() {
-        let home = Path::new("/home/user");
-        assert_eq!(
-            expand_tilde(Path::new("~/Music"), Some(home)),
-            PathBuf::from("/home/user/Music")
-        );
-        assert_eq!(
-            expand_tilde(Path::new("~"), Some(home)),
-            PathBuf::from("/home/user")
-        );
-        assert_eq!(
-            expand_tilde(Path::new("/absolute/music"), Some(home)),
-            PathBuf::from("/absolute/music")
-        );
-        assert_eq!(
-            expand_tilde(Path::new("relative/music"), Some(home)),
-            PathBuf::from("relative/music")
-        );
-    }
-
-    #[test]
-    fn expand_tilde_without_home() {
-        assert_eq!(
-            expand_tilde(Path::new("~/Music"), None),
-            PathBuf::from("~/Music")
-        );
-        assert_eq!(
-            expand_tilde(Path::new("/absolute/music"), None),
-            PathBuf::from("/absolute/music")
-        );
-    }
-
-    #[test]
-    fn xdg_dir_prefers_non_empty_xdg() {
-        assert_eq!(
-            xdg_dir(
-                Some(OsString::from("/xdg/config")),
-                Some(Path::new("/home/user")),
-                ".config",
-                "musicah"
-            ),
-            PathBuf::from("/xdg/config/musicah")
-        );
-    }
-
-    #[test]
-    fn xdg_dir_falls_back_on_empty_xdg() {
-        assert_eq!(
-            xdg_dir(
-                Some(OsString::new()),
-                Some(Path::new("/home/user")),
-                ".config",
-                "musicah"
-            ),
-            PathBuf::from("/home/user/.config/musicah")
-        );
-    }
-
-    #[test]
-    fn xdg_dir_falls_back_on_missing_xdg() {
-        assert_eq!(
-            xdg_dir(None, Some(Path::new("/home/user")), ".cache", "musicah"),
-            PathBuf::from("/home/user/.cache/musicah")
-        );
-    }
-
-    #[test]
-    fn xdg_dir_without_xdg_or_home() {
-        assert_eq!(
-            xdg_dir(None, None, ".local/share", "musicah"),
-            PathBuf::from(".local/share/musicah")
+            SearchSource::SoundCloud
         );
     }
 
@@ -733,31 +370,6 @@ mod tests {
             }
             other => panic!("expected Error::Io, got {other:?}"),
         }
-    }
-
-    #[test]
-    fn session_state_round_trips_and_clamps() {
-        let dir = unique_temp_path("session");
-        let path = dir.join("session.toml");
-        assert!(SessionState::load(&path).is_none());
-
-        let state = SessionState {
-            volume: 0.70,
-            repeat: RepeatMode::All,
-            shuffle: true,
-            language: Some(Language::It),
-            view_sorts: HashMap::from([(
-                "favorites".to_string(),
-                SortSpec {
-                    key: SortKey::Artist,
-                    dir: SortDir::Desc,
-                },
-            )]),
-            show_meters: false,
-        };
-        state.save(&path).unwrap();
-        assert_eq!(SessionState::load(&path), Some(state));
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

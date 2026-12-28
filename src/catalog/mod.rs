@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use crate::config::DefaultSearchSource;
+use crate::config::SearchSource;
 use crate::library::AlbumInfo;
 use crate::logging;
 use crate::source::ytdlp::YtDlp;
@@ -87,23 +87,21 @@ impl Catalog {
     /// Searches for individual songs on YouTube Music, YouTube, or SoundCloud.
     pub fn search_songs(
         &self,
-        source: DefaultSearchSource,
+        source: SearchSource,
         query: &str,
         limit: usize,
     ) -> crate::Result<Vec<TrackInfo>> {
         let limit = limit.clamp(1, 50);
         match source {
-            DefaultSearchSource::YouTubeMusic => {
+            SearchSource::YouTubeMusic => {
                 let tracks = found_or_logged(search_ytm_songs_innertube(query, limit));
                 if !tracks.is_empty() {
                     return Ok(tracks);
                 }
                 self.search_ytm_songs_ytdlp(query, limit)
             }
-            DefaultSearchSource::YouTube => self.ytdlp.search(SourceKind::YouTube, query, limit),
-            DefaultSearchSource::SoundCloud => {
-                self.ytdlp.search(SourceKind::SoundCloud, query, limit)
-            }
+            SearchSource::YouTube => self.ytdlp.search(SourceKind::YouTube, query, limit),
+            SearchSource::SoundCloud => self.ytdlp.search(SourceKind::SoundCloud, query, limit),
         }
     }
 
@@ -121,7 +119,7 @@ impl Catalog {
 
         let (ytm_res, sc_res) = thread::scope(|scope| {
             let ytm_handle =
-                scope.spawn(|| self.search_songs(DefaultSearchSource::YouTubeMusic, query, 15));
+                scope.spawn(|| self.search_songs(SearchSource::YouTubeMusic, query, 15));
             let sc_handle = scope.spawn(|| {
                 YtDlp {
                     timeout: SOUNDCLOUD_MIX_TIMEOUT,

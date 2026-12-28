@@ -4,6 +4,8 @@
 pub mod downloader;
 mod keys;
 mod resume;
+mod session;
+mod sort;
 pub mod state;
 pub mod ui;
 mod views;
@@ -22,19 +24,19 @@ use ratatui::backend::CrosstermBackend;
 use ratatui_image::picker::Picker;
 
 use crate::Error;
-use crate::config::{
-    Config, SessionState, default_config_path, default_data_dir, default_tools_dir,
-};
+use crate::config::Config;
 use crate::covers::{CoverKey, CoverLoader, CoverSlot};
 use crate::engine::output::CpalOutput;
 use crate::engine::{Command, Engine, Event, PlaybackState};
 use crate::i18n;
 use crate::library::Library;
 use crate::logging::{self, Level};
-use crate::mpris::{MprisAction, MprisHandle, MprisSnapshot};
+use crate::media_controls::{MediaAction, MediaControls, MediaSnapshot};
+use crate::paths::{default_config_path, default_data_dir, default_tools_dir, display_dir};
 use crate::queue::{Queue, RepeatMode};
 use crate::source::ytdlp::{stream_retry_backoff, use_fallback_format_for_attempt};
 use crate::tools::{self, ToolEvent};
+use crate::tui::session::SessionState;
 use crate::types::{TrackInfo, TrackRef};
 
 use downloader::{DownloadEvent, Downloader};
@@ -357,7 +359,7 @@ pub fn run() -> ExitCode {
     tools::start(default_tools_dir(), config.update_tools);
     let worker = Worker::spawn(&db_path);
     let downloader = Downloader::spawn(config.music_dir.clone(), config.download_parallel);
-    let mpris = MprisHandle::spawn();
+    let mpris = MediaControls::spawn();
     // Query terminal graphics capabilities (sixel on foot) before entering raw/alt screen.
     let picker = Picker::from_query_stdio().unwrap_or_else(|_| Picker::halfblocks());
     let covers = CoverLoader::spawn(picker);
@@ -915,30 +917,30 @@ pub fn run() -> ExitCode {
         // 2c. Drain MPRIS desktop media-key actions.
         while let Some(action) = mpris.try_recv() {
             match action {
-                MprisAction::Play if engine.status().state != PlaybackState::Stopped => {
+                MediaAction::Play if engine.status().state != PlaybackState::Stopped => {
                     engine.send(Command::Play);
                 }
-                MprisAction::Pause => engine.send(Command::Pause),
-                MprisAction::Play | MprisAction::PlayPause => {
+                MediaAction::Pause => engine.send(Command::Pause),
+                MediaAction::Play | MediaAction::PlayPause => {
                     toggle_play(&engine, &library, &worker, &mut state, &mut play_ctrl);
                 }
-                MprisAction::Stop => {
+                MediaAction::Stop => {
                     let new_gen = play_ctrl.cancel();
                     worker.set_play_generation(new_gen);
                     state.starting_message = None;
                     engine.send(Command::Stop);
                 }
-                MprisAction::Next => {
+                MediaAction::Next => {
                     if let Some(next) = state.queue.next_manual().cloned() {
                         start_track(&library, &worker, &mut state, &mut play_ctrl, next);
                     }
                 }
-                MprisAction::Previous => {
+                MediaAction::Previous => {
                     if let Some(prev) = state.queue.prev().cloned() {
                         start_track(&library, &worker, &mut state, &mut play_ctrl, prev);
                     }
                 }
-                MprisAction::Seek(offset_us) => {
+                MediaAction::Seek(offset_us) => {
                     let status = engine.status();
                     let target = if offset_us >= 0 {
                         status
@@ -952,12 +954,12 @@ pub fn run() -> ExitCode {
                     let clamped = clamp_seek(target, status.duration);
                     engine.send(Command::Seek(clamped));
                 }
-                MprisAction::SetPosition(pos) => {
+                MediaAction::SetPosition(pos) => {
                     let clamped = clamp_seek(pos, engine.status().duration);
                     engine.send(Command::Seek(clamped));
                 }
-                MprisAction::SetVolume(vol) => engine.send(Command::SetVolume(vol)),
-                MprisAction::Quit => state.should_quit = true,
+                MediaAction::SetVolume(vol) => engine.send(Command::SetVolume(vol)),
+                MediaAction::Quit => state.should_quit = true,
             }
         }
 
@@ -1021,7 +1023,7 @@ pub fn run() -> ExitCode {
         let can_next = state.queue.peek_next().is_some();
         let can_prev = state.queue.current_index().is_some_and(|i| i > 0)
             || (state.queue.repeat() == RepeatMode::All && !state.queue.is_empty());
-        let mut snapshot = MprisSnapshot::from_status(&status, can_next, can_prev);
+        let mut snapshot = MediaSnapshot::from_status(&status, can_next, can_prev);
         if let Some(track) = &state.starting {
             // Desktop players show the next track right away, like the TUI.
             snapshot.state = PlaybackState::Loading;
@@ -1211,17 +1213,6 @@ fn save_queue(
     if let Err(err) = saver.save(&state.queue, position) {
         logging::warn("session", &format!("cannot save the queue: {err}"));
     }
-}
-
-/// `dir` with the home directory shortened to `~`.
-fn display_dir(dir: &std::path::Path) -> String {
-    crate::config::home_dir()
-        .and_then(|home| {
-            dir.strip_prefix(home)
-                .ok()
-                .map(|rest| format!("~/{}", rest.display()))
-        })
-        .unwrap_or_else(|| dir.display().to_string())
 }
 
 /// Why a track could not be played, in words the user can act on, and whether

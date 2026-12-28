@@ -4,9 +4,9 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use crate::catalog::Catalog;
-use crate::config::default_data_dir;
 use crate::download;
 use crate::library::Library;
+use crate::paths::default_data_dir;
 use crate::source::ytdlp::YtDlp;
 
 use super::args::{DownloadArgs, Target, classify};

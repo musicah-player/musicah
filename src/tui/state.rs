@@ -9,12 +9,13 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::catalog::{AlbumWithTracks, ArtistPage, ArtistSummary};
-use crate::config::{DefaultSearchSource, SortDir, SortKey, SortSpec};
+use crate::config::SearchSource;
 use crate::covers::CoverKey;
 use crate::i18n::{self, HelpEntry, HelpScope, Language};
 use crate::library::{AlbumInfo, LibraryTrack, PlaylistSummary};
 use crate::queue::Queue;
 use crate::track_details::TrackDetails;
+use crate::tui::sort::{SortDir, SortKey, SortSpec};
 use crate::types::{TrackInfo, TrackRef};
 
 /// Active focus pane in the 3-column layout.
@@ -84,11 +85,11 @@ impl SearchMode {
         SearchMode::Library,
     ];
 
-    pub fn from_config_default(src: DefaultSearchSource) -> Self {
+    pub fn from_config_default(src: SearchSource) -> Self {
         match src {
-            DefaultSearchSource::YouTubeMusic => SearchMode::BestAll,
-            DefaultSearchSource::YouTube => SearchMode::YouTube,
-            DefaultSearchSource::SoundCloud => SearchMode::SoundCloud,
+            SearchSource::YouTubeMusic => SearchMode::BestAll,
+            SearchSource::YouTube => SearchMode::YouTube,
+            SearchSource::SoundCloud => SearchMode::SoundCloud,
         }
     }
 
@@ -619,7 +620,7 @@ pub struct AppState {
 }
 
 impl AppState {
-    pub fn new(default_source: DefaultSearchSource, language: Language) -> Self {
+    pub fn new(default_source: SearchSource, language: Language) -> Self {
         let t = i18n::text(language);
         let mut state = Self {
             language,
@@ -1727,7 +1728,7 @@ mod tests {
 
     #[test]
     fn album_drill_down_and_leave_restores_selection() {
-        let mut state = AppState::new(DefaultSearchSource::YouTubeMusic, Language::En);
+        let mut state = AppState::new(SearchSource::YouTubeMusic, Language::En);
         let a1 = AlbumInfo {
             id: "ytm:A1".into(),
             title: "Around the Fur".into(),
@@ -1789,7 +1790,7 @@ mod tests {
 
     #[test]
     fn nav_stack_supports_multiple_levels_and_root_views_reset_it() {
-        let mut state = AppState::new(DefaultSearchSource::YouTubeMusic, Language::En);
+        let mut state = AppState::new(SearchSource::YouTubeMusic, Language::En);
         state.pane = Pane::Main;
         state.show_tracks("Results", TrackListKind::Results, rows(&["a", "b", "c"]));
         state.move_selection(2);
@@ -1826,7 +1827,7 @@ mod tests {
 
     #[test]
     fn nav_stack_is_bounded() {
-        let mut state = AppState::new(DefaultSearchSource::YouTubeMusic, Language::En);
+        let mut state = AppState::new(SearchSource::YouTubeMusic, Language::En);
         for i in 0..(MAX_NAV_DEPTH + 10) {
             state.push_view(MainView::track_list(
                 format!("v{i}"),
@@ -1839,7 +1840,7 @@ mod tests {
 
     #[test]
     fn refresh_view_keeps_history_and_clamps_selection() {
-        let mut state = AppState::new(DefaultSearchSource::YouTubeMusic, Language::En);
+        let mut state = AppState::new(SearchSource::YouTubeMusic, Language::En);
         state.pane = Pane::Main;
         state.show_tracks("Root", TrackListKind::Results, rows(&["r"]));
         state.push_view(MainView::track_list(
@@ -1860,7 +1861,7 @@ mod tests {
 
     #[test]
     fn selected_row_exposes_real_playlist_position() {
-        let mut state = AppState::new(DefaultSearchSource::YouTubeMusic, Language::En);
+        let mut state = AppState::new(SearchSource::YouTubeMusic, Language::En);
         state.pane = Pane::Main;
         // Rows deliberately out of stored order (as after an in-memory sort).
         let mut r = rows(&["third", "first"]);
@@ -1876,7 +1877,7 @@ mod tests {
 
     #[test]
     fn language_switch_retitles_standard_views_on_the_stack_too() {
-        let mut state = AppState::new(DefaultSearchSource::YouTubeMusic, Language::En);
+        let mut state = AppState::new(SearchSource::YouTubeMusic, Language::En);
         state.show_albums("Saved Albums", AlbumListKind::Saved, Vec::new());
         state.push_view(MainView::track_list(
             "Album · X",
@@ -1913,7 +1914,7 @@ mod tests {
 
     #[test]
     fn search_history_dedups_and_browses_with_arrows() {
-        let mut state = AppState::new(DefaultSearchSource::YouTubeMusic, Language::En);
+        let mut state = AppState::new(SearchSource::YouTubeMusic, Language::En);
         state.remember_search("deftones");
         state.remember_search("tool");
         state.remember_search("deftones");
@@ -1945,7 +1946,7 @@ mod tests {
 
     #[test]
     fn search_history_is_bounded() {
-        let mut state = AppState::new(DefaultSearchSource::YouTubeMusic, Language::En);
+        let mut state = AppState::new(SearchSource::YouTubeMusic, Language::En);
         for i in 0..(MAX_SEARCH_HISTORY + 5) {
             state.remember_search(&format!("q{i}"));
         }
@@ -2009,7 +2010,7 @@ mod tests {
 
     #[test]
     fn artist_page_selection_queue_and_expansion() {
-        let mut state = AppState::new(DefaultSearchSource::YouTubeMusic, Language::En);
+        let mut state = AppState::new(SearchSource::YouTubeMusic, Language::En);
         state.pane = Pane::Main;
         state.push_view(MainView::artist(page()));
         assert_eq!(state.selected_track().unwrap().title, "Change");
@@ -2043,7 +2044,7 @@ mod tests {
 
     #[test]
     fn show_all_completes_while_another_view_is_open() {
-        let mut state = AppState::new(DefaultSearchSource::YouTubeMusic, Language::En);
+        let mut state = AppState::new(SearchSource::YouTubeMusic, Language::En);
         state.push_view(MainView::artist(page()));
         expand(&mut state);
         state.push_view(MainView::album_list(
@@ -2064,7 +2065,7 @@ mod tests {
 
     #[test]
     fn moving_elsewhere_gives_up_on_pages_but_not_on_library_changes() {
-        let mut state = AppState::new(DefaultSearchSource::YouTubeMusic, Language::En);
+        let mut state = AppState::new(SearchSource::YouTubeMusic, Language::En);
         let old = state.begin_activity(ActivityKind::Page, "first search".into());
         let new = state.begin_activity(ActivityKind::Page, "second search".into());
         assert_eq!(
@@ -2089,7 +2090,7 @@ mod tests {
 
     #[test]
     fn sidebar_keeps_its_playlist_when_the_order_changes() {
-        let mut state = AppState::new(DefaultSearchSource::YouTubeMusic, Language::En);
+        let mut state = AppState::new(SearchSource::YouTubeMusic, Language::En);
         let playlist = |id, name: &str| PlaylistSummary {
             id,
             name: name.into(),
@@ -2115,7 +2116,7 @@ mod tests {
 
     #[test]
     fn sort_filter_and_offline_only_transform_rows_while_preserving_original_positions() {
-        let mut state = AppState::new(DefaultSearchSource::YouTubeMusic, Language::En);
+        let mut state = AppState::new(SearchSource::YouTubeMusic, Language::En);
         state.pane = Pane::Main;
 
         let mut t1 = track("aaaaaaaaaaa", "Zulu");
@@ -2183,7 +2184,7 @@ mod tests {
 
     #[test]
     fn opening_and_refreshing_sorted_view_keeps_selection_accurate() {
-        let mut state = AppState::new(DefaultSearchSource::YouTubeMusic, Language::En);
+        let mut state = AppState::new(SearchSource::YouTubeMusic, Language::En);
         state.pane = Pane::Main;
         state.view_sorts.insert(
             "favorites".into(),
@@ -2239,7 +2240,7 @@ mod tests {
 
     #[test]
     fn sidebar_follows_the_view_and_searches_start_unsorted() {
-        let mut state = AppState::new(DefaultSearchSource::YouTubeMusic, Language::En);
+        let mut state = AppState::new(SearchSource::YouTubeMusic, Language::En);
         let kind = TrackListKind::Results;
         state
             .view_sorts
@@ -2254,7 +2255,7 @@ mod tests {
 
     #[test]
     fn cover_belongs_to_the_playing_track() {
-        let mut state = AppState::new(DefaultSearchSource::YouTubeMusic, Language::En);
+        let mut state = AppState::new(SearchSource::YouTubeMusic, Language::En);
         let track = |id: &str| TrackInfo::new(TrackRef::YouTube(id.into()), id);
         state.queue.push(track("queued"));
         state.pane = Pane::Queue;
@@ -2272,7 +2273,7 @@ mod tests {
 
     #[test]
     fn choosing_a_track_gives_up_on_the_album_to_shuffle() {
-        let mut state = AppState::new(DefaultSearchSource::YouTubeMusic, Language::En);
+        let mut state = AppState::new(SearchSource::YouTubeMusic, Language::En);
         let tracks = || vec![TrackInfo::new(TrackRef::YouTube("a".into()), "A")];
         let album = state.begin_activity(ActivityKind::Play, "album".into());
         state.abandon_page();
@@ -2293,7 +2294,7 @@ mod tests {
             name: name.into(),
             track_count: 0,
         };
-        let mut state = AppState::new(DefaultSearchSource::YouTubeMusic, Language::En);
+        let mut state = AppState::new(SearchSource::YouTubeMusic, Language::En);
         state.set_playlists(vec![playlist(1, "B"), playlist(2, "C")]);
         let mut choose = |row: usize, playlists| {
             state.overlay = Overlay::AddToPlaylist {

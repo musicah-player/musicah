@@ -18,8 +18,8 @@ use ratatui::layout::Rect;
 use ratatui_image::picker::Picker;
 use ratatui_image::protocol::StatefulProtocol;
 
-use crate::config::default_cache_dir;
 use crate::logging;
+use crate::paths::default_cache_dir;
 use crate::types::{TrackInfo, TrackRef};
 
 /// Maximum cover image download size (5 MiB).

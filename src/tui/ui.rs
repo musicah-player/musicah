@@ -18,12 +18,12 @@ use ratatui_image::protocol::StatefulProtocol;
 use ratatui_image::{Resize, StatefulImage};
 
 use crate::catalog::{is_lossless_local, is_soundcloud_preview};
-use crate::config::SortKey;
 use crate::covers::square_area_in;
 use crate::engine::{AudioMeters, PlaybackState, Status};
 use crate::i18n::{self, Language, Text};
 use crate::queue::RepeatMode;
 use crate::track_details::TrackDetails;
+use crate::tui::sort::SortKey;
 use crate::types::{GainOrigin, SourceKind, TrackInfo, TrackRef};
 
 use crate::library::AlbumInfo;
@@ -2337,7 +2337,7 @@ mod tests {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
 
-    use crate::config::DefaultSearchSource;
+    use crate::config::SearchSource;
     use crate::types::{StreamFormat, TrackRef};
 
     use super::*;
@@ -2373,7 +2373,7 @@ mod tests {
     #[test]
     fn renders_main_layout_and_overlays_without_panicking() {
         for lang in [Language::En, Language::It] {
-            let mut state = AppState::new(DefaultSearchSource::YouTubeMusic, lang);
+            let mut state = AppState::new(SearchSource::YouTubeMusic, lang);
             let st = sample_status();
             let mut meters = MeterState::default();
             meters.update(
@@ -2460,7 +2460,7 @@ mod tests {
         let st = sample_status();
         let meters = MeterState::default();
         let mut covers = CoverProtocols::default();
-        let mut state = AppState::new(DefaultSearchSource::YouTubeMusic, Language::En);
+        let mut state = AppState::new(SearchSource::YouTubeMusic, Language::En);
         let mut terminal = Terminal::new(TestBackend::new(140, 36)).unwrap();
 
         state.open_search();
@@ -2608,7 +2608,7 @@ mod tests {
 
     #[test]
     fn help_scrolls_to_its_last_row_in_small_windows() {
-        let mut state = AppState::new(DefaultSearchSource::YouTubeMusic, Language::En);
+        let mut state = AppState::new(SearchSource::YouTubeMusic, Language::En);
         state.open_help();
         assert!(!rendered(&state, 80, 24).contains("Quit"));
         assert!(state.help_max_scroll.get() > 0);
@@ -2626,7 +2626,7 @@ mod tests {
 
     #[test]
     fn hints_follow_the_pane_and_empty_views_explain_themselves() {
-        let mut state = AppState::new(DefaultSearchSource::YouTubeMusic, Language::En);
+        let mut state = AppState::new(SearchSource::YouTubeMusic, Language::En);
         state.music_dir = "~/Songs".into();
         assert!(rendered(&state, 130, 38).contains("n new playlist"));
         state.pane = Pane::Queue;
@@ -2653,7 +2653,7 @@ mod tests {
 
     #[test]
     fn narrow_windows_drop_columns_and_never_overlap_the_header() {
-        let mut state = AppState::new(DefaultSearchSource::YouTubeMusic, Language::En);
+        let mut state = AppState::new(SearchSource::YouTubeMusic, Language::En);
         state.queue.push(sample_status().track.unwrap());
         let t = i18n::text(Language::En);
         let panes = |state: &AppState, width| {
@@ -2685,7 +2685,7 @@ mod tests {
                 "{width}"
             );
         }
-        let mut state = AppState::new(DefaultSearchSource::YouTubeMusic, Language::En);
+        let mut state = AppState::new(SearchSource::YouTubeMusic, Language::En);
         let mut track = TrackInfo::new(TrackRef::YouTube("a".into()), title);
         track.artist = Some("Some ❤️ one".into());
         track.duration = Some(Duration::from_secs(200));
@@ -2704,7 +2704,7 @@ mod tests {
             "Follow the artist here: https://www.example.com/some/really/long/path/index.html\n";
         for text in [prose.repeat(20), link.repeat(15)] {
             for (width, height) in [(80, 24), (120, 36), (160, 45)] {
-                let mut state = AppState::new(DefaultSearchSource::YouTubeMusic, Language::En);
+                let mut state = AppState::new(SearchSource::YouTubeMusic, Language::En);
                 state.open_track_info(TrackInfo::new(TrackRef::YouTube("a".into()), "T"), 0, false);
                 if let Overlay::TrackInfo {
                     details,

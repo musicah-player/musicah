@@ -20,7 +20,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::catalog::{AlbumWithTracks, ArtistMoreRef, ArtistPage, ArtistSummary, Catalog};
-use crate::config::DefaultSearchSource;
+use crate::config::SearchSource;
 use crate::import::{self, PlaylistEntry};
 use crate::library::{AlbumInfo, Library};
 use crate::logging;
@@ -114,7 +114,7 @@ pub enum Job {
     },
     ImportPlaylist {
         path: PathBuf,
-        default_source: DefaultSearchSource,
+        default_source: SearchSource,
     },
     Shutdown,
 }
@@ -468,9 +468,9 @@ fn run_worker(
             },
             Job::SearchSongs { query, mode } => {
                 let source = match mode {
-                    SearchMode::YouTubeMusicSongs => DefaultSearchSource::YouTubeMusic,
-                    SearchMode::YouTube => DefaultSearchSource::YouTube,
-                    SearchMode::SoundCloud => DefaultSearchSource::SoundCloud,
+                    SearchMode::YouTubeMusicSongs => SearchSource::YouTubeMusic,
+                    SearchMode::YouTube => SearchSource::YouTube,
+                    SearchMode::SoundCloud => SearchSource::SoundCloud,
                     SearchMode::BestAll
                     | SearchMode::YouTubeMusicAlbums
                     | SearchMode::YouTubeMusicArtists

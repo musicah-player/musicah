@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::config::default_state_dir;
+use crate::paths::default_state_dir;
 
 /// Default maximum log size before rotating to `<path>.old` on startup (2 MiB).
 pub const MAX_LOG_BYTES: u64 = 2 * 1024 * 1024;

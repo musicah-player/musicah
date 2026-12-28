@@ -10,11 +10,11 @@ use std::time::Duration;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 
-use crate::config::{default_data_dir, default_tools_dir};
 use crate::engine::output::{DeviceType, InterfaceType, OutputDevice, list_outputs};
 use crate::i18n::{self, AboutText, Text, counted};
 use crate::library::{Library, LibraryStats};
 use crate::logo::{self, Logo};
+use crate::paths::{default_data_dir, default_tools_dir};
 use crate::tools::{self, Installed};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");

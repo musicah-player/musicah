@@ -1,15 +1,26 @@
-//! Desktop media controls for systems without an implementation yet: same
-//! interface as the Linux one, but nothing is published or received.
+//! Media keys and desktop panels.
+//!
+//! Every system has its own `MediaControls`, with the same functions.
+
+#[cfg(target_os = "linux")]
+mod mpris;
+#[cfg(target_os = "linux")]
+pub use mpris::MediaControls;
+
+#[cfg(not(target_os = "linux"))]
+mod unsupported;
+#[cfg(not(target_os = "linux"))]
+pub use unsupported::MediaControls;
 
 use std::time::Duration;
 
 use crate::engine::{PlaybackState, Status};
 use crate::types::TrackInfo;
 
-/// Incoming control action triggered by a D-Bus MPRIS client (`playerctl`,
-/// `waybar`, hardware media keys).
+/// What a media key or a desktop panel asks for.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 #[derive(Clone, Debug, PartialEq)]
-pub enum MprisAction {
+pub enum MediaAction {
     Play,
     Pause,
     PlayPause,
@@ -25,9 +36,9 @@ pub enum MprisAction {
     Quit,
 }
 
-/// Snapshot of player state published over MPRIS.
+/// What the desktop shows about the player.
 #[derive(Clone, Debug, PartialEq)]
-pub struct MprisSnapshot {
+pub struct MediaSnapshot {
     pub state: PlaybackState,
     pub track: Option<TrackInfo>,
     pub position: Duration,
@@ -37,7 +48,7 @@ pub struct MprisSnapshot {
     pub can_go_previous: bool,
 }
 
-impl Default for MprisSnapshot {
+impl Default for MediaSnapshot {
     fn default() -> Self {
         Self {
             state: PlaybackState::Stopped,
@@ -51,7 +62,7 @@ impl Default for MprisSnapshot {
     }
 }
 
-impl MprisSnapshot {
+impl MediaSnapshot {
     pub fn from_status(status: &Status, can_go_next: bool, can_go_previous: bool) -> Self {
         Self {
             state: status.state,
@@ -62,20 +73,5 @@ impl MprisSnapshot {
             can_go_next,
             can_go_previous,
         }
-    }
-}
-
-/// Placeholder with the interface of the Linux MPRIS service.
-pub struct MprisHandle;
-
-impl MprisHandle {
-    pub fn spawn() -> Self {
-        Self
-    }
-
-    pub fn update(&self, _snapshot: MprisSnapshot) {}
-
-    pub fn try_recv(&self) -> Option<MprisAction> {
-        None
     }
 }

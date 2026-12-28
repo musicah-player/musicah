@@ -10,12 +10,13 @@ use std::time::Instant;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use crate::config::{Config, SortKey};
+use crate::config::Config;
 use crate::covers::{CoverLoader, CoverSlot};
 use crate::engine::Engine;
 use crate::i18n::{self, Language, Text};
 use crate::library::{AlbumInfo, Library};
 use crate::queue::RepeatMode;
+use crate::tui::sort::SortKey;
 use crate::types::{TrackInfo, TrackRef};
 
 use super::downloader::{Downloader, EnqueueResult};
@@ -337,7 +338,7 @@ pub(super) fn sort_key_label(key: SortKey, is_album_list: bool, t: &Text) -> &'s
 
 fn format_sort_toast(
     key: SortKey,
-    dir: crate::config::SortDir,
+    dir: crate::tui::sort::SortDir,
     is_album_list: bool,
     t: &Text,
 ) -> String {
@@ -920,7 +921,7 @@ fn handle_overlay_key(key: KeyEvent, state: &mut AppState, ctx: &mut KeyCtx<'_>)
                 state.overlay = Overlay::None;
                 if !raw.is_empty() {
                     let expanded = if let Some(rest) = raw.strip_prefix("~/")
-                        && let Some(home) = crate::config::home_dir()
+                        && let Some(home) = crate::paths::home_dir()
                     {
                         home.join(rest)
                     } else {
@@ -1621,7 +1622,7 @@ fn go_to_album(state: &mut AppState, ctx: &mut KeyCtx<'_>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::DefaultSearchSource;
+    use crate::config::SearchSource;
     use crossterm::event::KeyEventKind;
 
     fn key(code: KeyCode) -> KeyEvent {
@@ -1639,7 +1640,7 @@ mod tests {
 
     fn setup() -> (AppState, Library) {
         let library = Library::open_in_memory().expect("library");
-        let mut state = AppState::new(DefaultSearchSource::YouTubeMusic, Language::En);
+        let mut state = AppState::new(SearchSource::YouTubeMusic, Language::En);
         reload_playlists(&library, &mut state);
         (state, library)
     }

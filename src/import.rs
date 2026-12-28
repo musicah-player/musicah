@@ -6,8 +6,8 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::config::{expand_tilde, home_dir};
 use crate::links;
+use crate::paths::{expand_tilde, home_dir};
 use crate::source::scan::is_supported_audio;
 use crate::types::TrackRef;
 
@@ -534,7 +534,7 @@ https://soundcloud.com/artist/track?si=abc
                 Path::new("/a\u{e8}.mp3")
             );
         }
-        let home = crate::config::home_dir().expect("home");
+        let home = crate::paths::home_dir().expect("home");
         assert_eq!(local("~/x.mp3"), home.join("x.mp3"));
     }
 
