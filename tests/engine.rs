@@ -242,6 +242,9 @@ fn playback_resumes_on_a_new_output_when_the_device_is_lost() {
     let output = ManualOutput::default();
     let (engine, events) = Engine::spawn(Box::new(output.clone()));
     engine.load(request(ramp_wav("lost.wav", 2 * RATE), GainInfo::default()));
+    wait_for(&events, "Loaded", |e| matches!(e, Event::Loaded { .. }));
+    // Nothing reads this output: what is written now is still there afterwards.
+    std::thread::sleep(Duration::from_millis(100));
     engine.send(Command::Seek(Duration::from_secs(1)));
     wait_for(&events, "Seeked", |e| matches!(e, Event::Seeked(_)));
 

@@ -38,6 +38,13 @@ impl RingShared {
         self.read_total.load(Ordering::Acquire)
     }
 
+    /// Index of the next sample to be heard: after a flush the consumer may not
+    /// have dropped the stale ones yet.
+    pub fn next_heard(&self) -> u64 {
+        self.read_total()
+            .max(self.discard_until.load(Ordering::Acquire))
+    }
+
     pub fn written_total(&self) -> u64 {
         self.written_total.load(Ordering::Acquire)
     }

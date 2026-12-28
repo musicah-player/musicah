@@ -232,7 +232,7 @@ impl Shared {
             (Some(ring), Some(Playing { format, .. })) => {
                 let frame = self
                     .timeline
-                    .frame_at(ring.read_total(), u64::from(format.channels));
+                    .frame_at(ring.next_heard(), u64::from(format.channels));
                 (
                     Duration::from_secs_f64(frame as f64 / f64::from(format.sample_rate)),
                     ring.underruns.load(Relaxed),
