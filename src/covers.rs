@@ -15,7 +15,6 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use image::imageops::FilterType;
 use image::{DynamicImage, GenericImageView};
 use lofty::file::TaggedFileExt;
-use ratatui::layout::Rect;
 use ratatui_image::picker::Picker;
 use ratatui_image::protocol::StatefulProtocol;
 use ureq::Agent;
@@ -53,16 +52,23 @@ pub enum CoverKey {
     Url(String),
 }
 
-enum CoverJob {
-    Track {
-        slot: CoverSlot,
-        track: Box<TrackInfo>,
-    },
-    Url {
-        slot: CoverSlot,
-        url: String,
-    },
-    Shutdown,
+struct CoverJob {
+    slot: CoverSlot,
+    source: CoverSource,
+}
+
+enum CoverSource {
+    Track(Box<TrackInfo>),
+    Url(String),
+}
+
+impl CoverSource {
+    fn key(&self) -> CoverKey {
+        match self {
+            CoverSource::Track(track) => CoverKey::Track(track.track_ref.clone()),
+            CoverSource::Url(url) => CoverKey::Url(url.clone()),
+        }
+    }
 }
 
 /// Decoded cover ready to render in a specific [`CoverSlot`].
@@ -152,22 +158,21 @@ impl CoverCache {
 
     fn load_exact_url(&self, url: &str) -> crate::Result<DynamicImage> {
         let path = self.cache_path(url);
-        if let Ok(bytes) = fs::read(&path)
-            && let Ok(img) = decode_square(&bytes)
-        {
+        if let Some(img) = cached(&path) {
             return Ok(img);
         }
-
         let bytes = fetch_image_bytes(url)?;
         let img = decode_square(&bytes)?;
-
-        if fs::create_dir_all(&self.dir).is_ok() {
-            let tmp = path.with_extension("tmp");
-            if fs::write(&tmp, &bytes).is_ok() {
-                let _ = fs::rename(&tmp, &path);
-            }
-        }
+        self.store(&path, &bytes);
         Ok(img)
+    }
+
+    /// Keeps an image for the next time; without it, it is only loaded again.
+    fn store(&self, path: &Path, bytes: &[u8]) {
+        let tmp = path.with_extension("tmp");
+        let _ = fs::create_dir_all(&self.dir)
+            .and_then(|()| fs::write(&tmp, bytes))
+            .and_then(|()| fs::rename(&tmp, path));
     }
 
     /// Extracts embedded picture art from a local audio file via `lofty`.
@@ -175,39 +180,29 @@ impl CoverCache {
         // A changed file may have another cover.
         let modified = modified_at(audio_path).as_nanos();
         let key = format!("embedded:{modified}:{}", audio_path.to_string_lossy());
-        let cache = self.cache_path(&key);
-        if let Ok(bytes) = fs::read(&cache)
-            && let Ok(img) = decode_square(&bytes)
-        {
+        let path = self.cache_path(&key);
+        if let Some(img) = cached(&path) {
             return Ok(Some(img));
         }
-
-        let tagged = match lofty::read_from_path(audio_path) {
-            Ok(t) => t,
-            Err(_) => return Ok(None),
-        };
-        let picture = tagged
-            .tags()
-            .iter()
-            .flat_map(|tag| tag.pictures().iter())
-            .next();
-        let Some(pic) = picture else {
+        let Ok(tagged) = lofty::read_from_path(audio_path) else {
             return Ok(None);
         };
-
-        let bytes = pic.data();
-        if bytes.len() > MAX_COVER_BYTES {
+        let mut pictures = tagged.tags().iter().flat_map(|tag| tag.pictures());
+        let Some(picture) = pictures.next().map(|picture| picture.data()) else {
+            return Ok(None);
+        };
+        if picture.len() > MAX_COVER_BYTES {
             return Ok(None);
         }
-        let img = decode_square(bytes)?;
-        if fs::create_dir_all(&self.dir).is_ok() {
-            let tmp = cache.with_extension("tmp");
-            if fs::write(&tmp, bytes).is_ok() {
-                let _ = fs::rename(&tmp, &cache);
-            }
-        }
+        let img = decode_square(picture)?;
+        self.store(&path, picture);
         Ok(Some(img))
     }
+}
+
+/// An image saved by [`CoverCache::store`].
+fn cached(path: &Path) -> Option<DynamicImage> {
+    decode_square(&fs::read(path).ok()?).ok()
 }
 
 /// Background thread that fetches, square-crops, caches, and turns cover art
@@ -236,51 +231,27 @@ impl CoverLoader {
                 let mut loads = 0u32;
 
                 while let Ok(first) = job_rx.recv() {
-                    if matches!(first, CoverJob::Shutdown) {
-                        return;
-                    }
                     // Coalesce queued jobs per slot so rapid scrolling never
                     // triggers stale downloads, while preserving independent slots.
-                    let mut latest: HashMap<CoverSlot, CoverJob> = HashMap::new();
-                    insert_job(&mut latest, first);
-                    while let Ok(next) = job_rx.try_recv() {
-                        if matches!(next, CoverJob::Shutdown) {
-                            return;
-                        }
-                        insert_job(&mut latest, next);
-                    }
+                    let mut latest = HashMap::from([(first.slot, first.source)]);
+                    latest.extend(job_rx.try_iter().map(|job| (job.slot, job.source)));
 
                     // An open window is what the user is looking at.
                     for slot in [CoverSlot::Detail, CoverSlot::Preview] {
-                        let Some(job) = latest.remove(&slot) else {
+                        let Some(source) = latest.remove(&slot) else {
                             continue;
                         };
-                        let (key, img_res) = match job {
-                            CoverJob::Track { track, .. } => {
-                                let key = CoverKey::Track(track.track_ref.clone());
-                                if let TrackRef::Local(path) = &track.track_ref {
-                                    let modified = modified_at(path);
-                                    if read_at.insert(key.clone(), modified) != Some(modified) {
-                                        ram_cache.remove(&key);
-                                    }
-                                }
-                                if let Some(img) = ram_cache.get(&key) {
-                                    (key, Ok(Some(img.clone())))
-                                } else {
-                                    let res = cache.load_for_track(&track);
-                                    (key, res)
-                                }
+                        let key = source.key();
+                        if let CoverKey::Track(TrackRef::Local(path)) = &key {
+                            let modified = modified_at(path);
+                            if read_at.insert(key.clone(), modified) != Some(modified) {
+                                ram_cache.remove(&key);
                             }
-                            CoverJob::Url { url, .. } => {
-                                let key = CoverKey::Url(url.clone());
-                                if let Some(img) = ram_cache.get(&key) {
-                                    (key, Ok(Some(img.clone())))
-                                } else {
-                                    let res = cache.load_url(&url).map(Some);
-                                    (key, res)
-                                }
-                            }
-                            CoverJob::Shutdown => return,
+                        }
+                        let img_res = match (ram_cache.get(&key), source) {
+                            (Some(img), _) => Ok(Some(img.clone())),
+                            (None, CoverSource::Track(track)) => cache.load_for_track(&track),
+                            (None, CoverSource::Url(url)) => cache.load_url(&url).map(Some),
                         };
 
                         loads += 1;
@@ -321,24 +292,21 @@ impl CoverLoader {
     }
 
     pub fn request_track(&self, slot: CoverSlot, track: TrackInfo) {
-        let _ = self.tx.send(CoverJob::Track {
+        let _ = self.tx.send(CoverJob {
             slot,
-            track: Box::new(track),
+            source: CoverSource::Track(Box::new(track)),
         });
     }
 
     pub fn request_url(&self, slot: CoverSlot, url: String) {
-        let _ = self.tx.send(CoverJob::Url { slot, url });
+        let _ = self.tx.send(CoverJob {
+            slot,
+            source: CoverSource::Url(url),
+        });
     }
 
     pub fn try_recv(&self) -> Option<CoverLoaded> {
         self.rx.try_recv().ok()
-    }
-}
-
-impl Drop for CoverLoader {
-    fn drop(&mut self) {
-        let _ = self.tx.send(CoverJob::Shutdown);
     }
 }
 
@@ -349,33 +317,6 @@ fn modified_at(path: &Path) -> Duration {
         .ok()
         .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
         .unwrap_or_default()
-}
-
-fn insert_job(map: &mut HashMap<CoverSlot, CoverJob>, job: CoverJob) {
-    let slot = match &job {
-        CoverJob::Track { slot, .. } | CoverJob::Url { slot, .. } => *slot,
-        CoverJob::Shutdown => return,
-    };
-    map.insert(slot, job);
-}
-
-/// Computes the largest **visually square** cell rectangle centered inside
-/// `area`, taking the terminal's `(cell_width_px, cell_height_px)` aspect
-/// ratio into account.
-pub fn square_area_in(area: Rect, font_size: (u16, u16)) -> Rect {
-    if area.width == 0 || area.height == 0 {
-        return Rect::new(area.x, area.y, 0, 0);
-    }
-    let cell_w = u32::from(font_size.0.max(1));
-    let cell_h = u32::from(font_size.1.max(1));
-    let avail_px_w = u32::from(area.width) * cell_w;
-    let avail_px_h = u32::from(area.height) * cell_h;
-    let side_px = avail_px_w.min(avail_px_h);
-    let cols = (side_px / cell_w).max(1).min(u32::from(area.width)) as u16;
-    let rows = (side_px / cell_h).max(1).min(u32::from(area.height)) as u16;
-    let x = area.x + area.width.saturating_sub(cols) / 2;
-    let y = area.y + area.height.saturating_sub(rows) / 2;
-    Rect::new(x, y, cols, rows)
 }
 
 /// Upgrades small Google / YouTube Music square thumbnails (`=w120-h120-...`)
@@ -551,16 +492,6 @@ mod tests {
             upgrade_ytm_thumbnail_url("https://i.ytimg.com/vi/abc/hqdefault.jpg"),
             None
         );
-    }
-
-    #[test]
-    fn square_area_accounts_for_terminal_cell_aspect_ratio() {
-        // Typical 8x16 cell font: 24 cols x 14 rows => 192x224 px => 192x192 px => 24x12 cells.
-        let sq = square_area_in(Rect::new(10, 5, 24, 14), (8, 16));
-        assert_eq!(sq.width, 24);
-        assert_eq!(sq.height, 12);
-        assert_eq!(sq.x, 10);
-        assert_eq!(sq.y, 6); // centered vertically
     }
 
     #[test]

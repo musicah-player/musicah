@@ -89,6 +89,7 @@ pub const IT: Text = Text {
     info_likes: "mi piace",
     info_reposts: "repost",
     info_not_measured: "non ancora misurato",
+    info_measured: "misurato EBU R128",
     info_no_extra: "Nessun credito aggiuntivo disponibile.",
 
     busy_loading: "Caricamento",

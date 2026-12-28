@@ -20,10 +20,10 @@ pub use cover::CoverProtocols;
 pub use meters::MeterState;
 
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Direction, Layout, Rect};
-use ratatui::style::{Modifier, Style};
+use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::Paragraph;
+use ratatui::widgets::{Block, Borders, Paragraph};
 
 use crate::engine::Status;
 use crate::i18n::{self, Text};
@@ -37,7 +37,7 @@ use modals::{
 };
 use queue::{draw_queue_pane, draw_right_column};
 use sidebar::draw_library_pane;
-use style::{ACCENT, MUTED};
+use style::{ACCENT, MUTED, bold};
 use text::{text_width, truncate_chars};
 use track_info::{TrackInfoModalView, draw_track_info_modal};
 
@@ -54,32 +54,29 @@ pub fn draw(
     covers: &mut CoverProtocols,
 ) {
     let t = i18n::text(state.language);
-    let modal_open = !matches!(state.overlay, Overlay::None);
     // Very short windows keep every row for the lists.
     let hint_rows = u16::from(frame.area().height >= 16);
 
-    let outer = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(1), // Minimal top header
-            Constraint::Length(1), // Hairline divider
-            Constraint::Min(10),   // 3-column borderless body
-            Constraint::Length(hint_rows),
-        ])
-        .split(frame.area());
+    let [header, divider, body, hints] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Min(10),
+        Constraint::Length(hint_rows),
+    ])
+    .areas(frame.area());
 
-    if hint_rows > 0 && !modal_open {
-        draw_hints(frame, outer[3], state, t);
+    if hint_rows > 0 && !state.modal_open() {
+        draw_hints(frame, hints, state, t);
     }
-    draw_header(frame, outer[0], state, status, hint_rows == 0, t);
-    draw_hrule(frame, outer[1]);
+    draw_header(frame, header, state, status, hint_rows == 0, t);
+    draw_hrule(frame, divider);
 
-    draw_body(frame, outer[2], state, status, meters, covers, t);
+    draw_body(frame, body, state, status, meters, covers, t);
 
     match &state.overlay {
         Overlay::None => {}
         Overlay::Search { query, mode, .. } => {
-            draw_search_modal(frame, query, *mode, state.language, t);
+            draw_search_modal(frame, query, *mode, t);
         }
         Overlay::NewPlaylist { name, .. } => {
             draw_input_modal(
@@ -153,7 +150,6 @@ pub fn draw(
                     error: error.as_deref(),
                     scroll: *scroll,
                     status,
-                    lang: state.language,
                     t,
                 },
                 covers,
@@ -178,47 +174,41 @@ fn draw_body(
     covers: &mut CoverProtocols,
     t: &Text,
 ) {
-    let modal_open = !matches!(state.overlay, Overlay::None);
-    let split = |constraints: &[Constraint]| {
-        Layout::default()
-            .direction(Direction::Horizontal)
-            .constraints(constraints)
-            .split(area)
-    };
     if area.width >= THREE_COLUMNS_MIN {
-        let columns = split(&[
+        let [library, rule, center, other_rule, right] = Layout::horizontal([
             // Wide enough for the longest section name.
             Constraint::Length((area.width / 5).max(18)),
             Constraint::Length(1),
             Constraint::Min(20),
             Constraint::Length(1),
             Constraint::Percentage(24),
-        ]);
-        draw_library_pane(frame, columns[0], state, t);
-        draw_vrule(frame, columns[1]);
-        draw_center_pane(frame, columns[2], state, status, meters, t);
-        draw_vrule(frame, columns[3]);
-        draw_right_column(frame, columns[4], state, covers, t, modal_open);
+        ])
+        .areas(area);
+        draw_library_pane(frame, library, state, t);
+        draw_vrule(frame, rule);
+        draw_center_pane(frame, center, state, status, meters, t);
+        draw_vrule(frame, other_rule);
+        draw_right_column(frame, right, state, covers, t);
+    } else if area.width >= TWO_COLUMNS_MIN && state.pane == Pane::Queue {
+        let [center, rule, queue] = Layout::horizontal([
+            Constraint::Min(20),
+            Constraint::Length(1),
+            Constraint::Percentage(45),
+        ])
+        .areas(area);
+        draw_center_pane(frame, center, state, status, meters, t);
+        draw_vrule(frame, rule);
+        draw_queue_pane(frame, queue, state, t);
     } else if area.width >= TWO_COLUMNS_MIN {
-        if state.pane == Pane::Queue {
-            let columns = split(&[
-                Constraint::Min(20),
-                Constraint::Length(1),
-                Constraint::Percentage(45),
-            ]);
-            draw_center_pane(frame, columns[0], state, status, meters, t);
-            draw_vrule(frame, columns[1]);
-            draw_queue_pane(frame, columns[2], state, t);
-        } else {
-            let columns = split(&[
-                Constraint::Length(20),
-                Constraint::Length(1),
-                Constraint::Min(20),
-            ]);
-            draw_library_pane(frame, columns[0], state, t);
-            draw_vrule(frame, columns[1]);
-            draw_center_pane(frame, columns[2], state, status, meters, t);
-        }
+        let [library, rule, center] = Layout::horizontal([
+            Constraint::Length(20),
+            Constraint::Length(1),
+            Constraint::Min(20),
+        ])
+        .areas(area);
+        draw_library_pane(frame, library, state, t);
+        draw_vrule(frame, rule);
+        draw_center_pane(frame, center, state, status, meters, t);
     } else {
         match state.pane {
             Pane::Library => draw_library_pane(frame, area, state, t),
@@ -229,19 +219,14 @@ fn draw_body(
 }
 
 fn draw_hrule(frame: &mut Frame<'_>, area: Rect) {
-    if area.width == 0 || area.height == 0 {
-        return;
-    }
-    let line = "─".repeat(area.width as usize);
-    frame.render_widget(Paragraph::new(Line::styled(line, MUTED)), area);
+    frame.render_widget(Block::new().borders(Borders::TOP).border_style(MUTED), area);
 }
 
 fn draw_vrule(frame: &mut Frame<'_>, area: Rect) {
-    if area.width == 0 || area.height == 0 {
-        return;
-    }
-    let lines: Vec<Line<'static>> = (0..area.height).map(|_| Line::styled("│", MUTED)).collect();
-    frame.render_widget(Paragraph::new(lines), area);
+    frame.render_widget(
+        Block::new().borders(Borders::LEFT).border_style(MUTED),
+        area,
+    );
 }
 
 fn draw_section_header(frame: &mut Frame<'_>, area: Rect, left: &str, right: &str, active: bool) {
@@ -256,7 +241,7 @@ fn draw_section_header(frame: &mut Frame<'_>, area: Rect, left: &str, right: &st
     let gap = width.saturating_sub(left_len + right_len + 2);
 
     let title_style = if active {
-        Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)
+        bold(ACCENT)
     } else {
         Style::default().fg(MUTED)
     };

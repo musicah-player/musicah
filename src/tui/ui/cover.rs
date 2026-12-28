@@ -2,14 +2,12 @@
 
 use image::imageops::FilterType;
 use ratatui::Frame;
-use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
+use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
 use ratatui_image::protocol::StatefulProtocol;
 use ratatui_image::{Resize, StatefulImage};
-
-use crate::covers::square_area_in;
 
 use super::style::MUTED;
 use super::text::truncate_chars;
@@ -46,15 +44,11 @@ pub(super) fn draw_preview_cover(
     }
 
     let has_caption = covers.preview_title.is_some() && area.height >= 5;
-    let (img_slot, caption_slot) = if has_caption {
-        let parts = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([Constraint::Min(2), Constraint::Length(2)])
-            .split(area);
-        (parts[0], Some(parts[1]))
-    } else {
-        (area, None)
-    };
+    let [img_slot, caption_slot] = Layout::vertical([
+        Constraint::Min(2),
+        Constraint::Length(if has_caption { 2 } else { 0 }),
+    ])
+    .areas(area);
 
     if !modal_open {
         let padded = Rect::new(
@@ -70,10 +64,8 @@ pub(super) fn draw_preview_cover(
         }
     }
 
-    if let Some(cap_area) = caption_slot
-        && let Some(title) = &covers.preview_title
-    {
-        let max_w = cap_area.width.saturating_sub(2) as usize;
+    if has_caption && let Some(title) = &covers.preview_title {
+        let max_w = caption_slot.width.saturating_sub(2) as usize;
         let line1 = Line::styled(
             truncate_chars(title, max_w),
             Style::default().add_modifier(Modifier::BOLD),
@@ -84,7 +76,7 @@ pub(super) fn draw_preview_cover(
         );
         frame.render_widget(
             Paragraph::new(vec![line1, line2]).alignment(Alignment::Center),
-            cap_area,
+            caption_slot,
         );
     }
 }
@@ -101,4 +93,38 @@ pub(super) fn square_rows_for_cols(cols: u16, font_size: (u16, u16)) -> u16 {
     let cell_w = u32::from(font_size.0.max(1));
     let cell_h = u32::from(font_size.1.max(1));
     ((u32::from(cols) * cell_w) / cell_h).max(1) as u16
+}
+
+/// Computes the largest **visually square** cell rectangle centered inside
+/// `area`, taking the terminal's `(cell_width_px, cell_height_px)` aspect
+/// ratio into account.
+pub(super) fn square_area_in(area: Rect, font_size: (u16, u16)) -> Rect {
+    if area.width == 0 || area.height == 0 {
+        return Rect::new(area.x, area.y, 0, 0);
+    }
+    let cell_w = u32::from(font_size.0.max(1));
+    let cell_h = u32::from(font_size.1.max(1));
+    let avail_px_w = u32::from(area.width) * cell_w;
+    let avail_px_h = u32::from(area.height) * cell_h;
+    let side_px = avail_px_w.min(avail_px_h);
+    let cols = (side_px / cell_w).max(1).min(u32::from(area.width)) as u16;
+    let rows = (side_px / cell_h).max(1).min(u32::from(area.height)) as u16;
+    let x = area.x + area.width.saturating_sub(cols) / 2;
+    let y = area.y + area.height.saturating_sub(rows) / 2;
+    Rect::new(x, y, cols, rows)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn square_area_accounts_for_terminal_cell_aspect_ratio() {
+        // Typical 8x16 cell font: 24 cols x 14 rows => 192x224 px => 192x192 px => 24x12 cells.
+        let sq = square_area_in(Rect::new(10, 5, 24, 14), (8, 16));
+        assert_eq!(sq.width, 24);
+        assert_eq!(sq.height, 12);
+        assert_eq!(sq.x, 10);
+        assert_eq!(sq.y, 6); // centered vertically
+    }
 }

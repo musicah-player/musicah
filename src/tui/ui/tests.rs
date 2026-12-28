@@ -90,6 +90,14 @@ fn renders_main_layout_and_overlays_without_panicking() {
     }
 }
 
+fn redraw(terminal: &mut Terminal<TestBackend>, state: &AppState, st: &Status) -> String {
+    let (meters, mut covers) = (MeterState::default(), CoverProtocols::default());
+    terminal
+        .draw(|f| draw(f, state, st, &meters, &mut covers))
+        .unwrap();
+    buffer_text(terminal)
+}
+
 fn buffer_text(terminal: &Terminal<TestBackend>) -> String {
     let buf = terminal.backend().buffer();
     let mut out = String::new();
@@ -142,10 +150,7 @@ fn renders_search_pills_artist_list_artist_page_and_confirm_dialog() {
     if let Overlay::Search { mode, .. } = &mut state.overlay {
         *mode = SearchMode::YouTubeMusicArtists;
     }
-    terminal
-        .draw(|f| draw(f, &state, &st, &meters, &mut covers))
-        .unwrap();
-    let text = buffer_text(&terminal);
+    let text = redraw(&mut terminal, &state, &st);
     assert!(
         text.contains("Artists"),
         "pill row shows the Artists source"
@@ -159,16 +164,10 @@ fn renders_search_pills_artist_list_artist_page_and_confirm_dialog() {
         vec![sample_artist_page().artist],
     );
     state.pane = Pane::Main;
-    terminal
-        .draw(|f| draw(f, &state, &st, &meters, &mut covers))
-        .unwrap();
-    assert!(buffer_text(&terminal).contains("3.1M monthly audience"));
+    assert!(redraw(&mut terminal, &state, &st).contains("3.1M monthly audience"));
 
     state.push_view(MainView::artist(sample_artist_page()));
-    terminal
-        .draw(|f| draw(f, &state, &st, &meters, &mut covers))
-        .unwrap();
-    let text = buffer_text(&terminal);
+    let text = redraw(&mut terminal, &state, &st);
     assert!(text.contains("TOP SONGS"));
     assert!(text.contains("Show all"));
     assert!(text.contains("ALBUMS"));
@@ -179,10 +178,7 @@ fn renders_search_pills_artist_list_artist_page_and_confirm_dialog() {
         name: "Road Trip".into(),
         track_count: 12,
     };
-    terminal
-        .draw(|f| draw(f, &state, &st, &meters, &mut covers))
-        .unwrap();
-    let text = buffer_text(&terminal);
+    let text = redraw(&mut terminal, &state, &st);
     assert!(text.contains("Road Trip"));
     assert!(text.contains("12 tracks"));
 
@@ -195,10 +191,7 @@ fn renders_search_pills_artist_list_artist_page_and_confirm_dialog() {
     state.cycle_sort();
     state.toggle_offline_only();
     state.set_view_filter("change".into());
-    terminal
-        .draw(|f| draw(f, &state, &st, &meters, &mut covers))
-        .unwrap();
-    let text = buffer_text(&terminal);
+    let text = redraw(&mut terminal, &state, &st);
     assert!(text.contains("Title ↑"));
     assert!(text.contains("↓ offline"));
     assert!(text.contains("filter: \"change\""));

@@ -13,7 +13,7 @@ use crate::i18n::Text;
 use crate::tui::state::AppState;
 use crate::types::TrackInfo;
 
-use super::style::{ACCENT, MUTED, NOTICE, SECONDARY};
+use super::style::{ACCENT, MUTED, NOTICE, SECONDARY, bold};
 use super::text::{format_mmss, source_badge, text_width, truncate_chars};
 
 pub(super) fn draw_now_playing(
@@ -28,7 +28,7 @@ pub(super) fn draw_now_playing(
         let lines = vec![
             Line::styled(
                 truncate_chars(&format!(" … {busy}"), width.saturating_sub(1)),
-                Style::default().fg(NOTICE).add_modifier(Modifier::BOLD),
+                bold(NOTICE),
             ),
             Line::styled(
                 format!(
@@ -64,10 +64,7 @@ pub(super) fn draw_now_playing(
             let title_text = truncate_chars(&track.title, max_title);
             let gap1 = width.saturating_sub(text_width(&title_text) + time_str.len() + 4);
             let r1 = Line::from(vec![
-                Span::styled(
-                    format!(" {icon} "),
-                    Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
-                ),
+                Span::styled(format!(" {icon} "), bold(ACCENT)),
                 Span::styled(title_text, Style::default().add_modifier(Modifier::BOLD)),
                 Span::raw(" ".repeat(gap1)),
                 Span::styled(time_str, SECONDARY),

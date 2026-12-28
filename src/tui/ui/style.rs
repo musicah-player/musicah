@@ -1,7 +1,7 @@
 //! Colors by their meaning. They come from the 16 of the terminal, so that the
 //! interface follows the theme of the user.
 
-use ratatui::style::Color;
+use ratatui::style::{Color, Modifier, Style};
 
 /// Selection, titles, keys and progress.
 pub(super) const ACCENT: Color = Color::Cyan;
@@ -13,3 +13,7 @@ pub(super) const MUTED: Color = Color::DarkGray;
 pub(super) const PLAYING: Color = Color::Green;
 /// Messages, and a track that is starting.
 pub(super) const NOTICE: Color = Color::Yellow;
+
+pub(super) fn bold(color: Color) -> Style {
+    Style::default().fg(color).add_modifier(Modifier::BOLD)
+}

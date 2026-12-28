@@ -1,4 +1,4 @@
-//! Work in progress, as shown in the header.
+//! Work in progress, announced above the list.
 
 use super::AppState;
 

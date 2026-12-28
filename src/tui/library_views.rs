@@ -9,9 +9,7 @@ use crate::i18n;
 use crate::library::{Library, PlaylistSummary};
 use crate::logging;
 
-use super::state::{
-    AlbumListKind, AlbumSummary, AppState, ArtistListKind, MainView, TrackListKind, TrackRow,
-};
+use super::state::{AlbumListKind, AppState, ArtistListKind, MainView, TrackListKind, TrackRow};
 
 pub(super) fn refresh_library_views(library: &Library, state: &mut AppState) {
     reload_playlists(library, state);
@@ -63,17 +61,9 @@ fn favorite_rows(library: &Library, state: &mut AppState) -> Option<Vec<TrackRow
 
 pub(super) fn load_saved_albums_view(library: &Library, state: &mut AppState) {
     let t = i18n::text(state.language);
-    if let Ok(albums) = saved_album_summaries(library) {
+    if let Ok(albums) = library.list_saved_albums() {
         state.show_albums(t.nav_saved_albums, AlbumListKind::Saved, albums);
     }
-}
-
-fn saved_album_summaries(library: &Library) -> crate::Result<Vec<AlbumSummary>> {
-    let albums = library.list_saved_albums()?;
-    Ok(albums
-        .into_iter()
-        .map(|info| AlbumSummary { info, tracks: None })
-        .collect())
 }
 
 pub(super) fn load_library_artists_view(library: &Library, state: &mut AppState) {
@@ -251,7 +241,7 @@ pub(super) fn go_back(library: &Library, state: &mut AppState) {
 
 fn refresh_saved_albums_view(library: &Library, state: &mut AppState) -> crate::Result<()> {
     let t = i18n::text(state.language);
-    let albums = saved_album_summaries(library)?;
+    let albums = library.list_saved_albums()?;
     state.refresh_view(MainView::album_list(
         t.nav_saved_albums,
         AlbumListKind::Saved,

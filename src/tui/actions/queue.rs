@@ -32,7 +32,7 @@ pub(in crate::tui) fn shuffle_play_selection(state: &mut AppState, ctx: &mut Key
             }
         }
         Pane::Main => {
-            if let Some(album) = state.highlighted_album() {
+            if let Some(album) = state.highlighted_album().cloned() {
                 enqueue_album(state, ctx, album, false, true);
                 return;
             }
@@ -145,7 +145,7 @@ pub(in crate::tui) fn enqueue_selected(
             t.toast_queued
         };
         state.set_toast(format!("{prefix}: {title}"));
-    } else if let Some(album) = state.highlighted_album() {
+    } else if let Some(album) = state.highlighted_album().cloned() {
         enqueue_album(state, ctx, album, play_next, false);
     }
 }

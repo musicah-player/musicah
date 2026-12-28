@@ -1,16 +1,17 @@
 //! The left column: library and playlists.
 
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{List, ListItem, ListState};
 
-use crate::i18n::{self, Language, Text};
+use crate::i18n::Text;
 use crate::tui::state::{AppState, NavItem, Pane};
 
 use super::draw_section_header;
-use super::style::{ACCENT, MUTED, SECONDARY};
+use super::rows::selection_prefix;
+use super::style::{ACCENT, MUTED, SECONDARY, bold};
 use super::text::{text_width, truncate_chars};
 
 /// Keys that open the fixed Library entries from anywhere, in sidebar order.
@@ -18,14 +19,11 @@ const NAV_SHORTCUTS: [&str; 7] = ["4", "5", "6", "7", "8", "9", "/"];
 
 pub(super) fn draw_library_pane(frame: &mut Frame<'_>, area: Rect, state: &AppState, t: &Text) {
     let active = state.pane == Pane::Library;
-    let rows = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Length(1), Constraint::Min(3)])
-        .split(area);
+    let [heading, list] = Layout::vertical([Constraint::Length(1), Constraint::Min(3)]).areas(area);
 
-    draw_section_header(frame, rows[0], t.pane_library, "", active);
+    draw_section_header(frame, heading, t.pane_library, "", active);
 
-    let inner_w = rows[1].width as usize;
+    let inner_w = list.width as usize;
     let mut items: Vec<ListItem<'_>> = Vec::new();
     let mut visual_selected: Option<usize> = None;
 
@@ -66,37 +64,29 @@ pub(super) fn draw_library_pane(frame: &mut Frame<'_>, area: Rect, state: &AppSt
         items.push(format_nav_item(
             item,
             NAV_SHORTCUTS.get(idx).copied().unwrap_or(""),
-            state.language,
             inner_w,
             is_sel,
             active,
+            t,
         ));
     }
 
-    let list = List::new(items);
     let mut list_state = ListState::default();
     list_state.select(visual_selected);
-    frame.render_stateful_widget(list, rows[1], &mut list_state);
+    frame.render_stateful_widget(List::new(items), list, &mut list_state);
 }
 
 fn format_nav_item(
     item: &NavItem,
     shortcut: &'static str,
-    lang: Language,
     width: usize,
     selected: bool,
     pane_active: bool,
+    t: &Text,
 ) -> ListItem<'static> {
-    let t = i18n::text(lang);
-    let prefix = if selected && pane_active {
-        Span::styled("▎ ", ACCENT)
-    } else if selected {
-        Span::styled("▸ ", MUTED)
-    } else {
-        Span::raw("  ")
-    };
+    let prefix = selection_prefix(selected, pane_active);
     let text_style = if selected && pane_active {
-        Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)
+        bold(ACCENT)
     } else if selected {
         Style::default().add_modifier(Modifier::BOLD)
     } else {

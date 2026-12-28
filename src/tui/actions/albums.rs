@@ -97,19 +97,23 @@ pub(in crate::tui) fn album_queued_toast(
 pub(in crate::tui) fn enqueue_album(
     state: &mut AppState,
     ctx: &mut KeyCtx<'_>,
-    (info, tracks): (AlbumInfo, Option<Vec<TrackInfo>>),
+    info: AlbumInfo,
     play_next: bool,
     shuffle_play: bool,
 ) {
     let t = i18n::text(state.language);
-    let known = tracks.filter(|tr| !tr.is_empty()).or_else(|| {
-        ctx.library
-            .get_album(&info.id)
-            .ok()
-            .flatten()
-            .map(|(_, lib)| lib.into_iter().map(|tr| tr.info).collect::<Vec<_>>())
-            .filter(|tr| !tr.is_empty())
-    });
+    let known = ctx
+        .library
+        .get_album(&info.id)
+        .ok()
+        .flatten()
+        .map(|(_, tracks)| {
+            tracks
+                .into_iter()
+                .map(|track| track.info)
+                .collect::<Vec<_>>()
+        })
+        .filter(|tracks| !tracks.is_empty());
     match known {
         Some(tracks) => {
             let count = tracks.len();
@@ -146,7 +150,7 @@ pub(in crate::tui) fn enqueue_album(
 /// `b` on an album row (album list or artist page): save / unsave it.
 pub(in crate::tui) fn toggle_highlighted_album_saved(state: &mut AppState, library: &Library) {
     let t = i18n::text(state.language);
-    let Some((info, tracks)) = state.highlighted_album() else {
+    let Some(info) = state.highlighted_album().cloned() else {
         return;
     };
     let stored = library.get_album(&info.id).ok().flatten();
@@ -157,7 +161,7 @@ pub(in crate::tui) fn toggle_highlighted_album_saved(state: &mut AppState, libra
     } else {
         let mut album = info.clone();
         album.saved = new_saved;
-        library.upsert_album(&album, tracks.as_deref().unwrap_or(&[]))
+        library.upsert_album(&album, &[])
     };
     if let Err(err) = result {
         state.set_toast(format!("{}: {err}", t.toast_db_error));
@@ -183,15 +187,14 @@ fn mark_album_saved(state: &mut AppState, album_id: &str, saved: bool) {
             ..
         } => {
             if *kind == AlbumListKind::Saved && !saved {
-                all_albums.retain(|a| a.info.id != album_id);
-                albums.retain(|a| a.info.id != album_id);
+                all_albums.retain(|a| a.id != album_id);
+                albums.retain(|a| a.id != album_id);
                 state.main_selected = state.main_selected.min(albums.len().saturating_sub(1));
             } else {
-                for a in all_albums.iter_mut().filter(|a| a.info.id == album_id) {
-                    a.info.saved = saved;
-                }
-                for a in albums.iter_mut().filter(|a| a.info.id == album_id) {
-                    a.info.saved = saved;
+                for album in all_albums.iter_mut().chain(albums) {
+                    if album.id == album_id {
+                        album.saved = saved;
+                    }
                 }
             }
         }

@@ -163,6 +163,8 @@ pub struct Text {
     pub info_likes: &'static str,
     pub info_reposts: &'static str,
     pub info_not_measured: &'static str,
+    /// Where the loudness comes from, when musicah measured it.
+    pub info_measured: &'static str,
     pub info_no_extra: &'static str,
 
     // Busy / toast templates
@@ -213,7 +215,6 @@ pub struct Text {
     pub toast_download_failed: &'static str,
     pub library_search_prefix: &'static str,
 
-    // Help entries
     // Artists, album actions, search pills & history
     pub search_ytm_artists: &'static str,
     pub pill_best: &'static str,

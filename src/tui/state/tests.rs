@@ -6,8 +6,7 @@ use super::overlay::Overlay;
 use super::search::{MAX_SEARCH_HISTORY, SearchMode};
 use super::selection::PreviewTarget;
 use super::view::{
-    AlbumListKind, AlbumSummary, ArtistEntry, ArtistSection, MainView, TrackListKind, TrackRow,
-    artist_entries,
+    AlbumListKind, ArtistEntry, ArtistSection, MainView, TrackListKind, TrackRow, artist_entries,
 };
 use super::*;
 use crate::catalog::{ArtistPage, ArtistSummary};
@@ -58,20 +57,7 @@ fn album_drill_down_and_leave_restores_selection() {
         cover: None,
         saved: false,
     };
-    state.show_albums(
-        "Albums",
-        AlbumListKind::Results,
-        vec![
-            AlbumSummary {
-                info: a1,
-                tracks: Some(vec![]),
-            },
-            AlbumSummary {
-                info: a2.clone(),
-                tracks: Some(vec![track("hzRltUL5M3k", "Change")]),
-            },
-        ],
-    );
+    state.show_albums("Albums", AlbumListKind::Results, vec![a1, a2.clone()]);
     state.pane = Pane::Main;
     state.move_selection(1);
     assert_eq!(state.main_selected, 1);
@@ -213,9 +199,9 @@ fn language_switch_retitles_standard_views_on_the_stack_too() {
 fn search_modes_cycle_both_ways_and_have_pills() {
     for mode in SearchMode::ALL {
         assert_eq!(mode.next().prev(), mode);
-        for lang in [Language::En, Language::It] {
-            assert!(!mode.pill(lang).is_empty());
-            assert!(!mode.label(lang).is_empty());
+        for t in [Language::En, Language::It].map(i18n::text) {
+            assert!(!mode.pill(t).is_empty());
+            assert!(!mode.label(t).is_empty());
         }
     }
     assert_eq!(SearchMode::BestAll.prev(), SearchMode::Library);

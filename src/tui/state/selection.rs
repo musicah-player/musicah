@@ -1,10 +1,11 @@
 //! What is highlighted in each pane.
 
+use crate::catalog::ArtistSummary;
 use crate::covers::CoverKey;
 use crate::library::AlbumInfo;
 use crate::types::TrackInfo;
 
-use super::view::{AlbumSummary, ArtistEntry, MainView, TrackListKind, TrackRow};
+use super::view::{ArtistEntry, MainView, TrackListKind, TrackRow};
 use super::{AppState, Pane};
 
 /// What cover artwork should be previewed in the bottom-right panel under Queue.
@@ -19,6 +20,15 @@ pub enum PreviewTarget {
 }
 
 impl PreviewTarget {
+    /// An album or an artist, if it has a cover.
+    fn page(title: &str, subtitle: &Option<String>, cover: &Option<String>) -> Option<Self> {
+        Some(PreviewTarget::Album {
+            title: title.to_string(),
+            artist: subtitle.clone(),
+            cover_url: cover.clone()?,
+        })
+    }
+
     pub fn key(&self) -> CoverKey {
         match self {
             PreviewTarget::Track(track) => CoverKey::Track(track.track_ref.clone()),
@@ -54,30 +64,22 @@ impl AppState {
         }
     }
 
-    /// The highlighted album of an album list in the Main pane, if any.
-    pub fn selected_album_summary(&self) -> Option<&AlbumSummary> {
-        match (&self.pane, &self.main_view) {
+    /// The album highlighted in an album list or on an artist page.
+    pub fn highlighted_album(&self) -> Option<&AlbumInfo> {
+        match (self.pane, &self.main_view) {
             (Pane::Main, MainView::AlbumList { albums, .. }) => albums.get(self.main_selected),
+            (Pane::Main, MainView::Artist { .. }) => match self.selected_artist_entry()? {
+                ArtistEntry::Album { info, .. } => Some(info),
+                _ => None,
+            },
             _ => None,
         }
     }
 
     /// The highlighted artist-page row in the Main pane, if any.
     pub fn selected_artist_entry(&self) -> Option<&ArtistEntry> {
-        match (&self.pane, &self.main_view) {
+        match (self.pane, &self.main_view) {
             (Pane::Main, MainView::Artist { entries, .. }) => entries.get(self.main_selected),
-            _ => None,
-        }
-    }
-
-    /// The album highlighted in an album list or on an artist page, with its
-    /// tracklist when already known in memory.
-    pub fn highlighted_album(&self) -> Option<(AlbumInfo, Option<Vec<TrackInfo>>)> {
-        if let Some(summary) = self.selected_album_summary() {
-            return Some((summary.info.clone(), summary.tracks.clone()));
-        }
-        match self.selected_artist_entry() {
-            Some(ArtistEntry::Album { info, .. }) => Some((info.clone(), None)),
             _ => None,
         }
     }
@@ -148,90 +150,51 @@ impl AppState {
         if let Some(track) = playing {
             return Some(PreviewTarget::Track(Box::new(track.clone())));
         }
+        let track = |track: &TrackInfo| PreviewTarget::Track(Box::new(track.clone()));
+        if self.pane == Pane::Queue {
+            return self.selected_track().map(track);
+        }
+        let selected = self.main_selected;
+        let artist = |artist: &ArtistSummary| {
+            PreviewTarget::page(&artist.name, &artist.subtitle, &artist.cover)
+        };
+        let album =
+            |album: &AlbumInfo| PreviewTarget::page(&album.title, &album.artist, &album.cover);
+        match &self.main_view {
+            MainView::TrackList { rows, .. } => rows.get(selected).map(|row| track(&row.info)),
+            MainView::AlbumList { albums, .. } => albums.get(selected).and_then(album),
+            MainView::ArtistList { artists, .. } => artists.get(selected).and_then(artist),
+            MainView::Artist { page, entries, .. } => match entries.get(selected) {
+                Some(ArtistEntry::Song(song)) => Some(track(song)),
+                Some(ArtistEntry::Album { info, .. }) => album(info),
+                _ => None,
+            }
+            .or_else(|| artist(&page.artist)),
+        }
+    }
+
+    /// The selection of the focused pane, and how many rows it has.
+    fn selection(&mut self) -> (&mut usize, usize) {
         match self.pane {
-            Pane::Queue => self
-                .queue
-                .items()
-                .get(self.queue_selected)
-                .map(|t| PreviewTarget::Track(Box::new(t.clone()))),
-            Pane::Main | Pane::Library => match &self.main_view {
-                MainView::TrackList { rows, .. } => rows
-                    .get(self.main_selected)
-                    .map(|r| PreviewTarget::Track(Box::new(r.info.clone()))),
-                MainView::AlbumList { albums, .. } => {
-                    albums.get(self.main_selected).and_then(|a| {
-                        a.info.cover.as_ref().map(|url| PreviewTarget::Album {
-                            title: a.info.title.clone(),
-                            artist: a.info.artist.clone(),
-                            cover_url: url.clone(),
-                        })
-                    })
-                }
-                MainView::ArtistList { artists, .. } => {
-                    artists.get(self.main_selected).and_then(|a| {
-                        a.cover.as_ref().map(|url| PreviewTarget::Album {
-                            title: a.name.clone(),
-                            artist: a.subtitle.clone(),
-                            cover_url: url.clone(),
-                        })
-                    })
-                }
-                MainView::Artist { page, entries, .. } => {
-                    let from_entry = match entries.get(self.main_selected) {
-                        Some(ArtistEntry::Song(t)) => {
-                            Some(PreviewTarget::Track(Box::new(t.clone())))
-                        }
-                        Some(ArtistEntry::Album { info, .. }) => {
-                            info.cover.as_ref().map(|url| PreviewTarget::Album {
-                                title: info.title.clone(),
-                                artist: info.artist.clone(),
-                                cover_url: url.clone(),
-                            })
-                        }
-                        _ => None,
-                    };
-                    from_entry.or_else(|| {
-                        page.artist.cover.as_ref().map(|url| PreviewTarget::Album {
-                            title: page.artist.name.clone(),
-                            artist: page.artist.subtitle.clone(),
-                            cover_url: url.clone(),
-                        })
-                    })
-                }
-            },
+            Pane::Library => (&mut self.nav_selected, self.nav_items.len()),
+            Pane::Main => (&mut self.main_selected, self.main_view.len()),
+            Pane::Queue => (&mut self.queue_selected, self.queue.len()),
         }
     }
 
     pub fn move_selection(&mut self, delta: isize) {
-        let (index, len) = match self.pane {
-            Pane::Library => (&mut self.nav_selected, self.nav_items.len()),
-            Pane::Main => {
-                let len = self.main_len();
-                (&mut self.main_selected, len)
-            }
-            Pane::Queue => (&mut self.queue_selected, self.queue.len()),
-        };
-        if len == 0 {
-            *index = 0;
-            return;
-        }
-        let next = (*index as isize + delta).clamp(0, (len - 1) as isize) as usize;
-        *index = next;
+        let (index, len) = self.selection();
+        *index = index
+            .saturating_add_signed(delta)
+            .min(len.saturating_sub(1));
     }
 
     pub fn jump_top(&mut self) {
-        match self.pane {
-            Pane::Library => self.nav_selected = 0,
-            Pane::Main => self.main_selected = 0,
-            Pane::Queue => self.queue_selected = 0,
-        }
+        *self.selection().0 = 0;
     }
 
     pub fn jump_bottom(&mut self) {
-        match self.pane {
-            Pane::Library => self.nav_selected = self.nav_items.len().saturating_sub(1),
-            Pane::Main => self.main_selected = self.main_len().saturating_sub(1),
-            Pane::Queue => self.queue_selected = self.queue.len().saturating_sub(1),
-        }
+        let (index, len) = self.selection();
+        *index = len.saturating_sub(1);
     }
 }

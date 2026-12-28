@@ -1,10 +1,9 @@
 //! The list in the middle.
 
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Direction, Layout, Rect};
-use ratatui::style::{Modifier, Style};
+use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Clear, List, ListItem, ListState, Paragraph, Wrap};
+use ratatui::widgets::{List, ListItem, ListState, Paragraph, Wrap};
 
 use crate::engine::Status;
 use crate::i18n::Text;
@@ -13,12 +12,12 @@ use crate::tui::state::{
     AlbumListKind, AppState, ArtistEntry, ArtistListKind, ArtistSection, MainView, Pane,
     TrackListKind,
 };
-use crate::types::TrackRef;
+use crate::types::{TrackInfo, TrackRef};
 
 use super::meters::{MeterState, draw_meter_bar};
 use super::now_playing::draw_now_playing;
 use super::rows::{DownloadMark, draw_rows, format_album_row, format_artist_row, format_track_row};
-use super::style::{MUTED, NOTICE};
+use super::style::{MUTED, NOTICE, bold};
 use super::text::truncate_chars;
 use super::{draw_hrule, draw_section_header};
 
@@ -31,59 +30,41 @@ pub(super) fn draw_center_pane(
     t: &Text,
 ) {
     let show_meters = state.show_meters && area.height >= 12;
-    let constraints = if show_meters {
-        vec![
-            Constraint::Length(3), // Editorial Now Playing (no box)
-            Constraint::Length(1), // Hairline divider
-            Constraint::Min(4),    // Main track/album list
-            Constraint::Length(1), // Hairline divider
-            Constraint::Length(2), // Stereo VU + rolling loudness sparkline
-        ]
-    } else {
-        vec![
-            Constraint::Length(3),
-            Constraint::Length(1),
-            Constraint::Min(4),
-        ]
-    };
+    let meter_rows = |rows| Constraint::Length(if show_meters { rows } else { 0 });
+    let [playing, rule, list, meter_rule, meter] = Layout::vertical([
+        Constraint::Length(3),
+        Constraint::Length(1),
+        Constraint::Min(4),
+        meter_rows(1),
+        meter_rows(2),
+    ])
+    .areas(area);
 
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints(constraints)
-        .split(area);
-
-    draw_now_playing(frame, chunks[0], state, status, t);
-    draw_hrule(frame, chunks[1]);
-    draw_main_list(frame, chunks[2], state, status, t);
+    draw_now_playing(frame, playing, state, status, t);
+    draw_hrule(frame, rule);
+    draw_main_list(frame, list, state, status, t);
     if show_meters {
-        draw_hrule(frame, chunks[3]);
-        draw_meter_bar(frame, chunks[4], status, meters);
+        draw_hrule(frame, meter_rule);
+        draw_meter_bar(frame, meter, status, meters);
     }
 }
 
 fn draw_main_list(frame: &mut Frame<'_>, area: Rect, state: &AppState, status: &Status, t: &Text) {
-    let active = state.pane == Pane::Main;
-    let playing_ref = status.track.as_ref().map(|tr| &tr.track_ref);
+    let [heading, list] = Layout::vertical([Constraint::Length(1), Constraint::Min(2)]).areas(area);
 
-    let layout = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Length(1), Constraint::Min(2)])
-        .split(area);
-
-    let list_w = layout[1].width as usize;
-
-    draw_main_rows(frame, &layout, list_w, state, playing_ref, active, t);
     // Searches and page loads are announced where their result will show up.
     if let Some(busy) = state.busy_message() {
-        let text = truncate_chars(&format!(" ⏳ {busy}"), layout[0].width as usize);
-        frame.render_widget(Clear, layout[0]);
-        frame.render_widget(
-            Paragraph::new(Line::styled(
-                text,
-                Style::default().fg(NOTICE).add_modifier(Modifier::BOLD),
-            )),
-            layout[0],
-        );
+        let text = truncate_chars(&format!(" ⏳ {busy}"), heading.width as usize);
+        frame.render_widget(Paragraph::new(Line::styled(text, bold(NOTICE))), heading);
+    } else {
+        let (title, right) = view_heading(state, t);
+        let active = state.pane == Pane::Main;
+        draw_section_header(frame, heading, &title.to_uppercase(), &right, active);
+    }
+    if state.main_view.is_empty() {
+        draw_empty_message(frame, list, &empty_view_message(state, t));
+    } else {
+        draw_main_rows(frame, list, state, status, t);
     }
 }
 
@@ -97,116 +78,85 @@ fn download_mark(state: &AppState, track_ref: &TrackRef) -> DownloadMark {
     }
 }
 
-/// The heading and rows of the current main view.
-fn draw_main_rows(
-    frame: &mut Frame<'_>,
-    layout: &[Rect],
-    list_w: usize,
-    state: &AppState,
-    playing_ref: Option<&TrackRef>,
-    active: bool,
-    t: &Text,
-) {
+/// Title of the current main view, and the details on the right of it.
+fn view_heading<'a>(state: &'a AppState, t: &Text) -> (&'a str, String) {
     match &state.main_view {
         MainView::TrackList {
-            title,
-            kind,
-            rows: track_rows,
-            ..
+            title, kind, rows, ..
         } => {
-            let base_right = if let TrackListKind::Album(al) = kind {
-                if al.saved {
-                    t.album_saved_badge.to_string()
-                } else {
-                    t.album_save_hint.to_string()
-                }
-            } else {
-                track_rows.len().to_string()
+            let right = match kind {
+                TrackListKind::Album(album) if album.saved => t.album_saved_badge.to_string(),
+                TrackListKind::Album(_) => t.album_save_hint.to_string(),
+                _ => rows.len().to_string(),
             };
-            let right_hdr = format_view_meta_right(state, &base_right, true, t);
-            draw_section_header(frame, layout[0], &title.to_uppercase(), &right_hdr, active);
-
-            if track_rows.is_empty() {
-                draw_empty_message(frame, layout[1], &empty_view_message(state, t));
-                return;
-            }
-            draw_rows(
-                frame,
-                layout[1],
-                track_rows.len(),
-                state.main_selected,
-                |i, selected| {
-                    let track = &track_rows[i].info;
-                    format_track_row(
-                        track,
-                        list_w,
-                        state.is_favorite(&track.track_ref),
-                        download_mark(state, &track.track_ref),
-                        playing_ref == Some(&track.track_ref),
-                        selected,
-                        active,
-                    )
-                },
-            );
+            (title, format_view_meta_right(state, &right, true, t))
         }
-        MainView::AlbumList { title, albums, .. } => {
-            let right_hdr = format_view_meta_right(state, &albums.len().to_string(), false, t);
-            draw_section_header(frame, layout[0], &title.to_uppercase(), &right_hdr, active);
-
-            if albums.is_empty() {
-                draw_empty_message(frame, layout[1], &empty_view_message(state, t));
-                return;
-            }
-            draw_rows(
-                frame,
-                layout[1],
-                albums.len(),
-                state.main_selected,
-                |i, selected| {
-                    let album = &albums[i];
-                    let tracks = album.tracks.as_ref().map(Vec::len);
-                    format_album_row(&album.info, tracks, list_w, selected, active, t)
-                },
-            );
+        MainView::AlbumList { title, .. } | MainView::ArtistList { title, .. } => {
+            let count = state.main_len().to_string();
+            (title, format_view_meta_right(state, &count, false, t))
         }
-        MainView::ArtistList { title, artists, .. } => {
-            let right_hdr = format_view_meta_right(state, &artists.len().to_string(), false, t);
-            draw_section_header(frame, layout[0], &title.to_uppercase(), &right_hdr, active);
-            if artists.is_empty() {
-                draw_empty_message(frame, layout[1], &empty_view_message(state, t));
-                return;
-            }
-            draw_rows(
-                frame,
-                layout[1],
-                artists.len(),
-                state.main_selected,
-                |i, selected| {
-                    let artist = &artists[i];
-                    let detail = artist.subtitle.as_deref().unwrap_or("");
-                    format_artist_row(&artist.name, detail, list_w, selected, active)
-                },
-            );
-        }
-        MainView::Artist {
-            page,
-            entries,
-            loading,
-        } => {
+        MainView::Artist { page, .. } => {
             let mut right = page.artist.subtitle.clone().unwrap_or_default();
             if state.offline_only {
                 right = format!("{} · {right}", t.offline_only_badge);
             }
-            draw_section_header(
+            (&page.artist.name, right)
+        }
+    }
+}
+
+/// The rows of the current main view.
+fn draw_main_rows(frame: &mut Frame<'_>, area: Rect, state: &AppState, status: &Status, t: &Text) {
+    let active = state.pane == Pane::Main;
+    let width = area.width as usize;
+    let playing = status.track.as_ref().map(|track| &track.track_ref);
+    let track_row = |track: &TrackInfo, selected| {
+        format_track_row(
+            track,
+            width,
+            state.is_favorite(&track.track_ref),
+            download_mark(state, &track.track_ref),
+            playing == Some(&track.track_ref),
+            selected,
+            active,
+        )
+    };
+    match &state.main_view {
+        MainView::TrackList { rows, .. } => {
+            draw_rows(
                 frame,
-                layout[0],
-                &page.artist.name.to_uppercase(),
-                &right,
-                active,
+                area,
+                rows.len(),
+                state.main_selected,
+                |i, selected| track_row(&rows[i].info, selected),
             );
-            let sel_idx = state.main_selected.min(entries.len().saturating_sub(1));
-            let mut items: Vec<ListItem<'_>> = Vec::with_capacity(entries.len() + 3);
-            let mut selected_display = None;
+        }
+        MainView::AlbumList { albums, .. } => {
+            draw_rows(
+                frame,
+                area,
+                albums.len(),
+                state.main_selected,
+                |i, selected| format_album_row(&albums[i], width, selected, active, t),
+            );
+        }
+        MainView::ArtistList { artists, .. } => {
+            draw_rows(
+                frame,
+                area,
+                artists.len(),
+                state.main_selected,
+                |i, selected| {
+                    let detail = artists[i].subtitle.as_deref().unwrap_or("");
+                    format_artist_row(&artists[i].name, detail, width, selected, active)
+                },
+            );
+        }
+        MainView::Artist {
+            entries, loading, ..
+        } => {
+            let mut items: Vec<ListItem<'_>> = Vec::with_capacity(entries.len() + 5);
+            let mut selected_item = None;
             let mut current_section = None;
             for (i, entry) in entries.iter().enumerate() {
                 let section = entry.section();
@@ -217,41 +167,27 @@ fn draw_main_rows(
                     current_section = Some(section);
                     items.push(artist_section_heading(section, t));
                 }
-                let is_sel = i == sel_idx;
-                if is_sel {
-                    selected_display = Some(items.len());
+                let selected = i == state.main_selected.min(entries.len() - 1);
+                if selected {
+                    selected_item = Some(items.len());
                 }
-                let item = match entry {
-                    ArtistEntry::Song(track) => format_track_row(
-                        track,
-                        list_w,
-                        state.is_favorite(&track.track_ref),
-                        download_mark(state, &track.track_ref),
-                        playing_ref == Some(&track.track_ref),
-                        is_sel,
-                        active,
-                    ),
+                items.push(match entry {
+                    ArtistEntry::Song(track) => track_row(track, selected),
                     ArtistEntry::Album { info, .. } => {
-                        format_album_row(info, None, list_w, is_sel, active, t)
+                        format_album_row(info, width, selected, active, t)
                     }
-                    ArtistEntry::ShowAll(s) => {
-                        let label = if *loading == Some(*s) {
+                    ArtistEntry::ShowAll(section) => {
+                        let label = if *loading == Some(*section) {
                             t.artist_loading
                         } else {
                             t.artist_show_all
                         };
-                        format_artist_row(&format!("{label} →"), "", list_w, is_sel, active)
+                        format_artist_row(&format!("{label} →"), "", width, selected, active)
                     }
-                };
-                items.push(item);
+                });
             }
-            if entries.is_empty() {
-                draw_empty_message(frame, layout[1], &empty_view_message(state, t));
-                return;
-            }
-            let mut list_state = ListState::default();
-            list_state.select(selected_display);
-            frame.render_stateful_widget(List::new(items), layout[1], &mut list_state);
+            let mut list_state = ListState::default().with_selected(selected_item);
+            frame.render_stateful_widget(List::new(items), area, &mut list_state);
         }
     }
 }
@@ -310,10 +246,7 @@ fn artist_section_heading(section: ArtistSection, t: &Text) -> ListItem<'static>
     };
     ListItem::new(Line::from(vec![
         Span::raw("  "),
-        Span::styled(
-            label.to_uppercase(),
-            Style::default().fg(MUTED).add_modifier(Modifier::BOLD),
-        ),
+        Span::styled(label.to_uppercase(), bold(MUTED)),
     ]))
 }
 

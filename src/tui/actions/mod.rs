@@ -36,8 +36,8 @@ use crate::tui::library_views::{
 use crate::tui::play_control::PlayControl;
 use crate::tui::playback::start_track;
 use crate::tui::state::{
-    ActivityKind, AlbumListKind, AlbumSummary, AppState, ArtistEntry, ArtistSection, MainView,
-    NavItem, Pane, SearchMode, TrackListKind, TrackRow,
+    ActivityKind, AlbumListKind, AppState, ArtistEntry, ArtistSection, MainView, NavItem, Pane,
+    SearchMode, TrackListKind, TrackRow,
 };
 use crate::tui::ui::CoverProtocols;
 use crate::tui::worker::{Job, Worker};
@@ -127,10 +127,7 @@ pub(super) fn run_search(
             match found_tracks {
                 Ok(found) if found.is_empty() && !found_albums.is_empty() => {
                     let count = found_albums.len();
-                    let summaries = found_albums
-                        .into_iter()
-                        .map(|info| AlbumSummary { info, tracks: None })
-                        .collect();
+                    let summaries = found_albums;
                     state.show_albums(
                         format!("{}: {q}", t.library_search_prefix),
                         AlbumListKind::Results,
@@ -239,11 +236,7 @@ pub(super) fn activate_selection(state: &mut AppState, ctx: &mut KeyCtx<'_>) {
                 let Some(chosen) = albums.get(state.main_selected).cloned() else {
                     return;
                 };
-                if let Some(tracks) = chosen.tracks {
-                    state.enter_album(chosen.info, tracks);
-                } else {
-                    open_album(state, ctx, chosen.info);
-                }
+                open_album(state, ctx, chosen);
             }
             MainView::ArtistList { artists, .. } => {
                 let Some(artist) = artists.get(state.main_selected).cloned() else {

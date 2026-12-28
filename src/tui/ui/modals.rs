@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, List, ListItem, ListState, Paragraph};
@@ -11,7 +11,7 @@ use ratatui::widgets::{Block, BorderType, Borders, Clear, List, ListItem, ListSt
 use crate::i18n::Text;
 use crate::tui::state::{AppState, SearchMode};
 
-use super::style::{ACCENT, MUTED, SECONDARY};
+use super::style::{ACCENT, MUTED, SECONDARY, bold};
 use super::text::{text_width, truncate_chars};
 
 pub(super) fn modal_block(title: String) -> Block<'static> {
@@ -22,15 +22,24 @@ pub(super) fn modal_block(title: String) -> Block<'static> {
         .border_style(Style::default().fg(ACCENT))
 }
 
-pub(super) fn draw_search_modal(
-    frame: &mut Frame<'_>,
-    query: &str,
-    mode: SearchMode,
-    lang: crate::i18n::Language,
-    t: &Text,
-) {
-    let area = centered_rect(72, 7, frame.area());
+/// A window as tall as its text.
+fn draw_text_modal(frame: &mut Frame<'_>, width: u16, title: &str, text: Vec<Line<'_>>) {
+    let area = centered_rect(width, text.len() as u16 + 2, frame.area());
     frame.render_widget(Clear, area);
+    let block = modal_block(format!(" {title} "));
+    frame.render_widget(Paragraph::new(text).block(block), area);
+}
+
+/// Text being typed, with the cursor at its end.
+fn input_line<'a>(prompt: &'a str, value: &'a str) -> Line<'a> {
+    Line::from(vec![
+        Span::styled(prompt, ACCENT),
+        Span::raw(value),
+        Span::styled("█", ACCENT),
+    ])
+}
+
+pub(super) fn draw_search_modal(frame: &mut Frame<'_>, query: &str, mode: SearchMode, t: &Text) {
     // Pill row: the active source is bold cyan, the others dim.
     let mut pills: Vec<Span<'_>> = Vec::with_capacity(SearchMode::ALL.len() * 2);
     for (i, m) in SearchMode::ALL.iter().enumerate() {
@@ -44,21 +53,16 @@ pub(super) fn draw_search_modal(
         } else {
             Style::default().fg(MUTED)
         };
-        pills.push(Span::styled(m.pill(lang), style));
+        pills.push(Span::styled(m.pill(t), style));
     }
     let text = vec![
         Line::from(pills),
-        Line::styled(mode.label(lang), SECONDARY),
-        Line::from(vec![
-            Span::styled("> ", ACCENT),
-            Span::raw(query),
-            Span::styled("█", ACCENT),
-        ]),
+        Line::styled(mode.label(t), SECONDARY),
+        input_line("> ", query),
         Line::raw(""),
         Line::styled(t.modal_search_hint, MUTED),
     ];
-    let widget = Paragraph::new(text).block(modal_block(format!(" {} ", t.modal_search_title)));
-    frame.render_widget(widget, area);
+    draw_text_modal(frame, 72, t.modal_search_title, text);
 }
 
 pub(super) fn draw_input_modal(
@@ -68,20 +72,13 @@ pub(super) fn draw_input_modal(
     value: &str,
     hint: &str,
 ) {
-    let area = centered_rect(60, 6, frame.area());
-    frame.render_widget(Clear, area);
     let text = vec![
         Line::styled(prompt, MUTED),
-        Line::from(vec![
-            Span::styled("> ", ACCENT),
-            Span::raw(value),
-            Span::styled("█", ACCENT),
-        ]),
+        input_line("> ", value),
         Line::raw(""),
         Line::styled(hint, MUTED),
     ];
-    let widget = Paragraph::new(text).block(modal_block(format!(" {title} ")));
-    frame.render_widget(widget, area);
+    draw_text_modal(frame, 60, title, text);
 }
 
 pub(super) fn draw_confirm_delete_modal(
@@ -90,8 +87,6 @@ pub(super) fn draw_confirm_delete_modal(
     track_count: usize,
     t: &Text,
 ) {
-    let area = centered_rect(56, 6, frame.area());
-    frame.render_widget(Clear, area);
     let text = vec![
         Line::from(vec![
             Span::raw(t.modal_delete_playlist_prompt),
@@ -102,9 +97,7 @@ pub(super) fn draw_confirm_delete_modal(
         Line::raw(""),
         Line::styled(t.modal_delete_playlist_hint, MUTED),
     ];
-    let widget =
-        Paragraph::new(text).block(modal_block(format!(" {} ", t.modal_delete_playlist_title)));
-    frame.render_widget(widget, area);
+    draw_text_modal(frame, 56, t.modal_delete_playlist_title, text);
 }
 
 pub(super) fn draw_playlist_picker(
@@ -147,7 +140,7 @@ pub(super) fn draw_playlist_picker(
             ))
             .title_bottom(Line::styled(format!(" {} ", t.modal_picker_hint), MUTED)),
         )
-        .highlight_style(Style::default().fg(ACCENT).add_modifier(Modifier::BOLD))
+        .highlight_style(bold(ACCENT))
         .highlight_symbol("▎ ");
 
     let mut list_state = ListState::default();
@@ -173,14 +166,11 @@ pub(super) fn draw_help_modal(
             section = Some(entry.scope);
             lines.push(Line::styled(
                 format!(" {}", entry.scope.label(t).to_uppercase()),
-                Style::default().fg(MUTED).add_modifier(Modifier::BOLD),
+                bold(MUTED),
             ));
         }
         lines.push(Line::from(vec![
-            Span::styled(
-                format!("   {:<17}", entry.keys),
-                Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
-            ),
+            Span::styled(format!("   {:<17}", entry.keys), bold(ACCENT)),
             Span::raw(entry.action),
         ]));
     }
@@ -212,20 +202,17 @@ pub(super) fn draw_help_modal(
     let block = modal_block(format!(" {} ", t.modal_help_title)).title_bottom(Line::from(footer));
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    let parts = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Length(2), Constraint::Min(1)])
-        .split(inner);
+    let [search, list] = Layout::vertical([Constraint::Length(2), Constraint::Min(1)]).areas(inner);
     frame.render_widget(
         Paragraph::new(Line::from(vec![
             Span::styled(format!(" {}", t.modal_help_filter), MUTED),
             Span::raw(filter),
             Span::styled("█", ACCENT),
         ])),
-        parts[0],
+        search,
     );
     let rows: Vec<Line<'_>> = lines.into_iter().skip(scroll).take(visible).collect();
-    frame.render_widget(Paragraph::new(rows), parts[1]);
+    frame.render_widget(Paragraph::new(rows), list);
 }
 
 pub(super) fn centered_rect(width: u16, height: u16, area: Rect) -> Rect {

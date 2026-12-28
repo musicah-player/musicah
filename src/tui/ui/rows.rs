@@ -13,7 +13,7 @@ use crate::i18n::Text;
 use crate::library::AlbumInfo;
 use crate::types::{TrackInfo, TrackRef};
 
-use super::style::{ACCENT, MUTED, PLAYING, SECONDARY};
+use super::style::{ACCENT, MUTED, PLAYING, SECONDARY, bold};
 use super::text::{format_mmss, text_width, truncate_chars};
 
 /// Distinctive symbol shown on online tracks that have a verified offline copy
@@ -30,7 +30,8 @@ pub(super) enum DownloadMark {
     Downloaded,
 }
 
-fn selection_prefix(is_sel: bool, active: bool) -> Span<'static> {
+/// The mark before the selected row, also when its pane is not the focused one.
+pub(super) fn selection_prefix(is_sel: bool, active: bool) -> Span<'static> {
     if is_sel && active {
         Span::styled("▎ ", ACCENT)
     } else if is_sel {
@@ -40,7 +41,6 @@ fn selection_prefix(is_sel: bool, active: bool) -> Span<'static> {
     }
 }
 
-/// A name with a dim right-aligned detail (artists, "Show all" rows).
 /// Draws a list of `count` rows around the selected one. Only the rows that fit
 /// are built, so the cost does not depend on how long the list is.
 pub(super) fn draw_rows(
@@ -63,6 +63,7 @@ fn visible_rows(count: usize, selected: usize, height: usize) -> Range<usize> {
     first..(first + height).min(count)
 }
 
+/// A name with a dim right-aligned detail (artists, "Show all" rows).
 pub(super) fn format_artist_row(
     name: &str,
     detail: &str,
@@ -71,7 +72,7 @@ pub(super) fn format_artist_row(
     active: bool,
 ) -> ListItem<'static> {
     let name_style = if is_sel && active {
-        Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)
+        bold(ACCENT)
     } else {
         Style::default().add_modifier(Modifier::BOLD)
     };
@@ -90,7 +91,6 @@ pub(super) fn format_artist_row(
 /// An album row: `★ Title — Artist          year · N tracks`.
 pub(super) fn format_album_row(
     info: &AlbumInfo,
-    track_count: Option<usize>,
     list_w: usize,
     is_sel: bool,
     active: bool,
@@ -99,14 +99,9 @@ pub(super) fn format_album_row(
     let prefix = selection_prefix(is_sel, active);
     let star = if info.saved { "★ " } else { "  " };
     let artist = info.artist.as_deref().unwrap_or(t.unknown_artist);
-    let right = match (info.year, track_count) {
-        (Some(y), Some(n)) => format!("{y} · {}", t.tracks(n)),
-        (Some(y), None) => y.to_string(),
-        (None, Some(n)) => t.tracks(n),
-        (None, None) => String::new(),
-    };
+    let right = info.year.map(|year| year.to_string()).unwrap_or_default();
     let title_style = if is_sel && active {
-        Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)
+        bold(ACCENT)
     } else {
         Style::default().add_modifier(Modifier::BOLD)
     };
@@ -147,13 +142,7 @@ pub(super) fn format_track_row(
     is_selected: bool,
     pane_active: bool,
 ) -> ListItem<'static> {
-    let prefix = if is_selected && pane_active {
-        Span::styled("▎ ", ACCENT)
-    } else if is_selected {
-        Span::styled("▸ ", MUTED)
-    } else {
-        Span::raw("  ")
-    };
+    let prefix = selection_prefix(is_selected, pane_active);
 
     let dur = track
         .duration
@@ -212,9 +201,9 @@ pub(super) fn format_track_row(
     let gap = width.saturating_sub(left_used + right_len);
 
     let title_style = if is_playing {
-        Style::default().fg(PLAYING).add_modifier(Modifier::BOLD)
+        bold(PLAYING)
     } else if is_selected && pane_active {
-        Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)
+        bold(ACCENT)
     } else if is_selected {
         Style::default().add_modifier(Modifier::BOLD)
     } else {

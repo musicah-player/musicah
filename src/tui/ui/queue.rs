@@ -3,8 +3,8 @@
 use std::time::Duration;
 
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Direction, Layout, Rect};
-use ratatui::style::{Modifier, Style};
+use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::ListItem;
 
@@ -13,8 +13,8 @@ use crate::tui::state::{AppState, Pane};
 
 use super::cover::{CoverProtocols, draw_preview_cover, square_rows_for_cols};
 use super::main_list::draw_empty_message;
-use super::rows::draw_rows;
-use super::style::{ACCENT, MUTED, PLAYING, SECONDARY};
+use super::rows::{draw_rows, selection_prefix};
+use super::style::{ACCENT, MUTED, PLAYING, SECONDARY, bold};
 use super::text::{format_mmss, text_width, truncate_chars};
 use super::{draw_hrule, draw_section_header};
 
@@ -26,7 +26,6 @@ pub(super) fn draw_right_column(
     state: &AppState,
     covers: &mut CoverProtocols,
     t: &Text,
-    modal_open: bool,
 ) {
     let show_preview = area.height >= 12 && area.width >= 10;
     if !show_preview {
@@ -44,28 +43,23 @@ pub(super) fn draw_right_column(
         .min(max_preview_h)
         .max(4);
 
-    let parts = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Min(6),
-            Constraint::Length(1),
-            Constraint::Length(preview_h),
-        ])
-        .split(area);
+    let [queue, divider, preview] = Layout::vertical([
+        Constraint::Min(6),
+        Constraint::Length(1),
+        Constraint::Length(preview_h),
+    ])
+    .areas(area);
 
-    draw_queue_pane(frame, parts[0], state, t);
-    draw_hrule(frame, parts[1]);
-    draw_preview_cover(frame, parts[2], covers, modal_open);
+    draw_queue_pane(frame, queue, state, t);
+    draw_hrule(frame, divider);
+    draw_preview_cover(frame, preview, covers, state.modal_open());
 }
 
 pub(super) fn draw_queue_pane(frame: &mut Frame<'_>, area: Rect, state: &AppState, t: &Text) {
     let active = state.pane == Pane::Queue;
     let current_idx = state.queue.current_index();
 
-    let rows = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Length(1), Constraint::Min(2)])
-        .split(area);
+    let [heading, list] = Layout::vertical([Constraint::Length(1), Constraint::Min(2)]).areas(area);
 
     let mut summary = state.queue.len().to_string();
     let total: Duration = state
@@ -77,34 +71,28 @@ pub(super) fn draw_queue_pane(frame: &mut Frame<'_>, area: Rect, state: &AppStat
     if !total.is_zero() && area.width >= 26 {
         summary.push_str(&format!(" · {}", format_mmss(total)));
     }
-    draw_section_header(frame, rows[0], t.pane_queue, &summary, active);
+    draw_section_header(frame, heading, t.pane_queue, &summary, active);
 
-    let list_w = rows[1].width as usize;
+    let list_w = list.width as usize;
     if state.queue.is_empty() {
-        draw_empty_message(frame, rows[1], t.empty_queue);
+        draw_empty_message(frame, list, t.empty_queue);
         return;
     }
     let tracks = state.queue.items();
     draw_rows(
         frame,
-        rows[1],
+        list,
         tracks.len(),
         state.queue_selected,
         |i, is_sel| {
             let track = &tracks[i];
             let is_cur = current_idx == Some(i);
-            let prefix = if is_sel && active {
-                Span::styled("▎ ", ACCENT)
-            } else if is_sel {
-                Span::styled("▸ ", MUTED)
-            } else {
-                Span::raw("  ")
-            };
+            let prefix = selection_prefix(is_sel, active);
             let marker = if is_cur { "▶ " } else { "  " };
             let style = if is_cur {
-                Style::default().fg(PLAYING).add_modifier(Modifier::BOLD)
+                bold(PLAYING)
             } else if is_sel && active {
-                Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)
+                bold(ACCENT)
             } else {
                 Style::default().fg(SECONDARY)
             };

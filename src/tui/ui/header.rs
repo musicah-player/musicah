@@ -1,8 +1,8 @@
 //! The first and the last line: what is playing, and the keys that help here.
 
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Direction, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
@@ -12,7 +12,7 @@ use crate::queue::RepeatMode;
 use crate::tui::state::{AppState, NavItem, Pane, TrackListKind};
 
 use super::rows::DOWNLOADED_SYMBOL;
-use super::style::{ACCENT, MUTED, NOTICE, PLAYING};
+use super::style::{ACCENT, MUTED, NOTICE, PLAYING, bold};
 use super::text::{text_width, truncate_chars};
 
 /// Narrowest window whose header also shows the audio format.
@@ -135,7 +135,6 @@ pub(super) fn draw_header(
         room = room.saturating_sub(text_width(&text));
         spans.push(Span::styled(text, style));
     };
-    let bold = |color: Color| Style::default().fg(color).add_modifier(Modifier::BOLD);
 
     push(
         " MUSICAH".to_string(),
@@ -164,13 +163,11 @@ pub(super) fn draw_header(
         push(format!("   {toast}"), bold(NOTICE));
     }
 
-    let parts = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([
-            Constraint::Min(0),
-            Constraint::Length(u16::try_from(right_w).unwrap_or(area.width)),
-        ])
-        .split(area);
-    frame.render_widget(Paragraph::new(Line::from(spans)), parts[0]);
-    frame.render_widget(Paragraph::new(Line::styled(right, MUTED)), parts[1]);
+    let [left, volume] = Layout::horizontal([
+        Constraint::Min(0),
+        Constraint::Length(u16::try_from(right_w).unwrap_or(area.width)),
+    ])
+    .areas(area);
+    frame.render_widget(Paragraph::new(Line::from(spans)), left);
+    frame.render_widget(Paragraph::new(Line::styled(right, MUTED)), volume);
 }

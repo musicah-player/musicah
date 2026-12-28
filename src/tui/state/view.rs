@@ -1,6 +1,6 @@
 //! What the main pane can show.
 
-use crate::catalog::{AlbumWithTracks, ArtistPage, ArtistSummary};
+use crate::catalog::{ArtistPage, ArtistSummary};
 use crate::library::{AlbumInfo, LibraryTrack};
 use crate::types::TrackInfo;
 
@@ -64,7 +64,6 @@ pub fn artist_entries(page: &ArtistPage) -> Vec<ArtistEntry> {
 
 /// Identity of a track list: decides which actions apply (`b` on albums, `d`
 /// on playlists), how the view is refreshed and which sort preference it uses.
-/// Replaces fragile title-string matching.
 #[derive(Clone, Debug, PartialEq)]
 pub enum TrackListKind {
     Favorites,
@@ -186,9 +185,9 @@ pub enum MainView {
         title: String,
         kind: AlbumListKind,
         /// Unfiltered albums in their source order.
-        all_albums: Vec<AlbumSummary>,
+        all_albums: Vec<AlbumInfo>,
         /// Visible albums after active filter and sort.
-        albums: Vec<AlbumSummary>,
+        albums: Vec<AlbumInfo>,
     },
     /// Artist search results or Library Artists view.
     ArtistList {
@@ -219,7 +218,7 @@ impl MainView {
     pub fn album_list(
         title: impl Into<String>,
         kind: AlbumListKind,
-        albums: Vec<AlbumSummary>,
+        albums: Vec<AlbumInfo>,
     ) -> Self {
         MainView::AlbumList {
             title: title.into(),
@@ -251,6 +250,15 @@ impl MainView {
         }
     }
 
+    /// Name of the sort preference of this view, if it can be sorted.
+    pub fn sort_bucket(&self) -> Option<&'static str> {
+        match self {
+            MainView::TrackList { kind, .. } => Some(kind.sort_bucket()),
+            MainView::AlbumList { kind, .. } => Some(kind.sort_bucket()),
+            MainView::ArtistList { .. } | MainView::Artist { .. } => None,
+        }
+    }
+
     pub fn len(&self) -> usize {
         match self {
             MainView::TrackList { rows, .. } => rows.len(),
@@ -272,21 +280,4 @@ pub struct ViewSnapshot {
     pub view: MainView,
     pub selected: usize,
     pub filter: String,
-}
-
-/// An album entry shown in an album list (saved albums or search results).
-#[derive(Clone, Debug)]
-pub struct AlbumSummary {
-    pub info: AlbumInfo,
-    /// Full tracklist if already fetched (e.g. from search results).
-    pub tracks: Option<Vec<TrackInfo>>,
-}
-
-impl From<AlbumWithTracks> for AlbumSummary {
-    fn from(value: AlbumWithTracks) -> Self {
-        Self {
-            info: value.album,
-            tracks: Some(value.tracks),
-        }
-    }
 }

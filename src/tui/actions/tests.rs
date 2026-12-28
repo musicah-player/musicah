@@ -223,7 +223,7 @@ fn album_info(id: &str, saved: bool) -> AlbumInfo {
 
 #[test]
 fn b_on_album_list_saves_without_wiping_known_tracklist() {
-    use super::super::state::{AlbumListKind, AlbumSummary};
+    use super::super::state::AlbumListKind;
     let (mut state, library) = setup();
     // Album already cached in the library with its tracks, not saved.
     let cached = album_info("ytm:MPREb_x", false);
@@ -233,14 +233,7 @@ fn b_on_album_list_saves_without_wiping_known_tracklist() {
             &[yt("aaaaaaaaaaa", "One"), yt("bbbbbbbbbbb", "Two")],
         )
         .unwrap();
-    state.show_albums(
-        "Albums — x",
-        AlbumListKind::Results,
-        vec![AlbumSummary {
-            info: cached.clone(),
-            tracks: None,
-        }],
-    );
+    state.show_albums("Albums — x", AlbumListKind::Results, vec![cached.clone()]);
     state.pane = Pane::Main;
     toggle_highlighted_album_saved(&mut state, &library);
 
@@ -251,7 +244,7 @@ fn b_on_album_list_saves_without_wiping_known_tracklist() {
         2,
         "saving from the list keeps the cached tracklist"
     );
-    assert!(state.selected_album_summary().unwrap().info.saved);
+    assert!(state.highlighted_album().unwrap().saved);
 }
 
 #[test]

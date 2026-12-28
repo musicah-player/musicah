@@ -15,8 +15,7 @@ pub use overlay::Overlay;
 pub use search::SearchMode;
 pub use selection::PreviewTarget;
 pub use view::{
-    AlbumListKind, AlbumSummary, ArtistEntry, ArtistListKind, ArtistSection, MainView,
-    TrackListKind, TrackRow,
+    AlbumListKind, ArtistEntry, ArtistListKind, ArtistSection, MainView, TrackListKind, TrackRow,
 };
 
 use std::cell::Cell;
@@ -73,8 +72,6 @@ pub enum NavItem {
     Search,
     Playlist(PlaylistSummary),
 }
-
-impl NavItem {}
 
 /// Most removals that `u` can take back.
 const MAX_UNDO: usize = 20;
@@ -312,6 +309,10 @@ impl AppState {
                 self.download_batch_total,
             ))
         }
+    }
+
+    pub fn modal_open(&self) -> bool {
+        self.overlay != Overlay::None
     }
 
     pub fn selected_nav(&self) -> Option<&NavItem> {

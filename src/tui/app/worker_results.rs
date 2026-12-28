@@ -14,8 +14,8 @@ use crate::tui::library_views::{
     self, refresh_local_files_view, reload_downloaded_refs, reload_playlists,
 };
 use crate::tui::state::{
-    ActivityKind, AlbumListKind, AlbumSummary, ArtistListKind, ArtistSection, MainView, Overlay,
-    Pane, SearchMode, TrackListKind, TrackRow,
+    ActivityKind, AlbumListKind, ArtistListKind, ArtistSection, MainView, Overlay, Pane,
+    SearchMode, TrackListKind, TrackRow,
 };
 use crate::tui::worker::{ArtistMore, JobResult, NotFoundKind, Reply};
 use crate::types::{MediaRequest, TrackInfo, TrackRef};
@@ -138,7 +138,7 @@ impl App {
     fn show_songs(&mut self, mode: SearchMode, query: &str, tracks: Vec<TrackInfo>) {
         let t = self.text();
         let count = tracks.len();
-        let title = format!("{} — {query}", mode.label(self.state.language));
+        let title = format!("{} — {query}", mode.label(t));
         self.state
             .show_tracks(title, TrackListKind::Results, TrackRow::from_infos(tracks));
         self.state.pane = Pane::Main;
@@ -150,16 +150,9 @@ impl App {
         let t = self.text();
         let count = albums.len();
         mark_saved_albums(&self.library, &mut albums);
-        let summaries = albums
-            .into_iter()
-            .map(|info| AlbumSummary { info, tracks: None })
-            .collect();
-        let title = format!(
-            "{} — {query}",
-            SearchMode::YouTubeMusicAlbums.label(self.state.language)
-        );
+        let title = format!("{} — {query}", SearchMode::YouTubeMusicAlbums.label(t));
         self.state
-            .show_albums(title, AlbumListKind::Results, summaries);
+            .show_albums(title, AlbumListKind::Results, albums);
         self.state.pane = Pane::Main;
         self.state
             .set_toast(format!("{}: {count}", t.toast_found_albums));
@@ -168,10 +161,7 @@ impl App {
     fn show_artists(&mut self, query: &str, artists: Vec<ArtistSummary>) {
         let t = self.text();
         let count = artists.len();
-        let title = format!(
-            "{} — {query}",
-            SearchMode::YouTubeMusicArtists.label(self.state.language)
-        );
+        let title = format!("{} — {query}", SearchMode::YouTubeMusicArtists.label(t));
         self.state
             .show_artists(title, ArtistListKind::Results, artists);
         self.state.pane = Pane::Main;

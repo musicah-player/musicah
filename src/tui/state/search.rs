@@ -1,7 +1,7 @@
 //! Search sources and the history of searches.
 
 use crate::config::SearchSource;
-use crate::i18n::{self, Language};
+use crate::i18n::Text;
 
 use super::AppState;
 use super::overlay::Overlay;
@@ -51,8 +51,7 @@ impl SearchMode {
         Self::ALL[(self.index() + Self::ALL.len() - 1) % Self::ALL.len()]
     }
 
-    pub fn label(self, lang: Language) -> &'static str {
-        let t = i18n::text(lang);
+    pub fn label(self, t: &Text) -> &'static str {
         match self {
             SearchMode::BestAll => t.search_best_all,
             SearchMode::YouTubeMusicSongs => t.search_ytm_songs,
@@ -65,8 +64,7 @@ impl SearchMode {
     }
 
     /// Compact label for the pill row in the search modal.
-    pub fn pill(self, lang: Language) -> &'static str {
-        let t = i18n::text(lang);
+    pub fn pill(self, t: &Text) -> &'static str {
         match self {
             SearchMode::BestAll => t.pill_best,
             SearchMode::YouTubeMusicSongs => t.pill_songs,

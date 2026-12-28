@@ -1,38 +1,27 @@
 //! Sorting and filtering the current list.
 
-use crate::catalog::ArtistSummary;
+use crate::library::AlbumInfo;
 use crate::tui::sort::{SortDir, SortKey, SortSpec};
 use crate::types::TrackRef;
 
 use super::AppState;
-use super::view::{AlbumSummary, ArtistEntry, MainView, TrackListKind, TrackRow, artist_entries};
+use super::view::{ArtistEntry, MainView, TrackRow, artist_entries};
 
 impl AppState {
     /// Active sort specification for the current view (if sortable).
     pub fn current_sort(&self) -> Option<SortSpec> {
-        let bucket = match &self.main_view {
-            MainView::TrackList { kind, .. } => kind.sort_bucket(),
-            MainView::AlbumList { kind, .. } => kind.sort_bucket(),
-            MainView::ArtistList { .. } | MainView::Artist { .. } => return None,
-        };
+        let bucket = self.main_view.sort_bucket()?;
         Some(self.view_sorts.get(bucket).copied().unwrap_or_default())
     }
 
     /// Cycles the sort key for the current view, applying its sensible default
     /// direction, and re-sorts the view in place.
     pub fn cycle_sort(&mut self) -> Option<SortSpec> {
-        let (bucket, next_key) = match &self.main_view {
-            MainView::TrackList { kind, .. } => {
-                let b = kind.sort_bucket();
-                let cur = self.view_sorts.get(b).copied().unwrap_or_default();
-                (b, cur.key.next_for_tracks())
-            }
-            MainView::AlbumList { kind, .. } => {
-                let b = kind.sort_bucket();
-                let cur = self.view_sorts.get(b).copied().unwrap_or_default();
-                (b, cur.key.next_for_albums())
-            }
-            MainView::ArtistList { .. } | MainView::Artist { .. } => return None,
+        let bucket = self.main_view.sort_bucket()?;
+        let current = self.current_sort()?.key;
+        let next_key = match self.main_view {
+            MainView::AlbumList { .. } => current.next_for_albums(),
+            _ => current.next_for_tracks(),
         };
         let spec = SortSpec {
             key: next_key,
@@ -50,12 +39,8 @@ impl AppState {
     /// Toggles ascending/descending sort direction on the current view.
     /// If the view is currently on `Default`, switches to `Title Desc`.
     pub fn invert_sort(&mut self) -> Option<SortSpec> {
-        let bucket = match &self.main_view {
-            MainView::TrackList { kind, .. } => kind.sort_bucket(),
-            MainView::AlbumList { kind, .. } => kind.sort_bucket(),
-            MainView::ArtistList { .. } | MainView::Artist { .. } => return None,
-        };
-        let cur = self.view_sorts.get(bucket).copied().unwrap_or_default();
+        let bucket = self.main_view.sort_bucket()?;
+        let cur = self.current_sort()?;
         let spec = if cur.key == SortKey::Default {
             SortSpec {
                 key: SortKey::Title,
@@ -106,15 +91,12 @@ impl AppState {
     /// True when a playlist view is showing its unmodified SQL order (required
     /// before manual `J`/`K` reordering).
     pub fn is_natural_playlist_order(&self) -> bool {
-        if !self.view_filter.is_empty() || self.offline_only {
-            return false;
-        }
-        let Some(TrackListKind::Playlist { .. }) = self.track_list_kind() else {
-            return false;
-        };
-        self.view_sorts
-            .get(TrackListKind::Playlist { id: 0 }.sort_bucket())
-            .is_none_or(|s| s.key == SortKey::Default)
+        self.view_filter.is_empty()
+            && !self.offline_only
+            && self.current_playlist_id().is_some()
+            && self
+                .current_sort()
+                .is_some_and(|sort| sort.key == SortKey::Default)
     }
 
     pub(super) fn current_anchor(&self) -> Option<ViewAnchor> {
@@ -124,7 +106,7 @@ impl AppState {
                 .map(|r| ViewAnchor::Track(r.info.track_ref.clone(), r.playlist_position)),
             MainView::AlbumList { albums, .. } => albums
                 .get(self.main_selected)
-                .map(|a| ViewAnchor::Album(a.info.id.clone())),
+                .map(|a| ViewAnchor::Album(a.id.clone())),
             MainView::ArtistList { artists, .. } => artists
                 .get(self.main_selected)
                 .map(|a| ViewAnchor::Artist(a.id.clone())),
@@ -141,132 +123,87 @@ impl AppState {
     }
 
     pub(super) fn apply_view_transform_with(&mut self, anchor: Option<ViewAnchor>) {
+        let spec = self.current_sort().unwrap_or_default();
         let needle = self.view_filter.trim().to_lowercase();
+        let matches = |text: &str| text.to_lowercase().contains(&needle);
         let offline_only = self.offline_only;
         let downloaded = &self.downloaded_refs;
+        let playable = |track_ref: &TrackRef| {
+            !offline_only
+                || matches!(track_ref, TrackRef::Local(_))
+                || downloaded.contains_key(track_ref)
+        };
 
         match &mut self.main_view {
-            MainView::TrackList {
-                kind,
-                all_rows,
-                rows,
-                ..
-            } => {
-                let spec = self
-                    .view_sorts
-                    .get(kind.sort_bucket())
-                    .copied()
-                    .unwrap_or_default();
-
-                let mut filtered: Vec<TrackRow> = all_rows
+            MainView::TrackList { all_rows, rows, .. } => {
+                *rows = all_rows
                     .iter()
                     .filter(|row| {
-                        if offline_only
-                            && !matches!(row.info.track_ref, TrackRef::Local(_))
-                            && !downloaded.contains_key(&row.info.track_ref)
-                        {
-                            return false;
-                        }
-                        needle.is_empty() || row.info.matches(&needle)
+                        playable(&row.info.track_ref)
+                            && (needle.is_empty() || row.info.matches(&needle))
                     })
                     .cloned()
                     .collect();
-
-                sort_track_rows(&mut filtered, spec);
-                *rows = filtered;
-
-                if let Some(ViewAnchor::Track(ref_prev, pos_prev)) = anchor
-                    && let Some(idx) = rows.iter().position(|r| {
-                        r.info.track_ref == ref_prev && r.playlist_position == pos_prev
-                    })
-                {
-                    self.main_selected = idx;
-                } else {
-                    self.main_selected = self.main_selected.min(rows.len().saturating_sub(1));
-                }
+                sort_track_rows(rows, spec);
             }
             MainView::AlbumList {
-                kind,
-                all_albums,
-                albums,
-                ..
+                all_albums, albums, ..
             } => {
-                let spec = self
-                    .view_sorts
-                    .get(kind.sort_bucket())
-                    .copied()
-                    .unwrap_or_default();
-
-                let mut filtered: Vec<AlbumSummary> = all_albums
+                *albums = all_albums
                     .iter()
-                    .filter(|al| {
-                        if needle.is_empty() {
-                            return true;
-                        }
-                        al.info.title.to_lowercase().contains(&needle)
-                            || al
-                                .info
-                                .artist
-                                .as_deref()
-                                .is_some_and(|a| a.to_lowercase().contains(&needle))
-                            || al
-                                .info
-                                .year
-                                .is_some_and(|y| y.to_string().contains(&needle))
+                    .filter(|album| {
+                        needle.is_empty()
+                            || matches(&album.title)
+                            || album.artist.as_deref().is_some_and(matches)
+                            || album.year.is_some_and(|year| matches(&year.to_string()))
                     })
                     .cloned()
                     .collect();
-
-                sort_album_summaries(&mut filtered, spec);
-                *albums = filtered;
-
-                if let Some(ViewAnchor::Album(id_prev)) = anchor
-                    && let Some(idx) = albums.iter().position(|a| a.info.id == id_prev)
-                {
-                    self.main_selected = idx;
-                } else {
-                    self.main_selected = self.main_selected.min(albums.len().saturating_sub(1));
-                }
+                sort_albums(albums, spec);
             }
             MainView::ArtistList {
                 all_artists,
                 artists,
                 ..
             } => {
-                let filtered: Vec<ArtistSummary> = all_artists
+                *artists = all_artists
                     .iter()
-                    .filter(|a| {
+                    .filter(|artist| {
                         needle.is_empty()
-                            || a.name.to_lowercase().contains(&needle)
-                            || a.subtitle
-                                .as_deref()
-                                .is_some_and(|s| s.to_lowercase().contains(&needle))
+                            || matches(&artist.name)
+                            || artist.subtitle.as_deref().is_some_and(matches)
                     })
                     .cloned()
                     .collect();
-                *artists = filtered;
-
-                if let Some(ViewAnchor::Artist(id_prev)) = anchor
-                    && let Some(idx) = artists.iter().position(|a| a.id == id_prev)
-                {
-                    self.main_selected = idx;
-                } else {
-                    self.main_selected = self.main_selected.min(artists.len().saturating_sub(1));
-                }
             }
             MainView::Artist { page, entries, .. } => {
                 *entries = artist_entries(page);
-                if offline_only {
-                    entries.retain(|entry| match entry {
-                        ArtistEntry::Song(track) => {
-                            matches!(track.track_ref, TrackRef::Local(_))
-                                || downloaded.contains_key(&track.track_ref)
-                        }
-                        _ => true,
-                    });
-                }
-                self.main_selected = self.main_selected.min(entries.len().saturating_sub(1));
+                entries.retain(|entry| match entry {
+                    ArtistEntry::Song(track) => playable(&track.track_ref),
+                    _ => true,
+                });
             }
+        }
+        let selected = anchor.and_then(|anchor| self.position_of(&anchor));
+        self.main_selected = selected
+            .unwrap_or(self.main_selected)
+            .min(self.main_len().saturating_sub(1));
+    }
+
+    fn position_of(&self, anchor: &ViewAnchor) -> Option<usize> {
+        match (anchor, &self.main_view) {
+            (ViewAnchor::Track(track_ref, position), MainView::TrackList { rows, .. }) => {
+                rows.iter().position(|row| {
+                    row.info.track_ref == *track_ref && row.playlist_position == *position
+                })
+            }
+            (ViewAnchor::Album(id), MainView::AlbumList { albums, .. }) => {
+                albums.iter().position(|album| album.id == *id)
+            }
+            (ViewAnchor::Artist(id), MainView::ArtistList { artists, .. }) => {
+                artists.iter().position(|artist| artist.id == *id)
+            }
+            _ => None,
         }
     }
 }
@@ -317,23 +254,22 @@ fn sort_track_rows(rows: &mut [TrackRow], spec: SortSpec) {
     });
 }
 
-fn sort_album_summaries(albums: &mut [AlbumSummary], spec: SortSpec) {
+fn sort_albums(albums: &mut [AlbumInfo], spec: SortSpec) {
     if spec.key == SortKey::Default {
         return;
     }
     albums.sort_by(|a, b| {
         let ord = match spec.key {
-            SortKey::Title => cmp_ci(&a.info.title, &b.info.title)
-                .then_with(|| cmp_opt_ci(a.info.artist.as_deref(), b.info.artist.as_deref())),
-            SortKey::Artist => cmp_opt_ci(a.info.artist.as_deref(), b.info.artist.as_deref())
-                .then_with(|| a.info.year.cmp(&b.info.year))
-                .then_with(|| cmp_ci(&a.info.title, &b.info.title)),
+            SortKey::Title => cmp_ci(&a.title, &b.title)
+                .then_with(|| cmp_opt_ci(a.artist.as_deref(), b.artist.as_deref())),
+            SortKey::Artist => cmp_opt_ci(a.artist.as_deref(), b.artist.as_deref())
+                .then_with(|| a.year.cmp(&b.year))
+                .then_with(|| cmp_ci(&a.title, &b.title)),
             SortKey::Recent => a
-                .info
                 .year
                 .unwrap_or(0)
-                .cmp(&b.info.year.unwrap_or(0))
-                .then_with(|| cmp_ci(&a.info.title, &b.info.title)),
+                .cmp(&b.year.unwrap_or(0))
+                .then_with(|| cmp_ci(&a.title, &b.title)),
             _ => std::cmp::Ordering::Equal,
         };
         match spec.dir {

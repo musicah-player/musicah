@@ -1,13 +1,14 @@
 //! Moving between views, and keeping them up to date.
 
+use std::iter;
+
 use crate::catalog::{ArtistPage, ArtistSummary};
 use crate::i18n;
 use crate::library::AlbumInfo;
 use crate::types::{TrackInfo, TrackRef};
 
 use super::view::{
-    AlbumListKind, AlbumSummary, ArtistListKind, ArtistSection, MainView, TrackListKind, TrackRow,
-    ViewSnapshot,
+    AlbumListKind, ArtistListKind, ArtistSection, MainView, TrackListKind, TrackRow, ViewSnapshot,
 };
 use super::{AppState, NavItem, Pane};
 
@@ -100,7 +101,6 @@ impl AppState {
         let anchor = self.current_anchor();
         self.main_view = view;
         self.apply_view_transform_with(anchor);
-        self.main_selected = self.main_selected.min(self.main_len().saturating_sub(1));
     }
 
     /// Selects the row of `track_ref` closest to the current selection, if any.
@@ -140,7 +140,7 @@ impl AppState {
         &mut self,
         title: impl Into<String>,
         kind: AlbumListKind,
-        albums: Vec<AlbumSummary>,
+        albums: Vec<AlbumInfo>,
     ) {
         if kind == AlbumListKind::Results {
             self.view_sorts.remove(kind.sort_bucket());
@@ -180,26 +180,25 @@ impl AppState {
         section: ArtistSection,
         update: impl FnOnce(&mut ArtistPage),
     ) {
-        let history = self
-            .nav_stack
-            .iter_mut()
-            .rev()
-            .map(|snapshot| &mut snapshot.view);
-        let page = std::iter::once(&mut self.main_view)
-            .chain(history)
-            .find_map(|view| match view {
-                MainView::Artist { page, loading, .. }
-                    if page.artist.id == artist_id && *loading == Some(section) =>
-                {
-                    *loading = None;
-                    Some(page)
-                }
-                _ => None,
-            });
+        let page = self.views_mut().find_map(|view| match view {
+            MainView::Artist { page, loading, .. }
+                if page.artist.id == artist_id && *loading == Some(section) =>
+            {
+                *loading = None;
+                Some(page)
+            }
+            _ => None,
+        });
         if let Some(page) = page {
             update(page);
             self.apply_view_transform_with(None);
         }
+    }
+
+    /// The view on screen, then the history from the latest.
+    fn views_mut(&mut self) -> impl Iterator<Item = &mut MainView> {
+        let history = self.nav_stack.iter_mut().rev();
+        iter::once(&mut self.main_view).chain(history.map(|snapshot| &mut snapshot.view))
     }
 
     /// Re-labels standard section titles (Favorites, Local Files, Saved
@@ -207,48 +206,34 @@ impl AppState {
     /// views on the stack.
     pub fn retitle_standard_views(&mut self) {
         let t = i18n::text(self.language);
-        let retitle = |view: &mut MainView| match view {
-            MainView::TrackList {
-                title,
-                kind: TrackListKind::Favorites,
-                ..
-            } => *title = t.nav_favorites.to_string(),
-            MainView::TrackList {
-                title,
-                kind: TrackListKind::LocalFiles,
-                ..
-            } => *title = t.nav_local_files.to_string(),
-            MainView::TrackList {
-                title,
-                kind: TrackListKind::RecentlyPlayed,
-                ..
-            } => *title = t.nav_recently_played.to_string(),
-            MainView::TrackList {
-                title,
-                kind: TrackListKind::MostPlayed,
-                ..
-            } => *title = t.nav_most_played.to_string(),
-            MainView::AlbumList {
-                title,
-                kind: AlbumListKind::Saved,
-                ..
-            } => *title = t.nav_saved_albums.to_string(),
-            MainView::ArtistList {
-                title,
-                kind: ArtistListKind::Library,
-                ..
-            } => *title = t.nav_artists.to_string(),
-            _ => {}
-        };
-        retitle(&mut self.main_view);
-        for snapshot in &mut self.nav_stack {
-            retitle(&mut snapshot.view);
+        for view in self.views_mut() {
+            let (title, name) = match view {
+                MainView::TrackList { title, kind, .. } => match kind {
+                    TrackListKind::Favorites => (title, t.nav_favorites),
+                    TrackListKind::LocalFiles => (title, t.nav_local_files),
+                    TrackListKind::RecentlyPlayed => (title, t.nav_recently_played),
+                    TrackListKind::MostPlayed => (title, t.nav_most_played),
+                    _ => continue,
+                },
+                MainView::AlbumList {
+                    title,
+                    kind: AlbumListKind::Saved,
+                    ..
+                } => (title, t.nav_saved_albums),
+                MainView::ArtistList {
+                    title,
+                    kind: ArtistListKind::Library,
+                    ..
+                } => (title, t.nav_artists),
+                _ => continue,
+            };
+            *title = name.to_string();
         }
     }
 
     /// Updates any visible or stacked view title for a renamed playlist.
     pub fn retitle_playlist(&mut self, playlist_id: i64, new_title: &str) {
-        let update = |view: &mut MainView| {
+        for view in self.views_mut() {
             if let MainView::TrackList {
                 title,
                 kind: TrackListKind::Playlist { id },
@@ -258,10 +243,6 @@ impl AppState {
             {
                 *title = new_title.to_string();
             }
-        };
-        update(&mut self.main_view);
-        for snapshot in &mut self.nav_stack {
-            update(&mut snapshot.view);
         }
     }
 }

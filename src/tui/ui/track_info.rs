@@ -1,21 +1,20 @@
 //! The window with everything known about a track.
 
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Direction, Layout};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::layout::{Constraint, Layout};
+use ratatui::style::Color;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, Paragraph, Wrap};
 
-use crate::covers::square_area_in;
 use crate::engine::Status;
-use crate::i18n::{Language, Text};
+use crate::i18n::Text;
 use crate::track_details::TrackDetails;
 use crate::types::{GainOrigin, TrackInfo, TrackRef};
 
-use super::cover::{CoverProtocols, render_square_cover};
+use super::cover::{CoverProtocols, render_square_cover, square_area_in};
 use super::modals::{centered_rect, modal_block};
 use super::rows::track_quality_badge;
-use super::style::{ACCENT, MUTED, SECONDARY};
+use super::style::{ACCENT, MUTED, SECONDARY, bold};
 use super::text::{format_bytes, format_count, format_mmss, source_badge, truncate_chars};
 
 pub(super) struct TrackInfoModalView<'a> {
@@ -27,7 +26,6 @@ pub(super) struct TrackInfoModalView<'a> {
     pub(super) error: Option<&'a str>,
     pub(super) scroll: u16,
     pub(super) status: &'a Status,
-    pub(super) lang: Language,
     pub(super) t: &'a Text,
 }
 
@@ -57,33 +55,28 @@ pub(super) fn draw_track_info_modal(
 
     let text_area = if inner.width >= 58 && inner.height >= 10 {
         let cover_col_w = ((u32::from(inner.width) * 34) / 100).clamp(18, 38) as u16;
-        let cols = Layout::default()
-            .direction(Direction::Horizontal)
-            .constraints([
-                Constraint::Length(cover_col_w),
-                Constraint::Length(2),
-                Constraint::Min(28),
-            ])
-            .split(inner);
-
-        let left_parts = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([Constraint::Min(6), Constraint::Length(4)])
-            .split(cols[0]);
+        let [left, _, text] = Layout::horizontal([
+            Constraint::Length(cover_col_w),
+            Constraint::Length(2),
+            Constraint::Min(28),
+        ])
+        .areas(inner);
+        let [cover, caption] =
+            Layout::vertical([Constraint::Min(6), Constraint::Length(4)]).areas(left);
 
         let font_size = covers.font_size;
         if let Some(proto) = covers.detail.as_mut() {
-            let sq = square_area_in(left_parts[0], font_size);
+            let sq = square_area_in(cover, font_size);
             render_square_cover(frame, sq, proto);
         }
 
         let summary_lines = build_cover_caption_lines(&view);
         frame.render_widget(
             Paragraph::new(summary_lines).wrap(Wrap { trim: true }),
-            left_parts[1],
+            caption,
         );
 
-        cols[2]
+        text
     } else {
         inner
     };
@@ -101,12 +94,7 @@ fn build_cover_caption_lines(view: &TrackInfoModalView<'_>) -> Vec<Line<'static>
     let source = source_badge(view.track.track_ref.kind(), t);
     let (badge, badge_color) = track_quality_badge(view.track);
     let mut top = vec![
-        Span::styled(
-            format!("[{badge}] "),
-            Style::default()
-                .fg(badge_color)
-                .add_modifier(Modifier::BOLD),
-        ),
+        Span::styled(format!("[{badge}] "), bold(badge_color)),
         Span::styled(source.to_string(), SECONDARY),
     ];
     if view.is_favorite {
@@ -245,10 +233,7 @@ fn build_track_info_lines(view: &TrackInfoModalView<'_>) -> Vec<Line<'static>> {
                 GainOrigin::ReplayGain => "ReplayGain",
                 GainOrigin::R128 => "R128",
                 GainOrigin::YouTube => "YouTube",
-                GainOrigin::Measured => match view.lang {
-                    Language::En => "EBU R128 measured",
-                    Language::It => "misurato EBU R128",
-                },
+                GainOrigin::Measured => t.info_measured,
                 GainOrigin::Unknown => "?",
             };
             match tr.gain.track_peak {
@@ -301,10 +286,7 @@ fn build_track_info_lines(view: &TrackInfoModalView<'_>) -> Vec<Line<'static>> {
 }
 
 fn push_section(lines: &mut Vec<Line<'static>>, title: &str) {
-    lines.push(Line::styled(
-        format!("▸ {title}"),
-        Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
-    ));
+    lines.push(Line::styled(format!("▸ {title}"), bold(ACCENT)));
 }
 
 fn push_kv(lines: &mut Vec<Line<'static>>, key: &str, value: &str) {
