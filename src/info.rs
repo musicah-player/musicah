@@ -110,7 +110,7 @@ fn show(logo: Option<&Logo>, t: &Text) -> io::Result<()> {
             continue;
         };
         if text.is_none() {
-            text = receiver.try_recv().ok().map(&describe);
+            text = receiver.try_recv().ok().map(describe);
             // Moving back up only works for what fits in the window.
             if text.as_ref().is_some_and(|text| text.len() + logo.height() + 2 > rows) {
                 break;

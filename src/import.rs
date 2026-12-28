@@ -77,11 +77,33 @@ pub fn parse_playlist_file(path: &Path) -> crate::Result<Vec<PlaylistEntry>> {
     Ok(parse_playlist_str(&content, path.parent()))
 }
 
-/// Plain `.m3u` files written by older players are in Latin-1, where every
-/// byte is the code point of its character.
+/// Text in UTF-8, in UTF-16 with its mark ("Unicode" in Notepad), or in the
+/// Windows-1252 of older players.
 fn decode_text(bytes: Vec<u8>) -> String {
+    let utf16 = |to_unit: fn([u8; 2]) -> u16| {
+        let units: Vec<u16> = bytes[2..].as_chunks::<2>().0.iter().map(|pair| to_unit(*pair)).collect();
+        String::from_utf16_lossy(&units)
+    };
+    if bytes.starts_with(&[0xff, 0xfe]) {
+        return utf16(u16::from_le_bytes);
+    }
+    if bytes.starts_with(&[0xfe, 0xff]) {
+        return utf16(u16::from_be_bytes);
+    }
     String::from_utf8(bytes)
-        .unwrap_or_else(|err| err.as_bytes().iter().copied().map(char::from).collect())
+        .unwrap_or_else(|err| err.as_bytes().iter().copied().map(windows_1252).collect())
+}
+
+/// Latin-1, with these characters in place of rarely used controls.
+fn windows_1252(byte: u8) -> char {
+    const FROM_0X80: [char; 32] = [
+        '€', '\u{81}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{8d}', 'Ž', '\u{8f}',
+        '\u{90}', '‘', '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', '\u{9d}', 'ž', 'Ÿ',
+    ];
+    match byte {
+        0x80..=0x9f => FROM_0X80[usize::from(byte - 0x80)],
+        _ => char::from(byte),
+    }
 }
 
 /// Returns the title of an `#EXTINF:<secs>,<title>` line.
@@ -608,16 +630,14 @@ https://soundcloud.com/artist/track?si=abc
     }
 
     #[test]
-    fn playlists_in_latin1_are_readable() {
-        let dir = std::env::temp_dir().join(format!("musicah-latin1-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("old.m3u");
-        std::fs::write(&file, b"#EXTM3U\nPerch\xe9.mp3\n").unwrap();
-        let entries = parse_playlist_file(&file);
-        std::fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(
-            entries.unwrap(),
-            [PlaylistEntry::LocalPath { path: dir.join("Perch\u{e9}.mp3"), title_hint: None }]
-        );
+    fn playlists_in_old_encodings_are_readable() {
+        assert_eq!(decode_text(b"Perch\xe9 Don\x92t.mp3".to_vec()), "Perch\u{e9} Don\u{2019}t.mp3");
+        let text = "Mùm — Green\r\n";
+        assert_eq!(decode_text(text.into()), text);
+        for (mark, to_bytes) in [([0xff, 0xfe], u16::to_le_bytes as fn(u16) -> [u8; 2]), ([0xfe, 0xff], u16::to_be_bytes)] {
+            let mut bytes = mark.to_vec();
+            bytes.extend(text.encode_utf16().flat_map(to_bytes));
+            assert_eq!(decode_text(bytes), text);
+        }
     }
 }

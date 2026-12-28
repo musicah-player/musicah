@@ -744,7 +744,8 @@ pub(super) fn undo_last(
             position,
             track,
         }) => {
-            if let Err(err) = restore_playlist_entry(library, playlist_id, position, &track) {
+            if let Err(err) = library.restore_playlist_entry(playlist_id, position, &track) {
+                state.push_undo(UndoAction::PlaylistRemoved { playlist_id, position, track });
                 set_toast(state, toast_until, format!("{}: {err}", t.toast_db_error));
                 return;
             }
@@ -756,23 +757,6 @@ pub(super) fn undo_last(
         }
     };
     set_toast(state, toast_until, format!("{}: {restored}", t.toast_undone));
-}
-
-fn restore_playlist_entry(
-    library: &Library,
-    playlist_id: i64,
-    position: usize,
-    track: &TrackInfo,
-) -> crate::Result<()> {
-    library.add_track_to_playlist(playlist_id, track)?;
-    let last = library
-        .list_playlist_entries(playlist_id)?
-        .last()
-        .map_or(0, |(stored, _)| *stored);
-    if position < last {
-        library.move_playlist_position(playlist_id, last, position)?;
-    }
-    Ok(())
 }
 
 /// `false` for Ctrl+letter, which is no text. AltGr is Ctrl+Alt on Windows.
@@ -1335,6 +1319,7 @@ fn activate_selection(state: &mut AppState, ctx: &mut KeyCtx<'_>) {
             }
         },
         Pane::Queue => {
+            state.abandon_play();
             if let Some(track) = state.queue.select(state.queue_selected).cloned() {
                 start_track(library, ctx.worker, state, ctx.play_ctrl, track);
             }
@@ -1433,7 +1418,8 @@ fn enqueue_album(
         }
         None => {
             let message = format!("{} {}…", t.busy_opening_album, info.title);
-            let activity = state.begin_activity(ActivityKind::Background, message);
+            let kind = if shuffle_play { ActivityKind::Play } else { ActivityKind::Background };
+            let activity = state.begin_activity(kind, message);
             ctx.worker.send_for(activity, Job::FetchAlbumForQueue {
                 album: info,
                 play_next,

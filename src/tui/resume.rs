@@ -72,7 +72,7 @@ impl From<SavedTrack> for TrackInfo {
         let track_ref = match saved.source {
             SavedSource::Local => TrackRef::Local(PathBuf::from(saved.reference)),
             SavedSource::YouTube => TrackRef::YouTube(saved.reference),
-            SavedSource::SoundCloud => TrackRef::SoundCloud(saved.reference),
+            SavedSource::SoundCloud => TrackRef::soundcloud(&saved.reference),
             SavedSource::Http => TrackRef::Http(saved.reference),
         };
         TrackInfo {

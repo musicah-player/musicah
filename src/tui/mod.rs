@@ -106,6 +106,10 @@ struct PlayControl {
     start_at: Option<Duration>,
     /// Tracks in a row that could not be played.
     failures: usize,
+    /// The playing track met an error.
+    broken: bool,
+    /// Tracks in a row that ended because of an error.
+    broken_in_a_row: usize,
 }
 
 impl PlayControl {
@@ -116,6 +120,8 @@ impl PlayControl {
             max_attempts: max_attempts.max(1),
             start_at: None,
             failures: 0,
+            broken: false,
+            broken_in_a_row: 0,
         }
     }
 
@@ -162,23 +168,16 @@ impl PlayControl {
         }
     }
 
-    /// Handles `Event::Loaded` from the engine. Returns `(clear_busy, bumped_gen)`
-    /// where `bumped_gen` is `Some(new_gen)` if an in-flight retry should be
-    /// invalidated because playback already started.
-    fn on_loaded(&mut self, track_ref: &TrackRef) -> (bool, Option<u64>) {
+    /// Handles `Event::Loaded`. Returns `false` if another track was chosen in
+    /// the meantime.
+    fn on_loaded(&mut self, generation: u64) -> bool {
         match &self.pending {
-            Some(p) if &p.track.track_ref == track_ref => {
-                let bumped = if p.stage != PendingStage::Loading {
-                    self.generation = self.generation.wrapping_add(1);
-                    Some(self.generation)
-                } else {
-                    None
-                };
+            Some(pending) if pending.generation != generation => false,
+            _ => {
                 self.pending = None;
-                (true, bumped)
+                self.failures = 0;
+                true
             }
-            Some(_) => (false, None),
-            None => (true, None),
         }
     }
 
@@ -216,10 +215,21 @@ impl PlayControl {
         matches.then(|| self.fail_pending(message, now))
     }
 
+    /// Whether the track that just ended is the last of many broken ones. With
+    /// repeat on they would follow each other forever.
+    fn nothing_plays(&mut self) -> bool {
+        self.broken_in_a_row = if std::mem::take(&mut self.broken) { self.broken_in_a_row + 1 } else { 0 };
+        let nothing_plays = self.broken_in_a_row >= MAX_SKIPPED_FAILURES;
+        if nothing_plays {
+            self.broken_in_a_row = 0;
+        }
+        nothing_plays
+    }
+
     /// What follows a track that played to its end. While another one is on
     /// its way the queue already points at it, and must not move again.
-    fn after_end(&self, queue: &mut Queue) -> Option<TrackInfo> {
-        if self.pending.is_some() {
+    fn after_end(&mut self, queue: &mut Queue) -> Option<TrackInfo> {
+        if self.nothing_plays() || self.pending.is_some() {
             return None;
         }
         queue.advance_auto().cloned()
@@ -228,11 +238,15 @@ impl PlayControl {
     /// The engine moved on to the preloaded `track_ref` by itself: brings the
     /// queue in step with it.
     fn after_advance(&mut self, track_ref: &TrackRef, queue: &mut Queue) -> AfterAdvance {
+        let nothing_plays = self.nothing_plays();
         if let Some(pending) = &self.pending {
             if pending.track.track_ref == *track_ref {
                 self.pending = None;
             }
             return AfterAdvance::Continue;
+        }
+        if nothing_plays {
+            return AfterAdvance::Stop;
         }
         match queue.advance_auto() {
             Some(expected) if expected.track_ref == *track_ref => AfterAdvance::Continue,
@@ -394,7 +408,7 @@ pub fn run() -> ExitCode {
         // 1. Drain engine events.
         while let Ok(ev) = events.try_recv() {
             match ev {
-                Event::Loaded { info, .. } => {
+                Event::Loaded { id, info, .. } => {
                     let _ = library.upsert_track(&info);
                     let _ = library.record_play(&info.track_ref);
                     active_ref = Some(info.track_ref.clone());
@@ -402,17 +416,12 @@ pub fn run() -> ExitCode {
                     last_mid_refresh = None;
                     cover_protocols.now_playing = None;
                     covers.request_track(CoverSlot::NowPlaying, (*info).clone());
-                    play_ctrl.failures = 0;
-                    let (clear_busy, bumped_gen) = play_ctrl.on_loaded(&info.track_ref);
-                    if let Some(new_gen) = bumped_gen {
-                        worker.set_play_generation(new_gen);
-                    }
-                    if clear_busy {
+                    if play_ctrl.on_loaded(id) {
                         state.starting_message = None;
-                    }
-                    if let Some(position) = play_ctrl.start_at.take() {
-                        engine.send(Command::Seek(position));
-                        engine.send(Command::Play);
+                        if let Some(position) = play_ctrl.start_at.take() {
+                            engine.send(Command::Seek(position));
+                            engine.send(Command::Play);
+                        }
                     }
                     // A load drops (or consumes) the engine's preload.
                     preload_for = None;
@@ -497,6 +506,7 @@ pub fn run() -> ExitCode {
                 }
                 Event::Error(message) => {
                     logging::error("engine", &message);
+                    play_ctrl.broken = true;
                     if play_ctrl.pending.is_none() {
                         let msg = format!("{}: {message}", t.toast_audio_error);
                         set_toast(&mut state, &mut toast_until, msg);
@@ -511,7 +521,7 @@ pub fn run() -> ExitCode {
         while let Some(Reply { activity, result }) = worker.try_recv() {
             let t = i18n::text(state.language);
             let finished = state.finish_activity(activity);
-            if result.is_page() && finished.is_none() {
+            if result.is_wanted_only_by_user() && finished.is_none() {
                 continue;
             }
             // For library changes: whether to show them right away.
@@ -1460,9 +1470,7 @@ mod tests {
 
         // Attempt 4 succeeds -> Event::Loaded clears pending state.
         assert!(ctrl.on_resolved(generation));
-        let (clear_busy, bumped) = ctrl.on_loaded(&track.track_ref);
-        assert!(clear_busy);
-        assert!(bumped.is_none());
+        assert!(ctrl.on_loaded(generation));
         assert!(ctrl.pending.is_none());
     }
 
@@ -1545,8 +1553,9 @@ mod tests {
         assert!(ctrl.on_load_failed(gen_a, "stream URL expired".into(), now).is_none());
         assert!(ctrl.pending.is_some());
 
-        let (clear_busy, _) = ctrl.on_loaded(&track_b.track_ref);
-        assert!(clear_busy);
+        assert!(!ctrl.on_loaded(gen_a), "A started while B was on its way");
+        assert!(ctrl.pending.is_some());
+        assert!(ctrl.on_loaded(gen_b));
         assert!(ctrl.pending.is_none());
     }
 
@@ -1586,6 +1595,37 @@ mod tests {
 
         let mut changed = queue_of(&["a", "x"], 0);
         assert!(matches!(ctrl.after_advance(&b, &mut changed), AfterAdvance::Play(_)));
+    }
+
+    #[test]
+    fn a_resumed_track_chosen_again_starts() {
+        let mut ctrl = PlayControl::new(5);
+        let track = yt_track("vid00000001", "Song");
+        let resumed = ctrl.begin(track.clone(), None);
+        ctrl.start_at = Some(Duration::from_secs(60));
+        assert!(ctrl.on_resolved(resumed));
+        let chosen = ctrl.begin(track, None);
+        assert!(!ctrl.on_loaded(resumed), "the paused load is not the one wanted");
+        assert!(ctrl.on_resolved(chosen));
+        assert!(ctrl.on_loaded(chosen));
+    }
+
+    #[test]
+    fn repeating_broken_tracks_ends() {
+        let mut ctrl = PlayControl::new(5);
+        let mut queue = queue_of(&["a"], 0);
+        while queue.repeat() != RepeatMode::One {
+            queue.cycle_repeat();
+        }
+        let mut plays = 0;
+        while ctrl.after_end(&mut queue).is_some() {
+            plays += 1;
+            assert!(plays < 100, "it never ends");
+            ctrl.broken = true;
+        }
+        for _ in 0..100 {
+            assert!(ctrl.after_end(&mut queue).is_some(), "a good track repeats");
+        }
     }
 
     #[test]

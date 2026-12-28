@@ -160,6 +160,13 @@ fn collect_paths(dir: &Path, paths: &mut Vec<PathBuf>, errors: &mut Vec<ScanErro
 
 /// Reads one supported file into `report`, recording tag failures as errors.
 fn read_track(path: &Path, report: &mut ScanReport) {
+    if path.to_str().is_none() {
+        // The library stores paths as text, and could not find it again.
+        return report.errors.push(ScanError {
+            path: path.to_path_buf(),
+            message: "the file name is not valid UTF-8".into(),
+        });
+    }
     match read_local_detailed(path) {
         Ok(tags) => {
             if !tags.has_title_tag {

@@ -550,6 +550,8 @@ pub enum ActivityKind {
     /// A change to the library: it always completes, and its result is shown
     /// only if the user is still waiting for it.
     Library,
+    /// Its result is played: playing something else means giving up on it.
+    Play,
     /// Never changes the view.
     Background,
 }
@@ -704,8 +706,10 @@ impl AppState {
 
     /// Announces a background activity. The returned id goes with its job.
     pub fn begin_activity(&mut self, kind: ActivityKind, message: String) -> u64 {
-        if kind == ActivityKind::Page {
-            self.abandon_page();
+        match kind {
+            ActivityKind::Page => self.abandon_page(),
+            ActivityKind::Play => self.abandon_play(),
+            ActivityKind::Library | ActivityKind::Background => {}
         }
         self.last_activity += 1;
         self.activities.push(Activity { id: self.last_activity, kind, message });
@@ -722,8 +726,15 @@ impl AppState {
     pub fn abandon_page(&mut self) {
         self.activities.retain(|activity| activity.kind != ActivityKind::Page);
         for activity in &mut self.activities {
-            activity.kind = ActivityKind::Background;
+            if activity.kind == ActivityKind::Library {
+                activity.kind = ActivityKind::Background;
+            }
         }
+    }
+
+    /// The user chose what to play: nothing in progress may replace it.
+    pub fn abandon_play(&mut self) {
+        self.activities.retain(|activity| activity.kind != ActivityKind::Play);
     }
 
     /// The latest activity in progress.
@@ -732,6 +743,14 @@ impl AppState {
     }
 
     pub fn set_playlists(&mut self, playlists: Vec<PlaylistSummary>) {
+        if let Overlay::AddToPlaylist { selected, .. } = &mut self.overlay {
+            // Stay on the same playlist, or on the last row, "new playlist".
+            *selected = self
+                .playlists
+                .get(*selected)
+                .and_then(|chosen| playlists.iter().position(|playlist| playlist.id == chosen.id))
+                .unwrap_or(playlists.len());
+        }
         self.playlists = playlists;
         self.rebuild_nav();
     }
@@ -740,6 +759,7 @@ impl AppState {
     /// undone. Returns the track to start.
     pub fn replace_queue(&mut self, tracks: Vec<TrackInfo>, start: usize) -> Option<TrackInfo> {
         self.forget_queue_undo();
+        self.abandon_play();
         let first = self.queue.set_tracks(tracks, start).cloned();
         self.queue_selected = self.queue.current_index().unwrap_or(0);
         first
@@ -748,6 +768,7 @@ impl AppState {
     /// Like [`Self::replace_queue`], in random order.
     pub fn replace_queue_shuffled(&mut self, tracks: Vec<TrackInfo>) -> Option<TrackInfo> {
         self.forget_queue_undo();
+        self.abandon_play();
         let first = self.queue.set_tracks_shuffled(tracks).cloned();
         self.queue_selected = self.queue.current_index().unwrap_or(0);
         first
@@ -2206,5 +2227,39 @@ mod tests {
             key(state.preview_target(None)),
             PreviewTarget::Track(Box::new(track("queued"))).key()
         );
+    }
+
+    #[test]
+    fn choosing_a_track_gives_up_on_the_album_to_shuffle() {
+        let mut state = AppState::new(DefaultSearchSource::YouTubeMusic, Language::En);
+        let tracks = || vec![TrackInfo::new(TrackRef::YouTube("a".into()), "A")];
+        let album = state.begin_activity(ActivityKind::Play, "album".into());
+        state.abandon_page();
+        assert_eq!(state.finish_activity(album), Some(ActivityKind::Play), "only the view changed");
+        let album = state.begin_activity(ActivityKind::Play, "album".into());
+        state.replace_queue(tracks(), 0);
+        assert_eq!(state.finish_activity(album), None);
+    }
+
+    #[test]
+    fn a_new_playlist_does_not_move_the_choice() {
+        let playlist = |id, name: &str| PlaylistSummary { id, name: name.into(), track_count: 0 };
+        let mut state = AppState::new(DefaultSearchSource::YouTubeMusic, Language::En);
+        state.set_playlists(vec![playlist(1, "B"), playlist(2, "C")]);
+        let mut choose = |row: usize, playlists| {
+            state.overlay = Overlay::AddToPlaylist {
+                track: Box::new(TrackInfo::new(TrackRef::YouTube("a".into()), "A")),
+                selected: row,
+                existing_playlists: Default::default(),
+            };
+            state.set_playlists(playlists);
+            match &state.overlay {
+                Overlay::AddToPlaylist { selected, .. } => *selected,
+                _ => unreachable!(),
+            }
+        };
+        let more = || vec![playlist(3, "A"), playlist(1, "B"), playlist(2, "C")];
+        assert_eq!(choose(1, more()), 2);
+        assert_eq!(choose(3, more()), 3, "the row for a new playlist");
     }
 }

@@ -545,7 +545,7 @@ fn draw_header(
     let mut spans: Vec<Span<'_>> = Vec::new();
     let mut push = |text: String, style: Style| {
         let text = truncate_chars(&text, room);
-        room -= text_width(&text);
+        room = room.saturating_sub(text_width(&text));
         spans.push(Span::styled(text, style));
     };
     let bold = |color: Color| Style::default().fg(color).add_modifier(Modifier::BOLD);
@@ -1570,14 +1570,14 @@ fn draw_queue_pane(frame: &mut Frame<'_>, area: Rect, state: &AppState, t: &Text
                 let duration = track.duration.map(format_mmss).unwrap_or_default();
                 let room = list_w.saturating_sub(4 + text_width(&duration) + 2);
                 let title = truncate_chars(&track.title, room);
-                let mut left = room - text_width(&title);
+                let mut left = room.saturating_sub(text_width(&title));
                 let artist = match &track.artist {
                     Some(artist) if left >= 7 => {
                         format!(" — {}", truncate_chars(artist, left - 3))
                     }
                     _ => String::new(),
                 };
-                left -= text_width(&artist);
+                left = left.saturating_sub(text_width(&artist));
                 let dim = Style::default().fg(Color::DarkGray);
                 ListItem::new(Line::from(vec![
                     prefix,
@@ -1899,15 +1899,10 @@ fn draw_track_info_modal(
         inner
     };
 
-    // At least as many rows as after wrapping at the words.
-    let rows: usize = info_lines
-        .iter()
-        .map(|line| line.width().div_ceil(usize::from(text_area.width.max(1))).max(1))
-        .sum();
-    let max_scroll = u16::try_from(rows).unwrap_or(u16::MAX).saturating_sub(text_area.height);
-    let paragraph = Paragraph::new(info_lines)
-        .wrap(Wrap { trim: false })
-        .scroll((view.scroll, 0));
+    let paragraph = Paragraph::new(info_lines).wrap(Wrap { trim: false });
+    let rows = u16::try_from(paragraph.line_count(text_area.width)).unwrap_or(u16::MAX);
+    let max_scroll = rows.saturating_sub(text_area.height);
+    let paragraph = paragraph.scroll((view.scroll.min(max_scroll), 0));
     frame.render_widget(paragraph, text_area);
     max_scroll
 }
@@ -2342,15 +2337,15 @@ fn truncate_chars(s: &str, max_width: usize) -> String {
     if max_width == 0 {
         return String::new();
     }
+    // An emoji may be several characters: only whole ones have a true width.
     let mut out = String::new();
-    let mut used = 0;
-    for ch in s.chars() {
-        let width = text_width(ch.encode_utf8(&mut [0; 4]));
-        if used + width > max_width - 1 {
+    for grapheme in Span::raw(s).styled_graphemes(Style::default()) {
+        let end = out.len();
+        out.push_str(grapheme.symbol);
+        if text_width(&out) > max_width - 1 {
+            out.truncate(end);
             break;
         }
-        used += width;
-        out.push(ch);
     }
     out.push('…');
     out
@@ -2683,6 +2678,44 @@ mod tests {
             let header = text.lines().next().unwrap();
             assert!(header.contains("vol "), "{header}");
             assert_eq!(header.contains('…'), width < 80, "{header}");
+        }
+    }
+
+    #[test]
+    fn emoji_never_exceed_the_room_for_a_title() {
+        let title = "I ❤️ you ❤️ a very long song title 👨‍👩‍👧 that does not fit in the column at all";
+        for width in 0..60 {
+            assert!(text_width(&truncate_chars(title, width)) <= width, "{width}");
+        }
+        let mut state = AppState::new(DefaultSearchSource::YouTubeMusic, Language::En);
+        let mut track = TrackInfo::new(TrackRef::YouTube("a".into()), title);
+        track.artist = Some("Some ❤️ one".into());
+        track.duration = Some(Duration::from_secs(200));
+        state.queue.push(track);
+        state.toast = Some(title.repeat(3));
+        for width in 20..200 {
+            rendered(&state, width, 30);
+        }
+    }
+
+    #[test]
+    fn track_info_scrolls_to_its_last_line() {
+        let prose = "The quick brown fox jumps over the lazy dog while international communication \
+                     representatives continuously demonstrate extraordinary responsibilities. ";
+        let link = "Follow the artist here: https://www.example.com/some/really/long/path/index.html\n";
+        for text in [prose.repeat(20), link.repeat(15)] {
+            for (width, height) in [(80, 24), (120, 36), (160, 45)] {
+                let mut state = AppState::new(DefaultSearchSource::YouTubeMusic, Language::En);
+                state.open_track_info(TrackInfo::new(TrackRef::YouTube("a".into()), "T"), 0, false);
+                if let Overlay::TrackInfo { details, loading, scroll, .. } = &mut state.overlay {
+                    let description = Some(format!("{text}\nTHE-END"));
+                    *details = Some(Box::new(TrackDetails { description, ..Default::default() }));
+                    *loading = false;
+                    *scroll = u16::MAX;
+                }
+                let screen = rendered(&state, width, height);
+                assert!(screen.contains("THE-END"), "{width}x{height}\n{screen}");
+            }
         }
     }
 }

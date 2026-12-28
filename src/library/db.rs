@@ -6,7 +6,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 
 use crate::types::{GainInfo, GainOrigin, SourceKind, TrackInfo, TrackRef};
 use crate::{Error, Result};
@@ -14,6 +14,10 @@ use crate::{Error, Result};
 use super::{AlbumInfo, LibraryArtistSummary, LibraryStats, LibraryTrack, PlaylistSummary};
 
 const SCHEMA_VERSION: i64 = 3;
+
+/// Tracks written together by a scan, and the pause that lets others write.
+const SCAN_BATCH: usize = 200;
+const SCAN_BATCH_PAUSE: Duration = Duration::from_millis(20);
 
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS tracks (
@@ -155,40 +159,48 @@ impl Library {
         upsert_track_conn(&self.conn, info, true)
     }
 
-    /// Upsert a track discovered by the local folder scanner.
-    ///
-    /// When `has_title_tag` is `false` (filename fallback on untagged files
-    /// such as WebM/Opus), an existing clean title in the database is
-    /// preserved instead of being overwritten by the filename stem.
-    pub fn upsert_scanned_track(&self, info: &TrackInfo, has_title_tag: bool) -> Result<i64> {
-        upsert_track_conn(&self.conn, info, has_title_tag)
-    }
-
     /// Stores the result of a folder scan, and marks the local tracks whose
     /// file is no longer there. They come back when the file does (think of
     /// an external drive), with their favorites and playlists.
     ///
     /// `untagged` tracks are named after the file.
     pub fn record_scan(&self, tracks: &[TrackInfo], untagged: &HashSet<TrackRef>) -> Result<()> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT id, ref_value, missing FROM tracks WHERE source_kind = 'local'")?;
-        let known = stmt
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
-            .collect::<rusqlite::Result<Vec<(i64, String, bool)>>>()?;
-        // The disk is read before the transaction, which others wait for.
-        let changed: Vec<(i64, bool)> = known
-            .into_iter()
-            .map(|(id, path, missing)| (id, missing, !Path::new(&path).is_file()))
-            .filter(|(_, before, now)| before != now)
-            .map(|(id, _, now)| (id, now))
-            .collect();
+        let sql = format!("SELECT {TRACK_COLUMNS}, t.missing FROM tracks t WHERE t.source_kind = 'local'");
+        let mut stmt = self.conn.prepare(&sql)?;
+        let mut stored = stmt
+            .query_map([], |row| Ok((row_to_track(row)?, row.get(16)?)))?
+            .map(|row| row.map(|(track, missing)| (track.info.track_ref.clone(), (track, missing))))
+            .collect::<rusqlite::Result<HashMap<TrackRef, (LibraryTrack, bool)>>>()?;
 
-        let tx = self.conn.unchecked_transaction()?;
+        let mut changed: Vec<(&TrackInfo, bool)> = Vec::new();
         for track in tracks {
-            upsert_track_conn(&tx, track, !untagged.contains(&track.track_ref))?;
+            let has_title = !untagged.contains(&track.track_ref);
+            let known = stored.remove(&track.track_ref);
+            if !known.is_some_and(|(known, missing)| !missing && is_up_to_date(&known.info, track, has_title)) {
+                changed.push((track, has_title));
+            }
         }
-        for (id, missing) in changed {
+        // A few at a time, so that who writes in the meantime waits little.
+        for batch in changed.chunks(SCAN_BATCH) {
+            let tx = begin_write(&self.conn)?;
+            for (track, has_title) in batch {
+                let id = upsert_track_conn(&tx, track, *has_title)?;
+                tx.execute("UPDATE tracks SET missing = 0 WHERE id = ?1", params![id])?;
+            }
+            tx.commit()?;
+            std::thread::sleep(SCAN_BATCH_PAUSE);
+        }
+
+        // What the scan did not find may still exist: unreadable, or elsewhere.
+        let mut moved = Vec::new();
+        for (track_ref, (track, was_missing)) in stored {
+            let missing = !matches!(&track_ref, TrackRef::Local(path) if path.is_file());
+            if missing != was_missing {
+                moved.push((track.id, missing));
+            }
+        }
+        let tx = begin_write(&self.conn)?;
+        for (id, missing) in moved {
             tx.execute("UPDATE tracks SET missing = ?1 WHERE id = ?2", params![missing, id])?;
         }
         tx.commit()?;
@@ -206,8 +218,9 @@ impl Library {
             info.gain = origin_row.info.gain;
         }
 
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = begin_write(&self.conn)?;
         let id = upsert_track_conn(&tx, &info, true)?;
+        tx.execute("UPDATE tracks SET missing = 0 WHERE id = ?1", params![id])?;
         if !matches!(origin, TrackRef::Local(_)) {
             let (origin_kind, origin_ref) = track_ref_parts(origin);
             tx.execute(
@@ -349,13 +362,15 @@ impl Library {
         query_tracks(&self.conn, &sql, [])
     }
 
-    /// Increment the play counter and record the last play time.
+    /// Increment the play counter and record the last play time. A local file
+    /// that plays is certainly there.
     pub fn record_play(&self, track_ref: &TrackRef) -> Result<()> {
         let (source_kind, ref_value) = track_ref_parts(track_ref);
         let now = now_nanos();
         self.conn.execute(
             "UPDATE tracks \
-             SET play_count = play_count + 1, last_played_at = ?1, updated_at = ?1 \
+             SET play_count = play_count + 1, last_played_at = ?1, updated_at = ?1, \
+                 missing = 0 \
              WHERE source_kind = ?2 AND ref_value = ?3",
             params![now, source_kind, ref_value],
         )?;
@@ -419,7 +434,7 @@ impl Library {
     ///
     /// An incoming unsaved album never clears an existing saved flag.
     pub fn upsert_album(&self, album: &AlbumInfo, tracks: &[TrackInfo]) -> Result<()> {
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = begin_write(&self.conn)?;
         let now = now_nanos();
         tx.execute(
             "INSERT INTO albums \
@@ -749,16 +764,22 @@ impl Library {
     }
 
     /// Create a playlist with its tracks, or nothing at all if that fails.
-    pub fn import_playlist(&self, name: &str, tracks: &[TrackInfo]) -> Result<i64> {
+    /// `untagged` tracks are named after the file.
+    pub fn import_playlist(
+        &self,
+        name: &str,
+        tracks: &[TrackInfo],
+        untagged: &HashSet<TrackRef>,
+    ) -> Result<i64> {
         let name = validated_playlist_name(name)?;
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = begin_write(&self.conn)?;
         tx.execute(
             "INSERT INTO playlists (name, created_at, updated_at) VALUES (?1, ?2, ?2)",
             params![name, now_nanos()],
         )?;
         let id = tx.last_insert_rowid();
         for (position, track) in (0i64..).zip(tracks) {
-            let track_id = upsert_track_conn(&tx, track, true)?;
+            let track_id = upsert_track_conn(&tx, track, !untagged.contains(&track.track_ref))?;
             tx.execute(
                 "INSERT INTO playlist_tracks (playlist_id, position, track_id) \
                  VALUES (?1, ?2, ?3)",
@@ -771,23 +792,22 @@ impl Library {
 
     /// Append a track (upserted if needed) to a playlist.
     pub fn add_track_to_playlist(&self, playlist_id: i64, info: &TrackInfo) -> Result<()> {
-        let tx = self.conn.unchecked_transaction()?;
-        let track_id = upsert_track_conn(&tx, info, true)?;
-        let next_position: i64 = tx.query_row(
-            "SELECT COALESCE(MAX(position) + 1, 0) \
-             FROM playlist_tracks WHERE playlist_id = ?1",
-            params![playlist_id],
-            |row| row.get(0),
-        )?;
-        tx.execute(
-            "INSERT INTO playlist_tracks (playlist_id, position, track_id) \
-             VALUES (?1, ?2, ?3)",
-            params![playlist_id, next_position, track_id],
-        )?;
-        tx.execute(
-            "UPDATE playlists SET updated_at = ?1 WHERE id = ?2",
-            params![now_nanos(), playlist_id],
-        )?;
+        let tx = begin_write(&self.conn)?;
+        append_entry(&tx, playlist_id, info)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Put back a removed entry where it was, or at the end if the playlist is
+    /// shorter now.
+    pub fn restore_playlist_entry(&self, playlist_id: i64, position: usize, info: &TrackInfo) -> Result<()> {
+        let tx = begin_write(&self.conn)?;
+        let last = append_entry(&tx, playlist_id, info)?;
+        if let Ok(position) = i64::try_from(position)
+            && position < last
+        {
+            move_entry(&tx, playlist_id, last, position)?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -809,7 +829,7 @@ impl Library {
             ))
         })?;
 
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = begin_write(&self.conn)?;
         let deleted = tx.execute(
             "DELETE FROM playlist_tracks \
              WHERE playlist_id = ?1 AND position = ?2 AND track_id = \
@@ -895,65 +915,10 @@ impl Library {
             ))
         })?;
 
-        let tx = self.conn.unchecked_transaction()?;
-        let count: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM playlist_tracks WHERE playlist_id = ?1",
-            params![playlist_id],
-            |row| row.get(0),
-        )?;
-        if from_i >= count || to_i >= count {
-            tx.commit()?;
-            return Ok(false);
-        }
-
-        // Park the moving row at -1, shift the intermediate slice through
-        // negative values <= -10 to avoid transient PK collisions, then land
-        // the moving row at `to`.
-        let moved = tx.execute(
-            "UPDATE playlist_tracks SET position = -1 \
-             WHERE playlist_id = ?1 AND position = ?2",
-            params![playlist_id, from_i],
-        )?;
-        if moved == 0 {
-            tx.commit()?;
-            return Ok(false);
-        }
-
-        if from_i < to_i {
-            tx.execute(
-                "UPDATE playlist_tracks SET position = -position - 10 \
-                 WHERE playlist_id = ?1 AND position > ?2 AND position <= ?3",
-                params![playlist_id, from_i, to_i],
-            )?;
-            tx.execute(
-                "UPDATE playlist_tracks SET position = -position - 11 \
-                 WHERE playlist_id = ?1 AND position <= -10",
-                params![playlist_id],
-            )?;
-        } else {
-            tx.execute(
-                "UPDATE playlist_tracks SET position = -position - 10 \
-                 WHERE playlist_id = ?1 AND position >= ?2 AND position < ?3",
-                params![playlist_id, to_i, from_i],
-            )?;
-            tx.execute(
-                "UPDATE playlist_tracks SET position = -position - 9 \
-                 WHERE playlist_id = ?1 AND position <= -10",
-                params![playlist_id],
-            )?;
-        }
-
-        tx.execute(
-            "UPDATE playlist_tracks SET position = ?1 \
-             WHERE playlist_id = ?2 AND position = -1",
-            params![to_i, playlist_id],
-        )?;
-        tx.execute(
-            "UPDATE playlists SET updated_at = ?1 WHERE id = ?2",
-            params![now_nanos(), playlist_id],
-        )?;
+        let tx = begin_write(&self.conn)?;
+        let moved = move_entry(&tx, playlist_id, from_i, to_i)?;
         tx.commit()?;
-        Ok(true)
+        Ok(moved)
     }
 
     /// List a playlist's tracks in playlist order together with each entry's
@@ -976,6 +941,91 @@ impl Library {
     }
 }
 
+/// Starts a transaction that will write. Taking the lock at once means waiting
+/// for the others, while a reader that becomes a writer just fails.
+fn begin_write(conn: &Connection) -> Result<Transaction<'_>> {
+    Ok(Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?)
+}
+
+/// Adds a track at the end of a playlist and returns its position.
+fn append_entry(conn: &Connection, playlist_id: i64, info: &TrackInfo) -> Result<i64> {
+    let track_id = upsert_track_conn(conn, info, true)?;
+    let position = conn.query_row(
+        "SELECT COALESCE(MAX(position) + 1, 0) FROM playlist_tracks WHERE playlist_id = ?1",
+        params![playlist_id],
+        |row| row.get(0),
+    )?;
+    conn.execute(
+        "INSERT INTO playlist_tracks (playlist_id, position, track_id) VALUES (?1, ?2, ?3)",
+        params![playlist_id, position, track_id],
+    )?;
+    conn.execute(
+        "UPDATE playlists SET updated_at = ?1 WHERE id = ?2",
+        params![now_nanos(), playlist_id],
+    )?;
+    Ok(position)
+}
+
+/// Moves a playlist entry, shifting those in between. `false` if there is no
+/// such entry.
+fn move_entry(conn: &Connection, playlist_id: i64, from: i64, to: i64) -> Result<bool> {
+    let count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM playlist_tracks WHERE playlist_id = ?1",
+        params![playlist_id],
+        |row| row.get(0),
+    )?;
+    if from >= count || to >= count {
+        return Ok(false);
+    }
+
+    // Park the moving row at -1, shift the intermediate slice through
+    // negative values <= -10 to avoid transient PK collisions, then land
+    // the moving row at `to`.
+    let moved = conn.execute(
+        "UPDATE playlist_tracks SET position = -1 \
+         WHERE playlist_id = ?1 AND position = ?2",
+        params![playlist_id, from],
+    )?;
+    if moved == 0 {
+        return Ok(false);
+    }
+
+    if from < to {
+        conn.execute(
+            "UPDATE playlist_tracks SET position = -position - 10 \
+             WHERE playlist_id = ?1 AND position > ?2 AND position <= ?3",
+            params![playlist_id, from, to],
+        )?;
+        conn.execute(
+            "UPDATE playlist_tracks SET position = -position - 11 \
+             WHERE playlist_id = ?1 AND position <= -10",
+            params![playlist_id],
+        )?;
+    } else {
+        conn.execute(
+            "UPDATE playlist_tracks SET position = -position - 10 \
+             WHERE playlist_id = ?1 AND position >= ?2 AND position < ?3",
+            params![playlist_id, to, from],
+        )?;
+        conn.execute(
+            "UPDATE playlist_tracks SET position = -position - 9 \
+             WHERE playlist_id = ?1 AND position <= -10",
+            params![playlist_id],
+        )?;
+    }
+
+    conn.execute(
+        "UPDATE playlist_tracks SET position = ?1 \
+         WHERE playlist_id = ?2 AND position = -1",
+        params![to, playlist_id],
+    )?;
+    conn.execute(
+        "UPDATE playlists SET updated_at = ?1 WHERE id = ?2",
+        params![now_nanos(), playlist_id],
+    )?;
+    Ok(true)
+}
+
 fn migrate(conn: &Connection) -> Result<()> {
     let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
     if version < 1 {
@@ -984,7 +1034,7 @@ fn migrate(conn: &Connection) -> Result<()> {
         return Ok(());
     }
     if version < SCHEMA_VERSION {
-        let tx = conn.unchecked_transaction()?;
+        let tx = begin_write(conn)?;
         if !table_has_column(&tx, "tracks", "missing")? {
             tx.execute("ALTER TABLE tracks ADD COLUMN missing INTEGER NOT NULL DEFAULT 0", [])?;
         }
@@ -1005,8 +1055,60 @@ fn migrate(conn: &Connection) -> Result<()> {
              ON tracks (origin_kind, origin_ref)",
             [],
         )?;
+        unify_soundcloud_refs(&tx)?;
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         tx.commit()?;
+    }
+    Ok(())
+}
+
+/// Older versions stored SoundCloud addresses as they were typed: brings them
+/// to the one spelling of [`TrackRef::soundcloud`], merging the duplicates.
+fn unify_soundcloud_refs(conn: &Connection) -> Result<()> {
+    let respelled = |sql: &str| -> Result<Vec<(i64, String)>> {
+        let mut stmt = conn.prepare(sql)?;
+        let rows = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get::<_, String>(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows
+            .into_iter()
+            .map(|(id, url)| (id, track_ref_parts(&TrackRef::soundcloud(&url)).1, url))
+            .filter(|(_, new, old)| new != old)
+            .map(|(id, new, _)| (id, new))
+            .collect())
+    };
+    for (id, url) in respelled("SELECT id, origin_ref FROM tracks WHERE origin_kind = 'soundcloud'")? {
+        conn.execute("UPDATE tracks SET origin_ref = ?1 WHERE id = ?2", params![url, id])?;
+    }
+    for (id, url) in respelled("SELECT id, ref_value FROM tracks WHERE source_kind = 'soundcloud'")? {
+        let twin: Option<i64> = conn
+            .query_row(
+                "SELECT id FROM tracks WHERE source_kind = 'soundcloud' AND ref_value = ?1",
+                params![url],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(twin) = twin else {
+            conn.execute("UPDATE tracks SET ref_value = ?1 WHERE id = ?2", params![url, id])?;
+            continue;
+        };
+        for table in ["playlist_tracks", "album_tracks"] {
+            conn.execute(
+                &format!("UPDATE {table} SET track_id = ?1 WHERE track_id = ?2"),
+                params![twin, id],
+            )?;
+        }
+        conn.execute(
+            "UPDATE tracks SET \
+                 favorite = MAX(tracks.favorite, old.favorite), \
+                 favorited_at = COALESCE(tracks.favorited_at, old.favorited_at), \
+                 play_count = tracks.play_count + old.play_count, \
+                 last_played_at = NULLIF(MAX(COALESCE(tracks.last_played_at, 0), \
+                                             COALESCE(old.last_played_at, 0)), 0) \
+             FROM tracks AS old WHERE tracks.id = ?1 AND old.id = ?2",
+            params![twin, id],
+        )?;
+        conn.execute("DELETE FROM tracks WHERE id = ?1", params![id])?;
     }
     Ok(())
 }
@@ -1026,6 +1128,20 @@ fn table_has_column(conn: &Connection, table: &str, column: &str) -> Result<bool
 /// SQLite only ignores the case of ASCII letters.
 fn is_artist(credit: Option<&str>, artist: &str) -> bool {
     credit.is_some_and(|credit| credit.trim().to_lowercase() == artist.trim().to_lowercase())
+}
+
+/// Whether [`upsert_track_conn`] would leave `stored` as it is.
+fn is_up_to_date(stored: &TrackInfo, info: &TrackInfo, overwrite_title: bool) -> bool {
+    fn same<T: PartialEq>(stored: &Option<T>, new: &Option<T>) -> bool {
+        new.is_none() || new == stored
+    }
+    (!overwrite_title || info.has_placeholder_title() || info.title == stored.title)
+        && same(&stored.artist, &info.artist)
+        && same(&stored.album, &info.album)
+        && same(&stored.track_number, &info.track_number)
+        && same(&stored.duration, &info.duration)
+        && same(&stored.cover, &info.cover)
+        && (info.gain.origin == GainOrigin::Unknown || info.gain == stored.gain)
 }
 
 fn upsert_track_conn(conn: &Connection, info: &TrackInfo, overwrite_title: bool) -> Result<i64> {
@@ -1055,7 +1171,6 @@ fn upsert_track_conn(conn: &Connection, info: &TrackInfo, overwrite_title: bool)
                          THEN tracks.peak ELSE excluded.peak END, \
              gain_origin = CASE WHEN excluded.gain_origin = 'unknown' \
                                 THEN tracks.gain_origin ELSE excluded.gain_origin END, \
-             missing = 0, \
              updated_at = excluded.updated_at",
         params![
             source_kind,
@@ -1856,7 +1971,7 @@ mod tests {
             "Deftones - Change [hzRltUL5]",
         );
         library
-            .upsert_scanned_track(&fallback, false)
+            .record_scan(std::slice::from_ref(&fallback), &HashSet::from([fallback.track_ref.clone()]))
             .expect("rescan untagged");
         let after_scan = library
             .get_track(&TrackRef::Local(audio_file.clone()))
@@ -2040,7 +2155,7 @@ mod tests {
         library.toggle_favorite(&song("favorite")).unwrap();
         library.upsert_track(&song("played")).unwrap();
         library.record_play(&youtube("played")).unwrap();
-        library.import_playlist("Mix", &[song("listed")]).unwrap();
+        library.import_playlist("Mix", &[song("listed")], &HashSet::new()).unwrap();
 
         let found = library.search_tracks("song", 10).unwrap();
         let titles: Vec<&str> = found.iter().map(|track| track.info.title.as_str()).collect();
@@ -2056,5 +2171,99 @@ mod tests {
             library.toggle_favorite(&song).unwrap();
         }
         assert_eq!(library.list_tracks_by_artist("björk").unwrap().len(), 2);
+    }
+
+    #[test]
+    fn only_a_scan_or_a_play_brings_a_deleted_file_back() {
+        let dir = TempDir::new();
+        let library = Library::open(&dir.db_path()).unwrap();
+        let file = dir.0.join("song.flac");
+        fs::write(&file, b"audio").unwrap();
+        let song = track(TrackRef::Local(file.clone()), "Song");
+        library.record_scan(std::slice::from_ref(&song), &HashSet::new()).unwrap();
+        fs::remove_file(&file).unwrap();
+        library.record_scan(&[], &HashSet::new()).unwrap();
+        library.toggle_favorite(&song).unwrap();
+        library.toggle_favorite(&song).unwrap();
+        assert!(library.list_local_tracks().unwrap().is_empty());
+        library.record_play(&song.track_ref).unwrap();
+        assert_eq!(library.list_local_tracks().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_scan_writes_only_what_changed() {
+        let library = Library::open_in_memory().unwrap();
+        let updated_at = || -> i64 {
+            library.conn.query_row("SELECT updated_at FROM tracks", [], |row| row.get(0)).unwrap()
+        };
+        let mut song = track(TrackRef::Local("/music/song.flac".into()), "Song");
+        song.gain = GainInfo { track_lufs: Some(-9.3), track_peak: Some(0.97), origin: GainOrigin::ReplayGain };
+        song.duration = Some(Duration::from_millis(1234));
+        let scan = |song: &TrackInfo| library.record_scan(std::slice::from_ref(song), &HashSet::new()).unwrap();
+        scan(&song);
+        let first = updated_at();
+        scan(&song);
+        assert_eq!(updated_at(), first);
+        song.album = Some("Album".into());
+        scan(&song);
+        assert!(updated_at() > first);
+    }
+
+    #[test]
+    fn writers_wait_for_each_other() {
+        let dir = TempDir::new();
+        let library = Library::open(&dir.db_path()).unwrap();
+        let id = library.create_playlist("Mix").unwrap();
+        let songs = ["a", "b", "c"].map(|id| track(youtube(id), id));
+        for song in &songs {
+            library.add_track_to_playlist(id, song).unwrap();
+        }
+        let other = Connection::open(dir.db_path()).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE; UPDATE tracks SET missing = 0;").unwrap();
+        let writer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            other.execute_batch("COMMIT").unwrap();
+        });
+        assert!(library.move_playlist_position(id, 0, 2).unwrap());
+        writer.join().unwrap();
+        assert_eq!(titles(&library.list_playlist_tracks(id).unwrap()), ["b", "c", "a"]);
+
+        assert!(library.remove_playlist_entry(id, 0, &songs[1].track_ref).unwrap());
+        library.restore_playlist_entry(id, 0, &songs[1]).unwrap();
+        assert_eq!(titles(&library.list_playlist_tracks(id).unwrap()), ["b", "c", "a"]);
+        library.restore_playlist_entry(id, 9, &songs[1]).unwrap();
+        assert_eq!(titles(&library.list_playlist_tracks(id).unwrap()), ["b", "c", "a", "b"]);
+    }
+
+    #[test]
+    fn migration_merges_the_spellings_of_soundcloud_addresses() {
+        let dir = TempDir::new();
+        let page = TrackRef::soundcloud("https://soundcloud.com/artist/track");
+        let other = TrackRef::soundcloud("https://soundcloud.com/artist/other");
+        {
+            let library = Library::open(&dir.db_path()).unwrap();
+            let old = |url: &str| track(TrackRef::SoundCloud(url.into()), "Song");
+            let typed = old("http://www.soundcloud.com/artist/track/");
+            library.toggle_favorite(&typed).unwrap();
+            library.record_play(&typed.track_ref).unwrap();
+            library.toggle_favorite(&old("https://m.soundcloud.com/artist/other?si=x")).unwrap();
+            library.upsert_track(&track(page.clone(), "Song")).unwrap();
+            library.record_play(&page).unwrap();
+            let id = library.create_playlist("Mix").unwrap();
+            library.add_track_to_playlist(id, &typed).unwrap();
+            let file = dir.0.join("song.flac");
+            fs::write(&file, b"audio").unwrap();
+            library.upsert_downloaded_track(&track(TrackRef::Local(file), "Song"), &typed.track_ref).unwrap();
+            library.conn.pragma_update(None, "user_version", 2).unwrap();
+        }
+        let library = Library::open(&dir.db_path()).unwrap();
+        let merged = library.get_track(&page).unwrap().unwrap();
+        assert!(merged.favorite);
+        assert_eq!(merged.play_count, 2);
+        assert_eq!(library.list_favorites().unwrap().len(), 2);
+        assert!(library.get_track(&other).unwrap().unwrap().favorite);
+        assert!(library.find_downloaded_path(&page).unwrap().is_some());
+        let id = library.list_playlists().unwrap()[0].id;
+        assert_eq!(library.list_playlist_tracks(id).unwrap()[0].info.track_ref, page);
     }
 }

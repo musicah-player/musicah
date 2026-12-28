@@ -15,7 +15,7 @@
 //! They share the cache of resolved stream URLs; its lock is never held while
 //! yt-dlp runs.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -187,7 +187,7 @@ pub enum JobResult {
 
 impl JobResult {
     /// Whether it is only of use to who is still waiting for it.
-    pub fn is_page(&self) -> bool {
+    pub fn is_wanted_only_by_user(&self) -> bool {
         matches!(
             self,
             JobResult::SongsFound { .. }
@@ -197,6 +197,7 @@ impl JobResult {
                 | JobResult::ArtistFetched(_)
                 | JobResult::NotFound(_)
                 | JobResult::Error(_)
+                | JobResult::AlbumForQueue { shuffle_play: true, .. }
         )
     }
 }
@@ -664,8 +665,9 @@ fn run_worker(
                     .filter(|s| !s.trim().is_empty())
                     .unwrap_or_else(|| "Imported".to_string());
                 let imported = import::parse_playlist_file(&path).and_then(|entries| {
-                    let (tracks, skipped) = resolve_import_entries(entries, default_source, &catalog);
-                    let id = Library::open(&library_path)?.import_playlist(&name, &tracks)?;
+                    let ImportedTracks { tracks, untagged, skipped } =
+                        resolve_import_entries(entries, |query| catalog.search_songs(default_source, query, 1))?;
+                    let id = Library::open(&library_path)?.import_playlist(&name, &tracks, &untagged)?;
                     Ok((id, tracks.len(), skipped))
                 });
                 tx.send(match imported {
@@ -910,28 +912,41 @@ fn is_cached_fresh(cache: &HashMap<TrackRef, ResolvedTrack>, track_ref: &TrackRe
     now.saturating_add(EXPIRY_MARGIN_SECS) < exp
 }
 
+#[derive(Debug, Default)]
+struct ImportedTracks {
+    tracks: Vec<TrackInfo>,
+    /// Tracks named after their file.
+    untagged: HashSet<TrackRef>,
+    skipped: usize,
+}
+
+/// Finds the tracks of a playlist file. Fails if there are none at all.
 fn resolve_import_entries(
     entries: Vec<PlaylistEntry>,
-    default_source: DefaultSearchSource,
-    catalog: &Catalog,
-) -> (Vec<TrackInfo>, usize) {
-    let mut tracks = Vec::new();
-    let mut skipped = 0;
+    search: impl Fn(&str) -> crate::Result<Vec<TrackInfo>>,
+) -> crate::Result<ImportedTracks> {
+    let mut found = ImportedTracks::default();
+    let mut failure = None;
 
     for entry in entries {
         match entry {
             PlaylistEntry::LocalPath { path, title_hint } => {
-                if let Ok(info) = tags::read_local(&path) {
-                    tracks.push(info);
+                if let Ok(tags) = tags::read_local_detailed(&path) {
+                    if !tags.has_title_tag {
+                        found.untagged.insert(tags.info.track_ref.clone());
+                    }
+                    found.tracks.push(tags.info);
                 } else if path.is_file() {
                     let title = title_hint.unwrap_or_else(|| {
                         path.file_stem()
                             .map(|s| s.to_string_lossy().into_owned())
                             .unwrap_or_else(|| path.display().to_string())
                     });
-                    tracks.push(TrackInfo::new(TrackRef::Local(path), title));
+                    let info = TrackInfo::new(TrackRef::Local(path), title);
+                    found.untagged.insert(info.track_ref.clone());
+                    found.tracks.push(info);
                 } else {
-                    skipped += 1;
+                    found.skipped += 1;
                 }
             }
             PlaylistEntry::DirectRef {
@@ -939,12 +954,15 @@ fn resolve_import_entries(
                 title_hint,
             } => {
                 let title = title_hint.unwrap_or_else(|| track_ref.placeholder_title());
-                tracks.push(TrackInfo::new(track_ref, title));
+                found.tracks.push(TrackInfo::new(track_ref, title));
             }
             PlaylistEntry::SearchQuery { query, artist, title } => {
-                match catalog.search_songs(default_source, &query, 1) {
-                    Ok(mut found) if !found.is_empty() => {
-                        let mut info = found.remove(0);
+                let results = search(&query).unwrap_or_else(|err| {
+                    failure = Some(err);
+                    Vec::new()
+                });
+                match results.into_iter().next() {
+                    Some(mut info) => {
                         if info.artist.is_none() {
                             info.artist = artist;
                         }
@@ -953,15 +971,18 @@ fn resolve_import_entries(
                         {
                             info.title = t;
                         }
-                        tracks.push(info);
+                        found.tracks.push(info);
                     }
-                    _ => skipped += 1,
+                    None => found.skipped += 1,
                 }
             }
         }
     }
 
-    (tracks, skipped)
+    if found.tracks.is_empty() {
+        return Err(failure.unwrap_or_else(|| crate::Error::Media("no tracks found".into())));
+    }
+    Ok(found)
 }
 
 #[cfg(test)]
@@ -1068,5 +1089,33 @@ mod tests {
             youtube_resolved(Some(now + EXPIRY_MARGIN_SECS + 120)),
         );
         assert!(is_cached_fresh(&cache, &track_ref));
+    }
+
+    #[test]
+    fn importing_a_playlist_keeps_titles_and_reports_failures() {
+        let dir = std::env::temp_dir().join(format!("musicah-import-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("Deftones - Change [hzRltUL5].webm");
+        std::fs::write(&file, [0x1a, 0x45, 0xdf, 0xa3]).unwrap();
+        let library = Library::open_in_memory().unwrap();
+        let entries = [PlaylistEntry::LocalPath { path: file, title_hint: None }];
+        let found = resolve_import_entries(entries.to_vec(), |_| unreachable!()).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        let downloaded = TrackInfo::new(found.tracks[0].track_ref.clone(), "Change");
+        library.upsert_track(&downloaded).unwrap();
+        let id = library.import_playlist("Mix", &found.tracks, &found.untagged).unwrap();
+        assert_eq!(library.list_playlist_tracks(id).unwrap()[0].info.title, "Change");
+
+        let query = |query: &str| PlaylistEntry::SearchQuery { query: query.into(), artist: None, title: None };
+        let offline = |_: &str| Err(crate::Error::Media("offline".into()));
+        let err = resolve_import_entries(vec![query("a"), query("b")], offline).unwrap_err();
+        assert!(err.to_string().contains("offline"));
+        assert!(resolve_import_entries(vec![query("a")], |_| Ok(Vec::new())).is_err());
+        let one = |query: &str| match query {
+            "a" => Ok(vec![TrackInfo::new(TrackRef::YouTube("a".into()), "A")]),
+            _ => Err(crate::Error::Media("offline".into())),
+        };
+        let found = resolve_import_entries(vec![query("a"), query("b")], one).unwrap();
+        assert_eq!((found.tracks.len(), found.skipped), (1, 1));
     }
 }
