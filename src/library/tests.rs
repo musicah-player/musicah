@@ -1,43 +1,14 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 use std::{fs, io};
 
 use rusqlite::{Connection, params};
 
 use super::*;
 use crate::Error;
+use crate::temp_dir::TempDir;
 use crate::types::{GainInfo, GainOrigin, TrackInfo, TrackRef};
-
-static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
-
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new() -> Self {
-        let unique = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
-        let timestamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |duration| duration.as_nanos());
-        let path = std::env::temp_dir().join(format!(
-            "musicah-library-{}-{timestamp}-{unique}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&path).expect("create temporary library directory");
-        Self(path)
-    }
-
-    fn db_path(&self) -> PathBuf {
-        self.0.join("library.db")
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
 
 fn youtube(id: &str) -> TrackRef {
     TrackRef::YouTube(id.to_owned())
@@ -90,7 +61,7 @@ fn sparser_metadata_does_not_erase_known_fields() {
 #[test]
 fn schema_is_idempotent_and_persists_data() {
     let dir = TempDir::new();
-    let path = dir.db_path();
+    let path = dir.join("library.db");
     let reference = youtube("persisted");
 
     {
@@ -582,7 +553,7 @@ fn local_tracks_are_filtered_and_sorted() {
 #[test]
 fn migrates_v1_database_to_v2_and_tracks_downloaded_origins() {
     let dir = TempDir::new();
-    let db_path = dir.db_path();
+    let db_path = dir.join("library.db");
 
     // Create a genuine schema v1 database without origin_kind / origin_ref.
     {
@@ -623,7 +594,7 @@ fn migrates_v1_database_to_v2_and_tracks_downloaded_origins() {
         .expect("v1 row must survive migration");
     assert_eq!(existing.info.title, "Change");
 
-    let audio_file = dir.0.join("Deftones - Change [hzRltUL5].webm");
+    let audio_file = dir.join("Deftones - Change [hzRltUL5].webm");
     fs::write(&audio_file, b"audio").expect("write audio file");
 
     let mut local_info = track(TrackRef::Local(audio_file.clone()), "Change");
@@ -809,8 +780,8 @@ fn a_placeholder_title_never_replaces_a_real_one() {
 #[test]
 fn deleted_files_leave_the_library_until_they_come_back() {
     let dir = TempDir::new();
-    let library = Library::open(&dir.db_path()).unwrap();
-    let file = dir.0.join("song.flac");
+    let library = Library::open(&dir.join("library.db")).unwrap();
+    let file = dir.join("song.flac");
     fs::write(&file, b"audio").unwrap();
     let mut song = track(TrackRef::Local(file.clone()), "Song");
     song.artist = Some("Mùm".into());
@@ -886,8 +857,8 @@ fn artists_match_in_any_case_also_with_accents() {
 #[test]
 fn only_a_scan_or_a_play_brings_a_deleted_file_back() {
     let dir = TempDir::new();
-    let library = Library::open(&dir.db_path()).unwrap();
-    let file = dir.0.join("song.flac");
+    let library = Library::open(&dir.join("library.db")).unwrap();
+    let file = dir.join("song.flac");
     fs::write(&file, b"audio").unwrap();
     let song = track(TrackRef::Local(file.clone()), "Song");
     library
@@ -935,13 +906,13 @@ fn a_scan_writes_only_what_changed() {
 #[test]
 fn writers_wait_for_each_other() {
     let dir = TempDir::new();
-    let library = Library::open(&dir.db_path()).unwrap();
+    let library = Library::open(&dir.join("library.db")).unwrap();
     let id = library.create_playlist("Mix").unwrap();
     let songs = ["a", "b", "c"].map(|id| track(youtube(id), id));
     for song in &songs {
         library.add_track_to_playlist(id, song).unwrap();
     }
-    let other = Connection::open(dir.db_path()).unwrap();
+    let other = Connection::open(dir.join("library.db")).unwrap();
     other
         .execute_batch("BEGIN IMMEDIATE; UPDATE tracks SET missing = 0;")
         .unwrap();
@@ -979,7 +950,7 @@ fn migration_merges_the_spellings_of_soundcloud_addresses() {
     let page = TrackRef::soundcloud("https://soundcloud.com/artist/track");
     let other = TrackRef::soundcloud("https://soundcloud.com/artist/other");
     {
-        let library = Library::open(&dir.db_path()).unwrap();
+        let library = Library::open(&dir.join("library.db")).unwrap();
         let old = |url: &str| track(TrackRef::SoundCloud(url.into()), "Song");
         let typed = old("http://www.soundcloud.com/artist/track/");
         library.toggle_favorite(&typed).unwrap();
@@ -991,14 +962,14 @@ fn migration_merges_the_spellings_of_soundcloud_addresses() {
         library.record_play(&page).unwrap();
         let id = library.create_playlist("Mix").unwrap();
         library.add_track_to_playlist(id, &typed).unwrap();
-        let file = dir.0.join("song.flac");
+        let file = dir.join("song.flac");
         fs::write(&file, b"audio").unwrap();
         library
             .upsert_downloaded_track(&track(TrackRef::Local(file), "Song"), &typed.track_ref)
             .unwrap();
         library.conn.pragma_update(None, "user_version", 2).unwrap();
     }
-    let library = Library::open(&dir.db_path()).unwrap();
+    let library = Library::open(&dir.join("library.db")).unwrap();
     let merged = library.get_track(&page).unwrap().unwrap();
     assert!(merged.favorite);
     assert_eq!(merged.play_count, 2);

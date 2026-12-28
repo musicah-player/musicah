@@ -167,11 +167,12 @@ fn worker_loop(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::temp_dir::TempDir;
 
     #[test]
     fn deduplicates_tracks_in_queue_and_shuts_down_cleanly() {
-        let dir = std::env::temp_dir().join(format!("musicah-dl-pool-test-{}", std::process::id()));
-        let dl = Downloader::spawn(dir, 2);
+        let dir = TempDir::new();
+        let dl = Downloader::spawn(dir.to_path_buf(), 2);
         // Enqueueing a local ref fails fast without calling yt-dlp, verifying
         // the worker pool drains and shuts down cleanly without hanging.
         let local = TrackInfo::new(TrackRef::Local(PathBuf::from("/nonexistent.flac")), "Local");

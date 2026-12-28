@@ -3,7 +3,7 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -42,9 +42,14 @@ pub fn ramp_wav_bytes_custom(rate: u32, start: u32, frames: u32) -> Vec<u8> {
     b
 }
 
+/// Where this test program writes: a folder of cargo, emptied by `cargo clean`.
+fn test_dir() -> PathBuf {
+    Path::new(env!("CARGO_TARGET_TMPDIR")).join(env!("CARGO_CRATE_NAME"))
+}
+
 /// Writes [`ramp_wav_bytes_custom`] to a temporary file.
 pub fn ramp_wav_custom(name: &str, rate: u32, start: u32, frames: u32) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("musicah-test-{}", std::process::id()));
+    let dir = test_dir();
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join(name);
     std::fs::write(&path, ramp_wav_bytes_custom(rate, start, frames)).unwrap();
@@ -53,7 +58,7 @@ pub fn ramp_wav_custom(name: &str, rate: u32, start: u32, frames: u32) -> PathBu
 
 /// Writes [`ramp_wav_bytes`] to a temporary file.
 pub fn ramp_wav(name: &str, frames: u32) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("musicah-test-{}", std::process::id()));
+    let dir = test_dir();
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join(name);
     std::fs::write(&path, ramp_wav_bytes(frames)).unwrap();
@@ -182,7 +187,7 @@ fn handle_multi(
 pub fn hls_fixture(seconds: u32) -> Option<Vec<(String, Vec<u8>)>> {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("musicah-hls-{}-{n}", std::process::id()));
+    let dir = test_dir().join(format!("hls-{n}"));
     std::fs::create_dir_all(&dir).ok()?;
     let status = std::process::Command::new("ffmpeg")
         .current_dir(&dir)

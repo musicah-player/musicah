@@ -304,6 +304,7 @@ fn split_artist_title(line: &str) -> (Option<String>, Option<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::temp_dir::TempDir;
 
     #[test]
     fn parses_plain_text_entries_and_prefixes() {
@@ -440,16 +441,7 @@ https://soundcloud.com/artist/track?si=abc
 
     #[test]
     fn parses_playlist_file_and_reports_missing_file() {
-        let unique = format!(
-            "musicah-import-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        );
-        let dir = std::env::temp_dir().join(unique);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = TempDir::new();
 
         let path = dir.join("list.m3u");
         std::fs::write(&path, "#EXTM3U\nsub/track.flac\n").unwrap();
@@ -468,8 +460,6 @@ https://soundcloud.com/artist/track?si=abc
             parse_playlist_file(&missing),
             Err(crate::Error::Io(_))
         ));
-
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     fn search(artist: &str, title: &str) -> PlaylistEntry {

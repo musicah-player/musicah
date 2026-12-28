@@ -152,10 +152,11 @@ fn write_atomically(path: &Path, body: &str) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::temp_dir::TempDir;
 
     #[test]
     fn queue_and_position_survive_a_restart() {
-        let dir = std::env::temp_dir().join(format!("musicah-queue-{}", std::process::id()));
+        let dir = TempDir::new();
         let path = dir.join("queue.json");
         let mut queue = Queue::new();
         let tracks = vec![
@@ -181,6 +182,5 @@ mod tests {
         let mut empty = Queue::new();
         assert_eq!(QueueSaver::at(path).load(&mut empty, false), None);
         assert!(empty.is_empty());
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -516,24 +516,13 @@ fn fnv1a_64(bytes: &[u8]) -> u64 {
 #[cfg(test)]
 mod tests {
     use std::io::Cursor;
-    use std::sync::atomic::{AtomicU64, Ordering};
-    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use std::time::SystemTime;
 
     use image::{ImageFormat, Rgba, RgbaImage};
 
     use super::*;
-
-    fn temp_cache() -> CoverCache {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        CoverCache::new(std::env::temp_dir().join(format!(
-            "musicah-covers-{}-{nanos}-{id}",
-            std::process::id()
-        )))
-    }
+    use crate::temp_dir::TempDir;
 
     fn sample_png(w: u32, h: u32) -> Vec<u8> {
         let img = DynamicImage::ImageRgba8(RgbaImage::from_pixel(w, h, Rgba([120, 180, 220, 255])));
@@ -599,8 +588,8 @@ mod tests {
 
     #[test]
     fn loads_cover_from_disk_cache_without_network() {
-        let cache = temp_cache();
-        fs::create_dir_all(&cache.dir).unwrap();
+        let dir = TempDir::new();
+        let cache = CoverCache::new(dir.to_path_buf());
         let url = "https://example.invalid/cover.png";
         let path = cache.cache_path(url);
         fs::write(&path, sample_png(64, 64)).unwrap();
@@ -608,8 +597,6 @@ mod tests {
         let img = cache.load_url(url).unwrap();
         assert_eq!(img.width(), 64);
         assert_eq!(img.height(), 64);
-
-        let _ = fs::remove_dir_all(&cache.dir);
     }
 
     #[test]
@@ -623,8 +610,8 @@ mod tests {
 
     #[test]
     fn loads_local_cover_file_from_track_info() {
-        let cache = temp_cache();
-        fs::create_dir_all(&cache.dir).unwrap();
+        let dir = TempDir::new();
+        let cache = CoverCache::new(dir.to_path_buf());
         let cover_file = cache.dir.join("folder.png");
         fs::write(&cover_file, sample_png(40, 32)).unwrap();
 
@@ -634,23 +621,19 @@ mod tests {
         let img = cache.load_for_track(&track).unwrap().unwrap();
         assert_eq!(img.width(), 32);
         assert_eq!(img.height(), 32);
-
-        let _ = fs::remove_dir_all(&cache.dir);
     }
 
     #[test]
     fn old_covers_are_deleted_beyond_the_limit() {
-        let dir = std::env::temp_dir().join(format!("musicah-covers-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
+        let dir = TempDir::new();
         for (age, name) in ["new", "middle", "old"].iter().enumerate() {
             let file = fs::File::create(dir.join(name)).unwrap();
             file.set_len(100).unwrap();
             file.set_modified(SystemTime::now() - Duration::from_secs(age as u64 * 60))
                 .unwrap();
         }
-        CoverCache::new(dir.clone()).prune(250);
+        CoverCache::new(dir.to_path_buf()).prune(250);
         assert!(dir.join("new").exists() && dir.join("middle").exists());
         assert!(!dir.join("old").exists());
-        fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -18,6 +18,8 @@ pub(crate) mod media_controls;
 pub(crate) mod paths;
 pub(crate) mod queue;
 pub mod source;
+#[cfg(test)]
+mod temp_dir;
 pub(crate) mod tools;
 pub(crate) mod track_details;
 pub(crate) mod tui;

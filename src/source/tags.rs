@@ -216,12 +216,13 @@ fn map_lofty_error(error: lofty::error::FileParseError) -> Error {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
+
     use std::process::{Command, Stdio};
-    use std::sync::atomic::{AtomicU64, Ordering};
-    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    use std::time::Duration;
 
     use super::*;
+    use crate::temp_dir::TempDir;
 
     fn parse(pairs: &[(&str, &str)]) -> GainInfo {
         parse_gain_pairs(pairs.iter().copied())
@@ -324,8 +325,8 @@ mod tests {
 
     #[test]
     fn missing_path_is_an_io_error() {
-        let path = temp_path("flac");
-        let _ = std::fs::remove_file(&path);
+        let dir = TempDir::new();
+        let path = dir.join("missing.flac");
 
         assert!(matches!(read_local(&path), Err(Error::Io(_))));
     }
@@ -337,8 +338,8 @@ mod tests {
             return;
         }
 
-        let path = temp_path("flac");
-        let _cleanup = TempFile(path.clone());
+        let dir = TempDir::new();
+        let path = dir.join("sample.flac");
 
         let status = Command::new("ffmpeg")
             .args([
@@ -405,8 +406,8 @@ mod tests {
             eprintln!("skipping ffmpeg M4A tag test: ffmpeg not found in PATH");
             return;
         }
-        let path = temp_path("m4a");
-        let _guard = TempFile(path.clone());
+        let dir = TempDir::new();
+        let path = dir.join("sample.m4a");
         let status = Command::new("ffmpeg")
             .args([
                 "-hide_banner",
@@ -446,18 +447,17 @@ mod tests {
 
     #[test]
     fn webm_without_lofty_support_degrades_to_filename_when_ebml_valid() {
-        let valid = temp_path("webm");
-        let _guard = TempFile(valid.clone());
+        let dir = TempDir::new();
+        let valid = dir.join("sample.webm");
         std::fs::write(&valid, [0x1A, 0x45, 0xDF, 0xA3, 0x9F, 0x42, 0x86, 0x81])
             .expect("write minimal EBML header");
 
         let detailed = read_local_detailed(&valid).expect("valid WebM should degrade cleanly");
         assert!(!detailed.has_title_tag);
-        assert!(detailed.info.title.contains("musicah-tags-"));
+        assert!(detailed.info.title.contains("sample"));
         assert_eq!(detailed.info.artist, None);
 
-        let corrupt = temp_path("webm");
-        let _guard2 = TempFile(corrupt.clone());
+        let corrupt = dir.join("corrupt.webm");
         std::fs::write(&corrupt, b"not a webm file at all").expect("write corrupt webm");
         assert!(matches!(
             read_local_detailed(&corrupt),
@@ -472,25 +472,5 @@ mod tests {
             .stderr(Stdio::null())
             .status()
             .is_ok_and(|status| status.success())
-    }
-
-    fn temp_path(extension: &str) -> PathBuf {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let unique = NEXT.fetch_add(1, Ordering::Relaxed);
-        let timestamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |duration| duration.as_nanos());
-        std::env::temp_dir().join(format!(
-            "musicah-tags-{}-{timestamp}-{unique}.{extension}",
-            std::process::id()
-        ))
-    }
-
-    struct TempFile(PathBuf);
-
-    impl Drop for TempFile {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_file(&self.0);
-        }
     }
 }

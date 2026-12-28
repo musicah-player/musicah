@@ -5,6 +5,7 @@ use super::parse::{extract_expire_timestamp, parse_resolved_json, parse_search_j
 use super::process::classify_failure;
 use super::*;
 use crate::Error;
+use crate::temp_dir::TempDir;
 use crate::types::{GainInfo, HttpStream, MediaInput, SourceKind, TrackRef};
 
 const YOUTUBE_WITH_OPUS: &str = r#"
@@ -550,8 +551,7 @@ echo "$out" > "$report"
 #[cfg(unix)]
 #[test]
 fn downloads_only_time_out_when_they_stall() {
-    let dir = std::env::temp_dir().join(format!("musicah-stall-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = TempDir::new();
     let template = dir.join("track.%(ext)s").to_string_lossy().into_owned();
     let track = TrackRef::YouTube("dQw4w9WgXcQ".into());
 
@@ -560,5 +560,4 @@ fn downloads_only_time_out_when_they_stall() {
 
     let stalled = slow_ytdlp(&dir, 0).download(&track, &template, false, false, None);
     assert!(stalled.unwrap_err().to_string().contains("timed out"));
-    std::fs::remove_dir_all(&dir).unwrap();
 }

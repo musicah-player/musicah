@@ -143,22 +143,13 @@ fn sanitize_line(message: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicU64, Ordering};
 
     use super::*;
-
-    fn temp_dir() -> PathBuf {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        std::env::temp_dir().join(format!("musicah-log-{}-{nanos}-{id}", std::process::id()))
-    }
+    use crate::temp_dir::TempDir;
 
     #[test]
     fn creates_dirs_filters_levels_and_sanitizes_newlines() {
-        let dir = temp_dir();
+        let dir = TempDir::new();
         let path = dir.join("nested").join("musicah.log");
         let logger = FileLogger::open(&path, Level::Warn, MAX_LOG_BYTES).unwrap();
 
@@ -171,15 +162,12 @@ mod tests {
         assert_eq!(lines.len(), 2);
         assert!(lines[0].contains("[WARN] http: retrying after  403"));
         assert!(lines[1].contains("[ERROR] ytdlp: failed"));
-
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn rotates_when_exceeding_max_bytes() {
-        let dir = temp_dir();
+        let dir = TempDir::new();
         let path = dir.join("musicah.log");
-        fs::create_dir_all(&dir).unwrap();
         fs::write(&path, vec![b'x'; 128]).unwrap();
 
         let logger = FileLogger::open(&path, Level::Info, 64).unwrap();
@@ -192,7 +180,5 @@ mod tests {
         let content = fs::read_to_string(&path).unwrap();
         assert_eq!(content.lines().count(), 1);
         assert!(content.contains("fresh start"));
-
-        fs::remove_dir_all(&dir).unwrap();
     }
 }

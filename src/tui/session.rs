@@ -118,11 +118,12 @@ fn enabled() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::temp_dir::TempDir;
     use crate::tui::sort::SortDir;
 
     #[test]
     fn session_state_round_trips_and_clamps() {
-        let dir = std::env::temp_dir().join(format!("musicah-session-{}", std::process::id()));
+        let dir = TempDir::new();
         let path = dir.join("session.toml");
         assert!(SessionState::load(&path).is_none());
 
@@ -142,6 +143,5 @@ mod tests {
         };
         state.save(&path).unwrap();
         assert_eq!(SessionState::load(&path), Some(state));
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

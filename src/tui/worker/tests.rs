@@ -8,6 +8,7 @@ use crate::catalog::ArtistSummary as Artist;
 use crate::import::PlaylistEntry;
 use crate::library::{AlbumInfo, Library};
 use crate::source::ytdlp::ResolvedTrack;
+use crate::temp_dir::TempDir;
 use crate::types::{HttpStream, MediaInput, TrackInfo, TrackRef};
 
 fn artist(id: &str, name: &str) -> Artist {
@@ -123,8 +124,7 @@ fn cache_freshness_requires_future_explicit_expiry() {
 
 #[test]
 fn importing_a_playlist_keeps_titles_and_reports_failures() {
-    let dir = std::env::temp_dir().join(format!("musicah-import-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = TempDir::new();
     let file = dir.join("Deftones - Change [hzRltUL5].webm");
     std::fs::write(&file, [0x1a, 0x45, 0xdf, 0xa3]).unwrap();
     let library = Library::open_in_memory().unwrap();
@@ -133,7 +133,6 @@ fn importing_a_playlist_keeps_titles_and_reports_failures() {
         title_hint: None,
     }];
     let found = resolve_import_entries(entries.to_vec(), |_| unreachable!()).unwrap();
-    std::fs::remove_dir_all(&dir).unwrap();
     let downloaded = TrackInfo::new(found.tracks[0].track_ref.clone(), "Change");
     library.upsert_track(&downloaded).unwrap();
     let id = library

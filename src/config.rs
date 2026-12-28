@@ -223,21 +223,12 @@ impl From<NormalizationFile> for Normalization {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn unique_temp_path(name: &str) -> PathBuf {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("system clock after the epoch")
-            .as_nanos();
-        std::env::temp_dir().join(format!(
-            "musicah-config-{}-{nanos}-{name}",
-            std::process::id()
-        ))
-    }
+    use crate::temp_dir::TempDir;
 
     #[test]
     fn missing_file_returns_defaults() {
-        let path = unique_temp_path("missing.toml");
+        let dir = TempDir::new();
+        let path = dir.join("missing.toml");
         assert!(!path.exists());
         let config = Config::load(&path).unwrap();
         // Defaults, with `~/Music` expanded like a loaded file would be.
@@ -431,10 +422,10 @@ mod tests {
 
     #[test]
     fn an_invalid_file_falls_back_to_usable_defaults() {
-        let path = std::env::temp_dir().join(format!("musicah-config-{}.toml", std::process::id()));
+        let dir = TempDir::new();
+        let path = dir.join("config.toml");
         std::fs::write(&path, "volume = \n").unwrap();
         let (config, error) = Config::load_or_default(&path);
-        std::fs::remove_file(&path).unwrap();
         assert!(error.is_some());
         assert_eq!(config.music_dir, home_dir().expect("home").join("Music"));
     }

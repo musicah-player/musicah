@@ -204,12 +204,11 @@ mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
-    use std::sync::atomic::{AtomicU64, Ordering};
-    use std::time::{SystemTime, UNIX_EPOCH};
 
     use crate::types::GainOrigin;
 
     use super::*;
+    use crate::temp_dir::TempDir;
 
     #[test]
     fn supported_extensions_are_recognized() {
@@ -234,7 +233,7 @@ mod tests {
     #[test]
     fn missing_root_returns_an_empty_report() {
         let dir = TempDir::new();
-        let missing = dir.path().join("does-not-exist");
+        let missing = dir.join("does-not-exist");
 
         let report = scan_dir(&missing).expect("missing root must not be an error");
         assert_eq!(report, ScanReport::default());
@@ -243,19 +242,19 @@ mod tests {
     #[test]
     fn hidden_and_non_audio_entries_are_skipped_and_corrupt_files_are_reported() {
         let dir = TempDir::new();
-        let nested = dir.path().join("nested").join("album");
-        let hidden = dir.path().join(".hidden");
+        let nested = dir.join("nested").join("album");
+        let hidden = dir.join(".hidden");
         fs::create_dir_all(&nested).expect("create nested directory");
         fs::create_dir_all(&hidden).expect("create hidden directory");
 
         fs::write(hidden.join("a.flac"), b"not audio").expect("write hidden file");
-        fs::write(dir.path().join("cover.jpg"), b"not audio").expect("write cover");
-        fs::write(dir.path().join("playlist.m3u"), b"track.flac").expect("write playlist");
+        fs::write(dir.join("cover.jpg"), b"not audio").expect("write cover");
+        fs::write(dir.join("playlist.m3u"), b"track.flac").expect("write playlist");
         fs::write(nested.join("notes.txt"), b"not audio").expect("write notes");
         let broken = nested.join("broken.flac");
         fs::write(&broken, b"not a valid FLAC file").expect("write corrupt file");
 
-        let report = scan_dir(dir.path()).expect("scan should succeed");
+        let report = scan_dir(&dir).expect("scan should succeed");
 
         assert!(report.tracks.is_empty(), "no valid tracks expected");
         assert_eq!(report.errors.len(), 1, "only the corrupt file should fail");
@@ -272,12 +271,12 @@ mod tests {
         use std::os::unix::fs::symlink;
 
         let dir = TempDir::new();
-        let nested = dir.path().join("nested");
+        let nested = dir.join("nested");
         fs::create_dir_all(&nested).expect("create nested directory");
-        symlink(dir.path(), nested.join("to-root")).expect("create root symlink");
+        symlink(&dir, nested.join("to-root")).expect("create root symlink");
         symlink(&nested, nested.join("to-self")).expect("create self symlink");
 
-        let report = scan_dir(dir.path()).expect("scan should terminate");
+        let report = scan_dir(&dir).expect("scan should terminate");
 
         assert!(report.tracks.is_empty());
         assert!(report.errors.is_empty(), "directory symlinks are skipped");
@@ -291,12 +290,12 @@ mod tests {
         }
 
         let dir = TempDir::new();
-        let first = dir.path().join("album").join("cd1").join("z-first.flac");
-        let second = dir.path().join("album").join("cd2").join("a-second.flac");
+        let first = dir.join("album").join("cd1").join("z-first.flac");
+        let second = dir.join("album").join("cd2").join("a-second.flac");
         write_flac(&first, "First Song", 1);
         write_flac(&second, "Second Song", 2);
 
-        let report = scan_dir(dir.path()).expect("scan should succeed");
+        let report = scan_dir(&dir).expect("scan should succeed");
 
         assert!(
             report.errors.is_empty(),
@@ -383,37 +382,5 @@ mod tests {
             (actual - expected).abs() < 1e-6,
             "peak {actual} != {expected}"
         );
-    }
-
-    fn unique_temp_path(prefix: &str) -> PathBuf {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let unique = NEXT.fetch_add(1, Ordering::Relaxed);
-        let timestamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |duration| duration.as_nanos());
-        std::env::temp_dir().join(format!(
-            "{prefix}-{}-{timestamp}-{unique}",
-            std::process::id()
-        ))
-    }
-
-    struct TempDir(PathBuf);
-
-    impl TempDir {
-        fn new() -> Self {
-            let path = unique_temp_path("musicah-scan");
-            fs::create_dir_all(&path).expect("create temporary directory");
-            Self(path)
-        }
-
-        fn path(&self) -> &Path {
-            &self.0
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
     }
 }

@@ -10,6 +10,7 @@ use super::copies::{
 use super::release::{checksum_for, deno_asset};
 use super::toolbox::{State, Toolbox};
 use super::*;
+use crate::temp_dir::TempDir;
 
 #[test]
 fn reads_the_version_programs_print() {
@@ -100,8 +101,8 @@ fn pruning_keeps_the_copies_that_work() {
 
 #[test]
 fn an_update_that_arrives_in_the_meantime_is_not_rejected() {
-    let root = std::env::temp_dir().join(format!("musicah-test-suspect-{}", std::process::id()));
-    let toolbox = Toolbox::open(root);
+    let root = TempDir::new();
+    let toolbox = Toolbox::open(root.to_path_buf());
     {
         let mut state = toolbox.lock();
         state.managed = vec![copy("2026.12.20"), copy("2026.12.12"), copy("2026.11.23")];
@@ -113,8 +114,8 @@ fn an_update_that_arrives_in_the_meantime_is_not_rejected() {
 
 #[test]
 fn rejection_survives_a_restart() {
-    let root = std::env::temp_dir().join(format!("musicah-test-tools-{}", std::process::id()));
-    let toolbox = Toolbox::open(root.clone());
+    let root = TempDir::new();
+    let toolbox = Toolbox::open(root.to_path_buf());
     {
         let mut state = toolbox.lock();
         state.system = Some(copy("2026.11.23"));
@@ -126,9 +127,8 @@ fn rejection_survives_a_restart() {
         toolbox.lock().events.pop_front(),
         Some(ToolEvent::RolledBack("2026.11.23".into()))
     );
-    let saved = Toolbox::open(root.clone()).lock().saved.clone();
+    let saved = Toolbox::open(root.to_path_buf()).lock().saved.clone();
     assert_eq!(saved.rejected.as_deref(), Some("2026.12.12"));
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -169,8 +169,8 @@ fn serve_once(body: Vec<u8>) -> String {
 
 #[test]
 fn altered_downloads_are_never_installed() {
-    let root = std::env::temp_dir().join(format!("musicah-test-install-{}", std::process::id()));
-    let toolbox = Toolbox::open(root.clone());
+    let root = TempDir::new();
+    let toolbox = Toolbox::open(root.to_path_buf());
     let mut zip = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
     let options = zip::write::SimpleFileOptions::default().unix_permissions(0o755);
     zip.start_file("yt-dlp_linux", options).unwrap();
@@ -194,7 +194,6 @@ fn altered_downloads_are_never_installed() {
     assert_eq!(fs::read_dir(root.join("yt-dlp")).unwrap().count(), 1);
     #[cfg(unix)]
     assert_eq!(program_version(&copies[0].program), Some(latest));
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -202,8 +201,8 @@ fn a_deno_that_does_not_start_is_left_alone_for_a_day() {
     if deno_asset().is_none() || find_in_path("deno").is_some() {
         return;
     }
-    let root = std::env::temp_dir().join(format!("musicah-test-deno-{}", std::process::id()));
-    let toolbox = Toolbox::open(root);
+    let root = TempDir::new();
+    let toolbox = Toolbox::open(root.to_path_buf());
     assert!(toolbox.needs_deno());
     toolbox.lock().saved.deno_checked_at = now();
     assert!(
