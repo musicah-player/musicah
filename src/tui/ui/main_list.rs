@@ -2,7 +2,7 @@
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, List, ListItem, ListState, Paragraph, Wrap};
 
@@ -18,6 +18,7 @@ use crate::types::TrackRef;
 use super::meters::{MeterState, draw_meter_bar};
 use super::now_playing::draw_now_playing;
 use super::rows::{DownloadMark, format_album_row, format_artist_row, format_track_row};
+use super::style::{MUTED, NOTICE};
 use super::text::truncate_chars;
 use super::{draw_hrule, draw_section_header};
 
@@ -79,9 +80,7 @@ fn draw_main_list(frame: &mut Frame<'_>, area: Rect, state: &AppState, status: &
         frame.render_widget(
             Paragraph::new(Line::styled(
                 text,
-                Style::default()
-                    .fg(Color::Yellow)
-                    .add_modifier(Modifier::BOLD),
+                Style::default().fg(NOTICE).add_modifier(Modifier::BOLD),
             )),
             layout[0],
         );
@@ -328,11 +327,7 @@ pub(super) fn draw_empty_message(frame: &mut Frame<'_>, area: Rect, message: &st
         area.height,
     );
     frame.render_widget(
-        Paragraph::new(Line::styled(
-            message.to_string(),
-            Style::default().fg(Color::DarkGray),
-        ))
-        .wrap(Wrap { trim: true }),
+        Paragraph::new(Line::styled(message.to_string(), MUTED)).wrap(Wrap { trim: true }),
         padded,
     );
 }
@@ -348,9 +343,7 @@ fn artist_section_heading(section: ArtistSection, t: &Text) -> ListItem<'static>
         Span::raw("  "),
         Span::styled(
             label.to_uppercase(),
-            Style::default()
-                .fg(Color::DarkGray)
-                .add_modifier(Modifier::BOLD),
+            Style::default().fg(MUTED).add_modifier(Modifier::BOLD),
         ),
     ]))
 }

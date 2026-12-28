@@ -12,6 +12,7 @@ mod now_playing;
 mod queue;
 mod rows;
 mod sidebar;
+mod style;
 mod text;
 mod track_info;
 
@@ -20,7 +21,7 @@ pub use meters::MeterState;
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
@@ -36,6 +37,7 @@ use modals::{
 };
 use queue::{draw_queue_pane, draw_right_column};
 use sidebar::draw_library_pane;
+use style::{ACCENT, MUTED};
 use text::{text_width, truncate_chars};
 use track_info::{TrackInfoModalView, draw_track_info_modal};
 
@@ -231,19 +233,14 @@ fn draw_hrule(frame: &mut Frame<'_>, area: Rect) {
         return;
     }
     let line = "─".repeat(area.width as usize);
-    frame.render_widget(
-        Paragraph::new(Line::styled(line, Style::default().fg(Color::DarkGray))),
-        area,
-    );
+    frame.render_widget(Paragraph::new(Line::styled(line, MUTED)), area);
 }
 
 fn draw_vrule(frame: &mut Frame<'_>, area: Rect) {
     if area.width == 0 || area.height == 0 {
         return;
     }
-    let lines: Vec<Line<'static>> = (0..area.height)
-        .map(|_| Line::styled("│", Style::default().fg(Color::DarkGray)))
-        .collect();
+    let lines: Vec<Line<'static>> = (0..area.height).map(|_| Line::styled("│", MUTED)).collect();
     frame.render_widget(Paragraph::new(lines), area);
 }
 
@@ -259,17 +256,15 @@ fn draw_section_header(frame: &mut Frame<'_>, area: Rect, left: &str, right: &st
     let gap = width.saturating_sub(left_len + right_len + 2);
 
     let title_style = if active {
-        Style::default()
-            .fg(Color::Cyan)
-            .add_modifier(Modifier::BOLD)
+        Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)
     } else {
-        Style::default().fg(Color::DarkGray)
+        Style::default().fg(MUTED)
     };
     let line = Line::from(vec![
         Span::raw(" "),
         Span::styled(left_text, title_style),
         Span::raw(" ".repeat(gap)),
-        Span::styled(right.to_string(), Style::default().fg(Color::DarkGray)),
+        Span::styled(right.to_string(), MUTED),
         Span::raw(" "),
     ]);
     frame.render_widget(Paragraph::new(line), area);

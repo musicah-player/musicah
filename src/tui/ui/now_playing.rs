@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
@@ -13,6 +13,7 @@ use crate::i18n::Text;
 use crate::tui::state::AppState;
 use crate::types::TrackInfo;
 
+use super::style::{ACCENT, MUTED, NOTICE, SECONDARY};
 use super::text::{format_mmss, source_badge, text_width, truncate_chars};
 
 pub(super) fn draw_now_playing(
@@ -27,16 +28,14 @@ pub(super) fn draw_now_playing(
         let lines = vec![
             Line::styled(
                 truncate_chars(&format!(" … {busy}"), width.saturating_sub(1)),
-                Style::default()
-                    .fg(Color::Yellow)
-                    .add_modifier(Modifier::BOLD),
+                Style::default().fg(NOTICE).add_modifier(Modifier::BOLD),
             ),
             Line::styled(
                 format!(
                     "   {}",
                     truncate_chars(&track_credits(track, t), width.saturating_sub(4))
                 ),
-                Style::default().fg(Color::Gray),
+                Style::default().fg(SECONDARY),
             ),
             progress_line_styled(Duration::ZERO, None, width.saturating_sub(2).max(4)),
         ];
@@ -67,13 +66,11 @@ pub(super) fn draw_now_playing(
             let r1 = Line::from(vec![
                 Span::styled(
                     format!(" {icon} "),
-                    Style::default()
-                        .fg(Color::Cyan)
-                        .add_modifier(Modifier::BOLD),
+                    Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
                 ),
                 Span::styled(title_text, Style::default().add_modifier(Modifier::BOLD)),
                 Span::raw(" ".repeat(gap1)),
-                Span::styled(time_str, Style::default().fg(Color::Gray)),
+                Span::styled(time_str, SECONDARY),
                 Span::raw(" "),
             ]);
 
@@ -81,20 +78,14 @@ pub(super) fn draw_now_playing(
                 Span::raw("   "),
                 Span::styled(
                     truncate_chars(&track_credits(track, t), width.saturating_sub(4)),
-                    Style::default().fg(Color::Gray),
+                    SECONDARY,
                 ),
             ]);
             (r1, r2)
         }
         None => (
-            Line::styled(
-                format!(" {icon} {}", t.nothing_playing),
-                Style::default().fg(Color::DarkGray),
-            ),
-            Line::styled(
-                format!("   {}", t.press_slash_hint),
-                Style::default().fg(Color::DarkGray),
-            ),
+            Line::styled(format!(" {icon} {}", t.nothing_playing), MUTED),
+            Line::styled(format!("   {}", t.press_slash_hint), MUTED),
         ),
     };
 
@@ -129,8 +120,8 @@ fn progress_line_styled(
     let remaining = width.saturating_sub(filled + 1);
     Line::from(vec![
         Span::raw(" "),
-        Span::styled("━".repeat(filled), Style::default().fg(Color::Cyan)),
-        Span::styled("●", Style::default().fg(Color::Cyan)),
-        Span::styled("─".repeat(remaining), Style::default().fg(Color::DarkGray)),
+        Span::styled("━".repeat(filled), ACCENT),
+        Span::styled("●", ACCENT),
+        Span::styled("─".repeat(remaining), MUTED),
     ])
 }

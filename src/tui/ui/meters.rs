@@ -10,6 +10,7 @@ use ratatui::widgets::Paragraph;
 
 use crate::engine::{AudioMeters, Status};
 
+use super::style::{ACCENT, MUTED, SECONDARY};
 use super::text::text_width;
 
 const SPARK_LEN: usize = 16;
@@ -145,28 +146,28 @@ pub(super) fn draw_meter_bar(
             };
             (format!("{db:>5.1} dB"), color)
         }
-        None => ("  -∞ dB".to_string(), Color::DarkGray),
+        None => ("  -∞ dB".to_string(), MUTED),
     };
     let right_bot_len = 5 + text_width(&peak_text) + 1;
 
     let right_col_w = right_top_len.max(right_bot_len);
     let bar_len = width.saturating_sub(right_col_w + 6).clamp(8, 36);
 
-    let mut top_spans = vec![Span::styled(" L ", Style::default().fg(Color::DarkGray))];
+    let mut top_spans = vec![Span::styled(" L ", MUTED)];
     push_vu_segments(&mut top_spans, meters.left, bar_len);
     let top_gap = width.saturating_sub(3 + bar_len + right_top_len);
     top_spans.push(Span::raw(" ".repeat(top_gap)));
-    top_spans.push(Span::styled("LUFS ", Style::default().fg(Color::DarkGray)));
-    top_spans.push(Span::styled(spark, Style::default().fg(Color::Cyan)));
+    top_spans.push(Span::styled("LUFS ", MUTED));
+    top_spans.push(Span::styled(spark, ACCENT));
     top_spans.push(Span::raw(" "));
-    top_spans.push(Span::styled(lufs_val, Style::default().fg(Color::Gray)));
+    top_spans.push(Span::styled(lufs_val, SECONDARY));
     top_spans.push(Span::raw(" "));
 
-    let mut bot_spans = vec![Span::styled(" R ", Style::default().fg(Color::DarkGray))];
+    let mut bot_spans = vec![Span::styled(" R ", MUTED)];
     push_vu_segments(&mut bot_spans, meters.right, bar_len);
     let bot_gap = width.saturating_sub(3 + bar_len + right_bot_len);
     bot_spans.push(Span::raw(" ".repeat(bot_gap)));
-    bot_spans.push(Span::styled("PEAK ", Style::default().fg(Color::DarkGray)));
+    bot_spans.push(Span::styled("PEAK ", MUTED));
     bot_spans.push(Span::styled(peak_text, Style::default().fg(peak_color)));
     bot_spans.push(Span::raw(" "));
 
@@ -189,27 +190,15 @@ fn push_vu_segments(spans: &mut Vec<Span<'static>>, level: f32, width: usize) {
     let empty_n = width.saturating_sub(filled);
 
     if green_n > 0 {
-        spans.push(Span::styled(
-            "━".repeat(green_n),
-            Style::default().fg(Color::Green),
-        ));
+        spans.push(Span::styled("━".repeat(green_n), Color::Green));
     }
     if yellow_n > 0 {
-        spans.push(Span::styled(
-            "━".repeat(yellow_n),
-            Style::default().fg(Color::Yellow),
-        ));
+        spans.push(Span::styled("━".repeat(yellow_n), Color::Yellow));
     }
     if red_n > 0 {
-        spans.push(Span::styled(
-            "━".repeat(red_n),
-            Style::default().fg(Color::Red),
-        ));
+        spans.push(Span::styled("━".repeat(red_n), Color::Red));
     }
     if empty_n > 0 {
-        spans.push(Span::styled(
-            "─".repeat(empty_n),
-            Style::default().fg(Color::DarkGray),
-        ));
+        spans.push(Span::styled("─".repeat(empty_n), MUTED));
     }
 }

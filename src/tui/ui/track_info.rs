@@ -15,6 +15,7 @@ use crate::types::{GainOrigin, TrackInfo, TrackRef};
 use super::cover::{CoverProtocols, render_square_cover};
 use super::modals::{centered_rect, modal_block};
 use super::rows::track_quality_badge;
+use super::style::{ACCENT, MUTED, SECONDARY};
 use super::text::{format_bytes, format_count, format_mmss, source_badge, truncate_chars};
 
 pub(super) struct TrackInfoModalView<'a> {
@@ -47,10 +48,8 @@ pub(super) fn draw_track_info_modal(
         t.info_title,
         truncate_chars(&view.track.title, area.width.saturating_sub(24) as usize)
     );
-    let block = modal_block(title_bar).title_bottom(Line::styled(
-        format!(" {} ", t.info_hint),
-        Style::default().fg(Color::DarkGray),
-    ));
+    let block =
+        modal_block(title_bar).title_bottom(Line::styled(format!(" {} ", t.info_hint), MUTED));
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -108,10 +107,10 @@ fn build_cover_caption_lines(view: &TrackInfoModalView<'_>) -> Vec<Line<'static>
                 .fg(badge_color)
                 .add_modifier(Modifier::BOLD),
         ),
-        Span::styled(source.to_string(), Style::default().fg(Color::Gray)),
+        Span::styled(source.to_string(), SECONDARY),
     ];
     if view.is_favorite {
-        top.push(Span::styled("  ♥", Style::default().fg(Color::Red)));
+        top.push(Span::styled("  ♥", Color::Red));
     }
     let dur = view
         .track
@@ -120,7 +119,7 @@ fn build_cover_caption_lines(view: &TrackInfoModalView<'_>) -> Vec<Line<'static>
         .unwrap_or_else(|| "--:--".to_string());
     let bottom = Line::styled(
         format!("{dur} · {} {}", view.play_count, t.info_plays),
-        Style::default().fg(Color::DarkGray),
+        MUTED,
     );
     vec![Line::raw(""), Line::from(top), bottom]
 }
@@ -275,19 +274,13 @@ fn build_track_info_lines(view: &TrackInfoModalView<'_>) -> Vec<Line<'static>> {
     if view.loading {
         lines.push(Line::styled(
             format!("  ⏳ {}", t.info_loading_details),
-            Style::default().fg(Color::Yellow),
+            Color::Yellow,
         ));
     } else if let Some(err) = view.error {
-        lines.push(Line::styled(
-            format!("  ({err})"),
-            Style::default().fg(Color::DarkGray),
-        ));
+        lines.push(Line::styled(format!("  ({err})"), MUTED));
     } else if let Some(det) = d {
         if det.credits.is_empty() {
-            lines.push(Line::styled(
-                format!("  {}", t.info_no_extra),
-                Style::default().fg(Color::DarkGray),
-            ));
+            lines.push(Line::styled(format!("  {}", t.info_no_extra), MUTED));
         } else {
             for (role, names) in &det.credits {
                 push_kv(&mut lines, role, names);
@@ -297,17 +290,11 @@ fn build_track_info_lines(view: &TrackInfoModalView<'_>) -> Vec<Line<'static>> {
             lines.push(Line::raw(""));
             push_section(&mut lines, t.info_section_description);
             for raw in desc.lines() {
-                lines.push(Line::styled(
-                    format!("  {raw}"),
-                    Style::default().fg(Color::Gray),
-                ));
+                lines.push(Line::styled(format!("  {raw}"), SECONDARY));
             }
         }
     } else {
-        lines.push(Line::styled(
-            format!("  {}", t.info_no_extra),
-            Style::default().fg(Color::DarkGray),
-        ));
+        lines.push(Line::styled(format!("  {}", t.info_no_extra), MUTED));
     }
 
     lines
@@ -316,18 +303,13 @@ fn build_track_info_lines(view: &TrackInfoModalView<'_>) -> Vec<Line<'static>> {
 fn push_section(lines: &mut Vec<Line<'static>>, title: &str) {
     lines.push(Line::styled(
         format!("▸ {title}"),
-        Style::default()
-            .fg(Color::Cyan)
-            .add_modifier(Modifier::BOLD),
+        Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
     ));
 }
 
 fn push_kv(lines: &mut Vec<Line<'static>>, key: &str, value: &str) {
     lines.push(Line::from(vec![
-        Span::styled(
-            format!("  {key:<15} "),
-            Style::default().fg(Color::DarkGray),
-        ),
+        Span::styled(format!("  {key:<15} "), MUTED),
         Span::raw(value.to_string()),
     ]));
 }

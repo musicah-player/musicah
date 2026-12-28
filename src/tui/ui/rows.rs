@@ -9,6 +9,7 @@ use crate::i18n::Text;
 use crate::library::AlbumInfo;
 use crate::types::{TrackInfo, TrackRef};
 
+use super::style::{ACCENT, MUTED, PLAYING, SECONDARY};
 use super::text::{format_mmss, text_width, truncate_chars};
 
 /// Distinctive symbol shown on online tracks that have a verified offline copy
@@ -27,9 +28,9 @@ pub(super) enum DownloadMark {
 
 fn selection_prefix(is_sel: bool, active: bool) -> Span<'static> {
     if is_sel && active {
-        Span::styled("▎ ", Style::default().fg(Color::Cyan))
+        Span::styled("▎ ", ACCENT)
     } else if is_sel {
-        Span::styled("▸ ", Style::default().fg(Color::DarkGray))
+        Span::styled("▸ ", MUTED)
     } else {
         Span::raw("  ")
     }
@@ -44,9 +45,7 @@ pub(super) fn format_artist_row(
     active: bool,
 ) -> ListItem<'static> {
     let name_style = if is_sel && active {
-        Style::default()
-            .fg(Color::Cyan)
-            .add_modifier(Modifier::BOLD)
+        Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)
     } else {
         Style::default().add_modifier(Modifier::BOLD)
     };
@@ -57,7 +56,7 @@ pub(super) fn format_artist_row(
         selection_prefix(is_sel, active),
         Span::styled(name_disp, name_style),
         Span::raw(" ".repeat(gap)),
-        Span::styled(detail.to_string(), Style::default().fg(Color::DarkGray)),
+        Span::styled(detail.to_string(), MUTED),
         Span::raw(" "),
     ]))
 }
@@ -81,9 +80,7 @@ pub(super) fn format_album_row(
         (None, None) => String::new(),
     };
     let title_style = if is_sel && active {
-        Style::default()
-            .fg(Color::Cyan)
-            .add_modifier(Modifier::BOLD)
+        Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)
     } else {
         Style::default().add_modifier(Modifier::BOLD)
     };
@@ -106,11 +103,11 @@ pub(super) fn format_album_row(
     let gap = list_w.saturating_sub(left_used + text_width(&right) + 1);
     ListItem::new(Line::from(vec![
         prefix,
-        Span::styled(star, Style::default().fg(Color::Yellow)),
+        Span::styled(star, Color::Yellow),
         Span::styled(t_disp, title_style),
-        Span::styled(a_disp, Style::default().fg(Color::Gray)),
+        Span::styled(a_disp, SECONDARY),
         Span::raw(" ".repeat(gap)),
-        Span::styled(right, Style::default().fg(Color::DarkGray)),
+        Span::styled(right, MUTED),
         Span::raw(" "),
     ]))
 }
@@ -125,9 +122,9 @@ pub(super) fn format_track_row(
     pane_active: bool,
 ) -> ListItem<'static> {
     let prefix = if is_selected && pane_active {
-        Span::styled("▎ ", Style::default().fg(Color::Cyan))
+        Span::styled("▎ ", ACCENT)
     } else if is_selected {
-        Span::styled("▸ ", Style::default().fg(Color::DarkGray))
+        Span::styled("▸ ", MUTED)
     } else {
         Span::raw("  ")
     };
@@ -139,14 +136,8 @@ pub(super) fn format_track_row(
     let (badge, badge_color) = track_quality_badge(track);
     let fav_str = if is_fav { "♥ " } else { "  " };
     let dl_span = match dl_mark {
-        DownloadMark::Downloaded => Span::styled(
-            format!("{DOWNLOADED_SYMBOL} "),
-            Style::default().fg(Color::Green),
-        ),
-        DownloadMark::Pending => Span::styled(
-            format!("{DOWNLOADING_SYMBOL} "),
-            Style::default().fg(Color::Yellow),
-        ),
+        DownloadMark::Downloaded => Span::styled(format!("{DOWNLOADED_SYMBOL} "), Color::Green),
+        DownloadMark::Pending => Span::styled(format!("{DOWNLOADING_SYMBOL} "), Color::Yellow),
         DownloadMark::None => Span::raw("  "),
     };
     // Right cluster: "↓ ♥ 04:44    YTM " (fixed right-aligned column!)
@@ -195,13 +186,9 @@ pub(super) fn format_track_row(
     let gap = width.saturating_sub(left_used + right_len);
 
     let title_style = if is_playing {
-        Style::default()
-            .fg(Color::Green)
-            .add_modifier(Modifier::BOLD)
+        Style::default().fg(PLAYING).add_modifier(Modifier::BOLD)
     } else if is_selected && pane_active {
-        Style::default()
-            .fg(Color::Cyan)
-            .add_modifier(Modifier::BOLD)
+        Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)
     } else if is_selected {
         Style::default().add_modifier(Modifier::BOLD)
     } else {
@@ -209,24 +196,21 @@ pub(super) fn format_track_row(
     };
 
     let dur_style = if is_selected && pane_active {
-        Style::default().fg(Color::Gray)
+        Style::default().fg(SECONDARY)
     } else {
-        Style::default().fg(Color::DarkGray)
+        Style::default().fg(MUTED)
     };
 
     let mut spans = vec![prefix, Span::styled(title_disp, title_style)];
     if !artist_disp.is_empty() {
-        spans.push(Span::styled(artist_disp, Style::default().fg(Color::Gray)));
+        spans.push(Span::styled(artist_disp, SECONDARY));
     }
     if !album_disp.is_empty() {
-        spans.push(Span::styled(
-            album_disp,
-            Style::default().fg(Color::DarkGray),
-        ));
+        spans.push(Span::styled(album_disp, MUTED));
     }
     spans.push(Span::raw(" ".repeat(gap)));
     spans.push(dl_span);
-    spans.push(Span::styled(fav_str, Style::default().fg(Color::Red)));
+    spans.push(Span::styled(fav_str, Color::Red));
     spans.push(Span::styled(format!("{dur} "), dur_style));
     spans.push(Span::styled(
         format!("{badge:>6}"),

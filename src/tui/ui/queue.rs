@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{List, ListItem, ListState};
 
@@ -13,6 +13,7 @@ use crate::tui::state::{AppState, Pane};
 
 use super::cover::{CoverProtocols, draw_preview_cover, square_rows_for_cols};
 use super::main_list::draw_empty_message;
+use super::style::{ACCENT, MUTED, PLAYING, SECONDARY};
 use super::text::{format_mmss, text_width, truncate_chars};
 use super::{draw_hrule, draw_section_header};
 
@@ -93,23 +94,19 @@ pub(super) fn draw_queue_pane(frame: &mut Frame<'_>, area: Rect, state: &AppStat
                 let is_cur = current_idx == Some(i);
                 let is_sel = i == sel_idx;
                 let prefix = if is_sel && active {
-                    Span::styled("▎ ", Style::default().fg(Color::Cyan))
+                    Span::styled("▎ ", ACCENT)
                 } else if is_sel {
-                    Span::styled("▸ ", Style::default().fg(Color::DarkGray))
+                    Span::styled("▸ ", MUTED)
                 } else {
                     Span::raw("  ")
                 };
                 let marker = if is_cur { "▶ " } else { "  " };
                 let style = if is_cur {
-                    Style::default()
-                        .fg(Color::Green)
-                        .add_modifier(Modifier::BOLD)
+                    Style::default().fg(PLAYING).add_modifier(Modifier::BOLD)
                 } else if is_sel && active {
-                    Style::default()
-                        .fg(Color::Cyan)
-                        .add_modifier(Modifier::BOLD)
+                    Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)
                 } else {
-                    Style::default().fg(Color::Gray)
+                    Style::default().fg(SECONDARY)
                 };
                 let duration = track.duration.map(format_mmss).unwrap_or_default();
                 let room = list_w.saturating_sub(4 + text_width(&duration) + 2);
@@ -122,7 +119,7 @@ pub(super) fn draw_queue_pane(frame: &mut Frame<'_>, area: Rect, state: &AppStat
                     _ => String::new(),
                 };
                 left = left.saturating_sub(text_width(&artist));
-                let dim = Style::default().fg(Color::DarkGray);
+                let dim = Style::default().fg(MUTED);
                 ListItem::new(Line::from(vec![
                     prefix,
                     Span::styled(marker, style),

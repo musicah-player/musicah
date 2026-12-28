@@ -11,6 +11,7 @@ use ratatui::widgets::{Block, BorderType, Borders, Clear, List, ListItem, ListSt
 use crate::i18n::Text;
 use crate::tui::state::{AppState, SearchMode};
 
+use super::style::{ACCENT, MUTED, SECONDARY};
 use super::text::{text_width, truncate_chars};
 
 pub(super) fn modal_block(title: String) -> Block<'static> {
@@ -18,7 +19,7 @@ pub(super) fn modal_block(title: String) -> Block<'static> {
         .title(title)
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(Color::Cyan))
+        .border_style(Style::default().fg(ACCENT))
 }
 
 pub(super) fn draw_search_modal(
@@ -34,27 +35,27 @@ pub(super) fn draw_search_modal(
     let mut pills: Vec<Span<'_>> = Vec::with_capacity(SearchMode::ALL.len() * 2);
     for (i, m) in SearchMode::ALL.iter().enumerate() {
         if i > 0 {
-            pills.push(Span::styled(" · ", Style::default().fg(Color::DarkGray)));
+            pills.push(Span::styled(" · ", MUTED));
         }
         let style = if *m == mode {
             Style::default()
-                .fg(Color::Cyan)
+                .fg(ACCENT)
                 .add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
         } else {
-            Style::default().fg(Color::DarkGray)
+            Style::default().fg(MUTED)
         };
         pills.push(Span::styled(m.pill(lang), style));
     }
     let text = vec![
         Line::from(pills),
-        Line::styled(mode.label(lang), Style::default().fg(Color::Gray)),
+        Line::styled(mode.label(lang), SECONDARY),
         Line::from(vec![
-            Span::styled("> ", Style::default().fg(Color::Cyan)),
+            Span::styled("> ", ACCENT),
             Span::raw(query),
-            Span::styled("█", Style::default().fg(Color::Cyan)),
+            Span::styled("█", ACCENT),
         ]),
         Line::raw(""),
-        Line::styled(t.modal_search_hint, Style::default().fg(Color::DarkGray)),
+        Line::styled(t.modal_search_hint, MUTED),
     ];
     let widget = Paragraph::new(text).block(modal_block(format!(" {} ", t.modal_search_title)));
     frame.render_widget(widget, area);
@@ -70,14 +71,14 @@ pub(super) fn draw_input_modal(
     let area = centered_rect(60, 6, frame.area());
     frame.render_widget(Clear, area);
     let text = vec![
-        Line::styled(prompt, Style::default().fg(Color::DarkGray)),
+        Line::styled(prompt, MUTED),
         Line::from(vec![
-            Span::styled("> ", Style::default().fg(Color::Cyan)),
+            Span::styled("> ", ACCENT),
             Span::raw(value),
-            Span::styled("█", Style::default().fg(Color::Cyan)),
+            Span::styled("█", ACCENT),
         ]),
         Line::raw(""),
-        Line::styled(hint, Style::default().fg(Color::DarkGray)),
+        Line::styled(hint, MUTED),
     ];
     let widget = Paragraph::new(text).block(modal_block(format!(" {title} ")));
     frame.render_widget(widget, area);
@@ -94,15 +95,12 @@ pub(super) fn draw_confirm_delete_modal(
     let text = vec![
         Line::from(vec![
             Span::raw(t.modal_delete_playlist_prompt),
-            Span::styled(format!(" \"{name}\""), Style::default().fg(Color::Cyan)),
+            Span::styled(format!(" \"{name}\""), ACCENT),
             Span::raw("?"),
         ]),
-        Line::styled(t.tracks(track_count), Style::default().fg(Color::DarkGray)),
+        Line::styled(t.tracks(track_count), MUTED),
         Line::raw(""),
-        Line::styled(
-            t.modal_delete_playlist_hint,
-            Style::default().fg(Color::DarkGray),
-        ),
+        Line::styled(t.modal_delete_playlist_hint, MUTED),
     ];
     let widget =
         Paragraph::new(text).block(modal_block(format!(" {} ", t.modal_delete_playlist_title)));
@@ -130,7 +128,7 @@ pub(super) fn draw_playlist_picker(
                 t.tracks(p.track_count)
             ))];
             if existing_playlists.contains(&p.id) {
-                spans.push(Span::styled(" ✓", Style::default().fg(Color::Green)));
+                spans.push(Span::styled(" ✓", Color::Green));
             }
             ListItem::new(Line::from(spans))
         })
@@ -147,16 +145,9 @@ pub(super) fn draw_playlist_picker(
                 " {}{track_title}{} ",
                 t.modal_add_to_playlist_prefix, t.modal_add_to_playlist_suffix
             ))
-            .title_bottom(Line::styled(
-                format!(" {} ", t.modal_picker_hint),
-                Style::default().fg(Color::DarkGray),
-            )),
+            .title_bottom(Line::styled(format!(" {} ", t.modal_picker_hint), MUTED)),
         )
-        .highlight_style(
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-        )
+        .highlight_style(Style::default().fg(ACCENT).add_modifier(Modifier::BOLD))
         .highlight_symbol("▎ ");
 
     let mut list_state = ListState::default();
@@ -182,26 +173,19 @@ pub(super) fn draw_help_modal(
             section = Some(entry.scope);
             lines.push(Line::styled(
                 format!(" {}", entry.scope.label(t).to_uppercase()),
-                Style::default()
-                    .fg(Color::DarkGray)
-                    .add_modifier(Modifier::BOLD),
+                Style::default().fg(MUTED).add_modifier(Modifier::BOLD),
             ));
         }
         lines.push(Line::from(vec![
             Span::styled(
                 format!("   {:<17}", entry.keys),
-                Style::default()
-                    .fg(Color::Cyan)
-                    .add_modifier(Modifier::BOLD),
+                Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
             ),
             Span::raw(entry.action),
         ]));
     }
     if lines.is_empty() {
-        lines.push(Line::styled(
-            format!(" {}", t.help_no_match),
-            Style::default().fg(Color::DarkGray),
-        ));
+        lines.push(Line::styled(format!(" {}", t.help_no_match), MUTED));
     }
 
     let total = lines.len();
@@ -214,14 +198,14 @@ pub(super) fn draw_help_modal(
 
     let mut footer = vec![Span::raw(" ")];
     if max_scroll > 0 {
-        footer.push(Span::styled("↑↓", Style::default().fg(Color::Cyan)));
+        footer.push(Span::styled("↑↓", ACCENT));
         footer.push(Span::raw(format!(
             " {} {}/{total} · ",
             t.hint_scroll,
             (scroll + visible).min(total)
         )));
     }
-    footer.push(Span::styled("Esc", Style::default().fg(Color::Cyan)));
+    footer.push(Span::styled("Esc", ACCENT));
     footer.push(Span::raw(format!(" {} ", t.hint_close)));
 
     frame.render_widget(Clear, area);
@@ -234,12 +218,9 @@ pub(super) fn draw_help_modal(
         .split(inner);
     frame.render_widget(
         Paragraph::new(Line::from(vec![
-            Span::styled(
-                format!(" {}", t.modal_help_filter),
-                Style::default().fg(Color::DarkGray),
-            ),
+            Span::styled(format!(" {}", t.modal_help_filter), MUTED),
             Span::raw(filter),
-            Span::styled("█", Style::default().fg(Color::Cyan)),
+            Span::styled("█", ACCENT),
         ])),
         parts[0],
     );

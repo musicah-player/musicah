@@ -10,6 +10,7 @@ use crate::i18n::{self, Language, Text};
 use crate::tui::state::{AppState, NavItem, Pane};
 
 use super::draw_section_header;
+use super::style::{ACCENT, MUTED, SECONDARY};
 use super::text::{text_width, truncate_chars};
 
 /// Keys that open the fixed Library entries from anywhere, in sidebar order.
@@ -38,20 +39,20 @@ pub(super) fn draw_library_pane(frame: &mut Frame<'_>, area: Rect, state: &AppSt
         if idx == playlists_start {
             items.push(ListItem::new(Line::styled(
                 "─".repeat(inner_w.saturating_sub(2).max(1)),
-                Style::default().fg(Color::DarkGray),
+                MUTED,
             )));
             let pl_count = state.playlists.len().to_string();
             let gap = inner_w.saturating_sub(text_width(t.pane_playlists) + pl_count.len() + 3);
             items.push(ListItem::new(Line::from(vec![
                 Span::raw(" "),
-                Span::styled(t.pane_playlists, Style::default().fg(Color::DarkGray)),
+                Span::styled(t.pane_playlists, MUTED),
                 Span::raw(" ".repeat(gap)),
-                Span::styled(pl_count, Style::default().fg(Color::DarkGray)),
+                Span::styled(pl_count, MUTED),
             ])));
             if state.playlists.is_empty() {
                 items.push(ListItem::new(Line::styled(
                     format!("  {}", t.empty_playlists),
-                    Style::default().fg(Color::DarkGray),
+                    MUTED,
                 )));
             }
         }
@@ -88,16 +89,14 @@ fn format_nav_item(
 ) -> ListItem<'static> {
     let t = i18n::text(lang);
     let prefix = if selected && pane_active {
-        Span::styled("▎ ", Style::default().fg(Color::Cyan))
+        Span::styled("▎ ", ACCENT)
     } else if selected {
-        Span::styled("▸ ", Style::default().fg(Color::DarkGray))
+        Span::styled("▸ ", MUTED)
     } else {
         Span::raw("  ")
     };
     let text_style = if selected && pane_active {
-        Style::default()
-            .fg(Color::Cyan)
-            .add_modifier(Modifier::BOLD)
+        Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)
     } else if selected {
         Style::default().add_modifier(Modifier::BOLD)
     } else {
@@ -121,13 +120,13 @@ fn format_nav_item(
             let name_style = if selected {
                 text_style
             } else {
-                Style::default().fg(Color::Gray)
+                Style::default().fg(SECONDARY)
             };
             return ListItem::new(Line::from(vec![
                 prefix,
                 Span::styled(name, name_style),
                 Span::raw(" ".repeat(gap)),
-                Span::styled(count, Style::default().fg(Color::DarkGray)),
+                Span::styled(count, MUTED),
                 Span::raw(" "),
             ]));
         }
@@ -141,6 +140,6 @@ fn format_nav_item(
         Span::styled(symbol, Style::default().fg(color)),
         Span::styled(label, text_style),
         Span::raw(" ".repeat(gap)),
-        Span::styled(shortcut, Style::default().fg(Color::DarkGray)),
+        Span::styled(shortcut, MUTED),
     ]))
 }

@@ -3,7 +3,7 @@
 use image::imageops::FilterType;
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
 use ratatui_image::protocol::StatefulProtocol;
@@ -11,6 +11,7 @@ use ratatui_image::{Resize, StatefulImage};
 
 use crate::covers::square_area_in;
 
+use super::style::MUTED;
 use super::text::truncate_chars;
 
 /// Resizable cover art protocols rendered in the TUI.
@@ -81,7 +82,7 @@ pub(super) fn draw_preview_cover(
         );
         let line2 = Line::styled(
             truncate_chars(covers.preview_subtitle.as_deref().unwrap_or(""), max_w),
-            Style::default().fg(Color::DarkGray),
+            MUTED,
         );
         frame.render_widget(
             Paragraph::new(vec![line1, line2]).alignment(Alignment::Center),

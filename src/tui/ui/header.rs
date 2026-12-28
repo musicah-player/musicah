@@ -12,6 +12,7 @@ use crate::queue::RepeatMode;
 use crate::tui::state::{AppState, NavItem, Pane, TrackListKind};
 
 use super::rows::DOWNLOADED_SYMBOL;
+use super::style::{ACCENT, MUTED, NOTICE, PLAYING};
 use super::text::{text_width, truncate_chars};
 
 /// Narrowest window whose header also shows the audio format.
@@ -35,13 +36,13 @@ pub(super) fn draw_hints(frame: &mut Frame<'_>, area: Rect, state: &AppState, t:
     }
     shown.push(help);
 
-    let dim = Style::default().fg(Color::DarkGray);
+    let dim = Style::default().fg(MUTED);
     let mut spans = vec![Span::raw(" ")];
     for (i, (key, label)) in shown.into_iter().enumerate() {
         if i > 0 {
             spans.push(Span::styled(" · ", dim));
         }
-        spans.push(Span::styled(key, Style::default().fg(Color::Cyan)));
+        spans.push(Span::styled(key, ACCENT));
         spans.push(Span::styled(format!(" {label}"), dim));
     }
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
@@ -147,20 +148,20 @@ pub(super) fn draw_header(
                 "   {}:{repeat_label} · {}:{shuffle_label}",
                 t.repeat_label, t.shuffle_label
             ),
-            Style::default().fg(Color::DarkGray),
+            Style::default().fg(MUTED),
         );
         if show_help_key {
-            push(format!(" · {}", t.f1_help), bold(Color::Cyan));
+            push(format!(" · {}", t.f1_help), bold(ACCENT));
         }
     }
     if let Some((done, total)) = state.download_progress() {
         push(
             format!("   {DOWNLOADED_SYMBOL} {done}/{total}"),
-            bold(Color::Green),
+            bold(PLAYING),
         );
     }
     if let Some(toast) = &state.toast {
-        push(format!("   {toast}"), bold(Color::Yellow));
+        push(format!("   {toast}"), bold(NOTICE));
     }
 
     let parts = Layout::default()
@@ -171,8 +172,5 @@ pub(super) fn draw_header(
         ])
         .split(area);
     frame.render_widget(Paragraph::new(Line::from(spans)), parts[0]);
-    frame.render_widget(
-        Paragraph::new(Line::styled(right, Style::default().fg(Color::DarkGray))),
-        parts[1],
-    );
+    frame.render_widget(Paragraph::new(Line::styled(right, MUTED)), parts[1]);
 }
