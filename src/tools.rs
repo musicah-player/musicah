@@ -185,6 +185,49 @@ pub fn prepare(root: PathBuf, update: bool) {
     }
 }
 
+/// The copy of a program that musicah uses.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Installed {
+    pub name: &'static str,
+    /// `None`: not found.
+    pub version: Option<String>,
+    /// Kept by musicah, not by the system.
+    pub managed: bool,
+}
+
+/// What is installed now, without downloading anything.
+pub fn installed(root: PathBuf) -> [Installed; 2] {
+    let toolbox = Toolbox::open(root);
+    toolbox.measure_system();
+    let state = toolbox.lock();
+    let ytdlp = state.ranked().first().map(|copy| (*copy).clone());
+    let system_deno = find_in_path("deno");
+    let managed_deno = scan_dirs(&toolbox.root.join("deno")).pop();
+    [
+        Installed {
+            name: "yt-dlp",
+            managed: ytdlp.as_ref().is_some_and(|copy| copy.program.starts_with(&toolbox.root)),
+            version: ytdlp.map(|copy| copy.version.to_string()),
+        },
+        Installed {
+            name: "Deno",
+            managed: system_deno.is_none() && managed_deno.is_some(),
+            version: match system_deno {
+                Some(program) => program_version(&program).map(|version| version.to_string()),
+                None => managed_deno.map(|(version, _)| version.to_string()),
+            },
+        },
+    ]
+}
+
+/// The latest release of `repo`, if it is newer than `current`.
+pub fn newer_release(repo: &str, current: &str) -> crate::Result<Option<String>> {
+    let tag = latest_tag(repo)?;
+    let latest = Version::parse(&tag).ok_or_else(|| failed(format!("odd version '{tag}'")))?;
+    let newer = Version::parse(current).is_none_or(|current| latest > current);
+    Ok(newer.then(|| latest.to_string()))
+}
+
 /// Lets anything waiting for the first download go, so the app can quit.
 pub fn stop() {
     if let Some(toolbox) = TOOLBOX.get() {
@@ -701,6 +744,11 @@ fn managed_program(dir: &Path) -> Option<PathBuf> {
         })
 }
 
+/// `2026.12.12` (yt-dlp) or `deno 2.9.10 (stable, …)` and more lines (Deno).
+fn parse_version_output(text: &str) -> Option<Version> {
+    text.lines().next()?.split_whitespace().find_map(Version::parse)
+}
+
 fn program_version(program: &Path) -> Option<Version> {
     let output = Command::new(program)
         .arg("--version")
@@ -710,13 +758,23 @@ fn program_version(program: &Path) -> Option<Version> {
     output
         .status
         .success()
-        .then(|| Version::parse(&String::from_utf8_lossy(&output.stdout)))
+        .then(|| parse_version_output(&String::from_utf8_lossy(&output.stdout)))
         .flatten()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_the_version_programs_print() {
+        let version = |text| parse_version_output(text).map(|version| version.to_string());
+        assert_eq!(version("2026.12.12\n").as_deref(), Some("2026.12.12"));
+        let deno = "deno 2.9.10 (stable, release, x86_64-unknown-linux-gnu)\nv8 15.0.1\n";
+        assert_eq!(version(deno).as_deref(), Some("2.9.10"));
+        assert_eq!(version("command not found"), None);
+        assert_eq!(version(""), None);
+    }
 
     fn version(text: &str) -> Version {
         Version::parse(text).unwrap()

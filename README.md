@@ -52,6 +52,14 @@ The last row always shows the keys that matter where you are, and `F1` lists
 them all. To start: `/` searches, `Enter` plays, `Space` pauses, `a` adds to the
 queue, `s` keeps a track in Favorites, `q` quits.
 
+## Information
+
+`musicah --info` shows the logo with versions, audio outputs, listening
+statistics and whether an update is available. It uses the colors of your
+terminal. Pick another logo with `--logo <name>`, or for good with
+`logo = "<name>"` in the settings: `square`, `soft`, `rise`, `shadow`, `double`,
+`letter`, `sources`, `levels`, `beam`, `slope`, `rails`, `arch`, `relief`, `tall`.
+
 ## Files
 
 | | Linux | Windows |

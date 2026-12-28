@@ -8,6 +8,8 @@ pub mod db;
 
 pub use db::Library;
 
+use std::time::Duration;
+
 use crate::types::TrackInfo;
 
 /// A saved or cached album with its stable identifier.
@@ -37,6 +39,22 @@ pub struct LibraryArtistSummary {
     pub track_count: usize,
     pub album_count: usize,
     pub cover: Option<String>,
+}
+
+/// Totals over the whole library (see [`Library::stats`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LibraryStats {
+    pub favorites: usize,
+    pub playlists: usize,
+    /// Saved albums.
+    pub albums: usize,
+    pub plays: usize,
+    /// Length of every track played. An estimate: a play counts from the start,
+    /// even when the track is skipped later.
+    pub listened: Duration,
+    /// Most played artist and title, with their plays.
+    pub top_artist: Option<(String, usize)>,
+    pub top_track: Option<(String, usize)>,
 }
 
 /// A track as stored in the library, with its personal state.

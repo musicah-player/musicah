@@ -11,7 +11,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use crate::types::{GainInfo, GainOrigin, SourceKind, TrackInfo, TrackRef};
 use crate::{Error, Result};
 
-use super::{AlbumInfo, LibraryArtistSummary, LibraryTrack, PlaylistSummary};
+use super::{AlbumInfo, LibraryArtistSummary, LibraryStats, LibraryTrack, PlaylistSummary};
 
 const SCHEMA_VERSION: i64 = 2;
 
@@ -541,6 +541,50 @@ impl Library {
              LIMIT ?1"
         );
         query_tracks(&self.conn, &sql, params![limit])
+    }
+
+    /// Totals for the information screen.
+    pub fn stats(&self) -> Result<LibraryStats> {
+        let mut stats = self.conn.query_row(
+            "SELECT COUNT(CASE WHEN favorite <> 0 THEN 1 END), \
+                    COALESCE(SUM(play_count), 0), \
+                    COALESCE(SUM(play_count * (COALESCE(duration_nanos, 0) / 1000000)), 0), \
+                    (SELECT COUNT(*) FROM playlists), \
+                    (SELECT COUNT(*) FROM albums WHERE saved <> 0) \
+             FROM tracks",
+            [],
+            |row| {
+                Ok(LibraryStats {
+                    favorites: row.get::<_, i64>(0)?.max(0) as usize,
+                    plays: row.get::<_, i64>(1)?.max(0) as usize,
+                    listened: Duration::from_millis(row.get::<_, i64>(2)?.max(0) as u64),
+                    playlists: row.get::<_, i64>(3)?.max(0) as usize,
+                    albums: row.get::<_, i64>(4)?.max(0) as usize,
+                    ..LibraryStats::default()
+                })
+            },
+        )?;
+        let count = |row: &Row<'_>| Ok((row.get(0)?, row.get::<_, i64>(1)?.max(0) as usize));
+        stats.top_artist = self
+            .conn
+            .query_row(
+                "SELECT TRIM(artist), SUM(play_count) AS plays FROM tracks \
+                 WHERE TRIM(COALESCE(artist, '')) <> '' AND play_count > 0 \
+                 GROUP BY LOWER(TRIM(artist)) ORDER BY plays DESC, MAX(last_played_at) DESC LIMIT 1",
+                [],
+                count,
+            )
+            .optional()?;
+        stats.top_track = self
+            .conn
+            .query_row(
+                "SELECT title, play_count FROM tracks WHERE play_count > 0 \
+                 ORDER BY play_count DESC, last_played_at DESC LIMIT 1",
+                [],
+                count,
+            )
+            .optional()?;
+        Ok(stats)
     }
 
     /// Group library artists (from favorites, local files, playlists, and saved
@@ -1324,6 +1368,36 @@ mod tests {
 
         let missing = youtube("missing");
         assert!(!library.set_favorite(&missing, true).expect("missing track"));
+    }
+
+    #[test]
+    fn stats_add_up() {
+        let library = Library::open_in_memory().expect("open");
+        assert_eq!(library.stats().expect("stats"), LibraryStats::default());
+
+        let mut plays = [("a", "Mina", 2), ("b", "mina ", 1), ("c", "Lucio", 2)].map(|(id, artist, plays)| {
+            let mut info = TrackInfo::new(TrackRef::YouTube(id.into()), format!("Song {id}"));
+            info.artist = Some(artist.into());
+            info.duration = Some(Duration::from_secs(60));
+            (info, plays)
+        });
+        plays[2].0.duration = None;
+        for (info, plays) in &plays {
+            library.upsert_track(info).expect("upsert");
+            for _ in 0..*plays {
+                library.record_play(&info.track_ref).expect("play");
+            }
+        }
+        library.set_favorite(&plays[0].0.track_ref, true).expect("favorite");
+        library.create_playlist("Mix").expect("playlist");
+
+        let stats = library.stats().expect("stats");
+        assert_eq!((stats.favorites, stats.playlists, stats.albums, stats.plays), (1, 1, 0, 5));
+        assert_eq!(stats.listened, Duration::from_secs(180));
+        // Same artist written in two ways.
+        assert_eq!(stats.top_artist.map(|(_, plays)| plays), Some(3));
+        // On a tie, the last one played.
+        assert_eq!(stats.top_track, Some(("Song c".to_string(), 2)));
     }
 
     #[test]

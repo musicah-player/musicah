@@ -5,6 +5,7 @@ edition = "2024"
 rust-version = "1.89"
 description = "Minimal terminal music player (YouTube Music, SoundCloud, local files)"
 license = "MIT OR Apache-2.0"
+authors = ["Cumulo"]
 publish = false
 
 [dependencies]

@@ -10,8 +10,10 @@ pub mod engine;
 pub mod error;
 pub mod i18n;
 pub mod import;
+pub mod info;
 pub mod library;
 pub mod logging;
+pub mod logo;
 #[cfg_attr(not(target_os = "linux"), path = "mpris_unsupported.rs")]
 pub mod mpris;
 pub mod queue;

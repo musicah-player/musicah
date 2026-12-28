@@ -327,6 +327,41 @@ pub struct Text {
     /// Labels indexed by [`HelpScope`].
     pub help_scopes: [&'static str; 8],
     pub help: &'static [HelpEntry],
+    pub about: AboutText,
+}
+
+/// Labels of the information screen (`musicah --info`).
+pub struct AboutText {
+    pub author: &'static str,
+    pub build: &'static str,
+    pub system: &'static str,
+    pub audio: &'static str,
+    pub library: &'static str,
+    pub plays: &'static str,
+    pub top_artist: &'static str,
+    pub top_track: &'static str,
+    pub missing: &'static str,
+    pub managed: &'static str,
+    pub no_output: &'static str,
+    pub speakers: &'static str,
+    pub headphones: &'static str,
+    pub headset: &'static str,
+    pub built_in: &'static str,
+    pub network: &'static str,
+    pub virtual_output: &'static str,
+    pub stereo: &'static str,
+    pub channels: &'static str,
+    pub favorite_one: &'static str,
+    pub favorites: &'static str,
+    pub playlist_one: &'static str,
+    pub playlists: &'static str,
+    pub play_one: &'static str,
+    pub play_many: &'static str,
+    pub about_time: &'static str,
+    pub development: &'static str,
+    pub up_to_date: &'static str,
+    pub update_available: &'static str,
+    pub update_unknown: &'static str,
 }
 
 impl Text {
@@ -341,7 +376,7 @@ impl Text {
     }
 }
 
-fn counted(count: usize, one: &str, many: &str) -> String {
+pub(crate) fn counted(count: usize, one: &str, many: &str) -> String {
     format!("{count} {}", if count == 1 { one } else { many })
 }
 
@@ -643,6 +678,38 @@ pub const EN: Text = Text {
         HelpEntry { keys: "F1 / ?", action: "Open this help", scope: HelpScope::General },
         HelpEntry { keys: "q / Ctrl+C", action: "Quit (the queue is kept for next time)", scope: HelpScope::General },
     ],
+    about: AboutText {
+        author: "Author",
+        build: "Build",
+        system: "System",
+        audio: "Audio",
+        library: "Library",
+        plays: "Played",
+        top_artist: "Top artist",
+        top_track: "Top track",
+        missing: "not found",
+        managed: "kept by musicah",
+        no_output: "no output found",
+        speakers: "speakers",
+        headphones: "headphones",
+        headset: "headset",
+        built_in: "built-in",
+        network: "network",
+        virtual_output: "virtual",
+        stereo: "stereo",
+        channels: "channels",
+        favorite_one: "favorite",
+        favorites: "favorites",
+        playlist_one: "playlist",
+        playlists: "playlists",
+        play_one: "play",
+        play_many: "plays",
+        about_time: "about",
+        development: "Development version",
+        up_to_date: "Up to date",
+        update_available: "Update available:",
+        update_unknown: "Could not check for updates",
+    },
 };
 
 pub const IT: Text = Text {
@@ -936,6 +1003,38 @@ pub const IT: Text = Text {
         HelpEntry { keys: "F1 / ?", action: "Apri questo aiuto", scope: HelpScope::General },
         HelpEntry { keys: "q / Ctrl+C", action: "Esci (la coda resta per la prossima volta)", scope: HelpScope::General },
     ],
+    about: AboutText {
+        author: "Autore",
+        build: "Build",
+        system: "Sistema",
+        audio: "Audio",
+        library: "Libreria",
+        plays: "Ascolti",
+        top_artist: "Più ascoltato",
+        top_track: "Brano top",
+        missing: "non trovato",
+        managed: "gestito da musicah",
+        no_output: "nessuna uscita trovata",
+        speakers: "altoparlanti",
+        headphones: "cuffie",
+        headset: "cuffie con microfono",
+        built_in: "interna",
+        network: "rete",
+        virtual_output: "virtuale",
+        stereo: "stereo",
+        channels: "canali",
+        favorite_one: "preferito",
+        favorites: "preferiti",
+        playlist_one: "playlist",
+        playlists: "playlist",
+        play_one: "ascolto",
+        play_many: "ascolti",
+        about_time: "circa",
+        development: "Versione di sviluppo",
+        up_to_date: "Aggiornato",
+        update_available: "Aggiornamento disponibile:",
+        update_unknown: "Impossibile controllare gli aggiornamenti",
+    },
 };
 
 #[cfg(test)]

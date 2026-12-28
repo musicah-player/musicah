@@ -24,6 +24,7 @@ use crate::download;
 use crate::engine::output::CpalOutput;
 use crate::engine::{Command, Engine, Event, PlaybackState, Status};
 use crate::library::Library;
+use crate::logo::{self, Logo};
 use crate::source::StreamRefresh;
 use crate::source::tags;
 use crate::source::ytdlp::{
@@ -48,6 +49,7 @@ Usage:
   musicah play <file | URL | search words> [options]
   musicah download <URL | search words> [--dir <DIR>]
   musicah <file | URL | search words> [options]
+  musicah --info [--logo <NAME>]               Show versions, audio outputs and statistics
 
 Targets:
   a local audio file, a YouTube / YouTube Music / SoundCloud URL (resolved
@@ -77,6 +79,8 @@ enum Action {
     Tui,
     Help,
     Version,
+    /// Information screen, with a logo other than the configured one.
+    Info(Option<&'static Logo>),
     Play(PlayArgs),
     Download(DownloadArgs),
 }
@@ -279,6 +283,7 @@ enum CliError {
     UnknownOption(String),
     MissingValue(&'static str),
     InvalidVolume(String),
+    UnknownLogo(String),
 }
 
 impl std::fmt::Display for CliError {
@@ -287,6 +292,10 @@ impl std::fmt::Display for CliError {
             CliError::MissingTarget => write!(f, "missing target: expected `musicah play <file | URL | search words>`"),
             CliError::UnknownOption(option) => write!(f, "unknown option `{option}`"),
             CliError::MissingValue(option) => write!(f, "option `{option}` needs a value"),
+            CliError::UnknownLogo(name) => {
+                let names: Vec<&str> = logo::names().collect();
+                write!(f, "unknown logo `{name}`: choose one of {}", names.join(", "))
+            }
             CliError::InvalidVolume(value) => {
                 write!(f, "invalid volume `{value}`: expected an integer from 0 to 100")
             }
@@ -308,6 +317,7 @@ pub fn run() -> ExitCode {
             println!("musicah {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
         }
+        Ok(Action::Info(logo)) => crate::info::run(logo),
         Ok(Action::Play(args)) => play(args),
         Ok(Action::Download(args)) => run_download(args),
         Err(err) => {
@@ -332,11 +342,28 @@ where
         Some("tui") if rest.len() == 1 => Ok(Action::Tui),
         Some("-h" | "--help") => Ok(Action::Help),
         Some("-V" | "--version") => Ok(Action::Version),
+        Some("--info") => parse_info(&rest[1..]),
         Some("play") => parse_play(&rest[1..]),
         Some("download") => parse_download(&rest[1..]),
         Some(option) if option.starts_with('-') => Err(CliError::UnknownOption(option.to_owned())),
         _ => parse_play(&rest),
     }
+}
+
+fn parse_info(args: &[OsString]) -> Result<Action, CliError> {
+    let mut chosen = None;
+    let mut args = args.iter().map(|arg| arg.to_string_lossy());
+    while let Some(arg) = args.next() {
+        match arg.as_ref() {
+            "-h" | "--help" => return Ok(Action::Help),
+            "--logo" => {
+                let name = args.next().ok_or(CliError::MissingValue("--logo"))?;
+                chosen = Some(logo::find(&name).ok_or_else(|| CliError::UnknownLogo(name.into_owned()))?);
+            }
+            other => return Err(CliError::UnknownOption(other.to_owned())),
+        }
+    }
+    Ok(Action::Info(chosen))
 }
 
 fn parse_play(args: &[OsString]) -> Result<Action, CliError> {
@@ -1046,6 +1073,15 @@ mod tests {
         let play = play_args(&["musicah", "play", "Deftones", "Change", "--no-norm"]);
         assert_eq!(play.target, OsString::from("Deftones Change"));
         assert!(!play.normalize);
+    }
+
+    #[test]
+    fn info_takes_a_logo() {
+        assert_eq!(parse(&["musicah", "--info"]), Ok(Action::Info(None)));
+        assert_eq!(parse(&["musicah", "--info", "--logo", "soft"]), Ok(Action::Info(logo::find("soft"))));
+        assert_eq!(parse(&["musicah", "--info", "--logo"]), Err(CliError::MissingValue("--logo")));
+        assert_eq!(parse(&["musicah", "--info", "--logo", "x"]), Err(CliError::UnknownLogo("x".into())));
+        assert_eq!(parse(&["musicah", "--info", "x"]), Err(CliError::UnknownOption("x".into())));
     }
 
     #[test]

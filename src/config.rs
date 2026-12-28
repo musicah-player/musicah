@@ -56,6 +56,9 @@ pub struct Config {
     /// Keep a current yt-dlp (and Deno, if missing) in the data directory
     /// (default: `true`). `false` uses only what the system provides.
     pub update_tools: bool,
+    /// Name of the logo to show (see [`crate::logo`]); an unknown one means the
+    /// default.
+    pub logo: String,
 }
 
 impl Default for Config {
@@ -70,6 +73,7 @@ impl Default for Config {
             download_parallel: DEFAULT_DOWNLOAD_PARALLEL,
             stream_resolve_attempts: DEFAULT_STREAM_RESOLVE_ATTEMPTS,
             update_tools: true,
+            logo: crate::logo::DEFAULT.to_owned(),
         }
     }
 }
@@ -139,6 +143,7 @@ impl Config {
             download_parallel: file.download_parallel.clamp(1, 8),
             stream_resolve_attempts: file.stream_resolve_attempts.clamp(1, 10),
             update_tools: file.update_tools,
+            logo: file.logo,
         }
     }
 }
@@ -264,6 +269,7 @@ struct ConfigFile {
     download_parallel: usize,
     stream_resolve_attempts: u32,
     update_tools: bool,
+    logo: String,
 }
 
 impl Default for ConfigFile {
@@ -284,6 +290,7 @@ impl From<&Config> for ConfigFile {
             download_parallel: config.download_parallel,
             stream_resolve_attempts: config.stream_resolve_attempts,
             update_tools: config.update_tools,
+            logo: config.logo.clone(),
         }
     }
 }
@@ -597,6 +604,7 @@ mod tests {
             download_parallel: 6,
             stream_resolve_attempts: 7,
             update_tools: false,
+            logo: "soft".to_owned(),
         };
         let input = config.to_toml_string().unwrap();
         assert_eq!(Config::from_toml_str(&input).unwrap(), config);
