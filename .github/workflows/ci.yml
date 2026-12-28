@@ -1,0 +1,48 @@
+# Checks every change on Linux and Windows.
+name: Checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux:
+    name: Linux
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install libraries
+        # ffmpeg writes the short audio files that the tests play.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang ffmpeg libasound2-dev \
+            libopus-dev libpipewire-0.3-dev libsqlite3-dev shellcheck
+      - run: rustup update stable --no-self-update
+      - uses: Swatinem/rust-cache@v2
+      - name: Formatting
+        run: cargo fmt --check
+      - name: Lints
+        run: cargo clippy --all-targets --locked -- -D warnings
+      - name: Tests
+        run: cargo test --locked
+      - name: Installer
+        run: shellcheck --severity=warning install.sh
+
+  windows:
+    name: Windows
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install ffmpeg
+        run: choco install ffmpeg --no-progress -y
+      - run: rustup update stable --no-self-update
+      - uses: Swatinem/rust-cache@v2
+      - name: Tests
+        run: cargo test --locked

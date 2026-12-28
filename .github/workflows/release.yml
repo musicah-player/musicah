@@ -1,0 +1,113 @@
+# Builds the programs that people download.
+#
+# A tag such as v0.1.0 builds them, tries the installers with them and prepares a
+# draft release: nobody sees it until it is published by hand. Started by hand,
+# it does the same without the draft.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: Linux
+    runs-on: ubuntu-latest
+    # An old system on purpose: the program also runs on those that are newer.
+    container: debian:12
+    env:
+      FILE: musicah-linux-x86_64
+    steps:
+      - name: Install tools and libraries
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates clang cmake curl g++ git \
+            libasound2-dev libpipewire-0.3-dev make pkg-config
+          curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - uses: actions/checkout@v7
+      - name: Build
+        run: |
+          git config --global --add safe.directory "$PWD"
+          cargo build --release --locked --features bundled
+          mkdir dist
+          cp target/release/musicah "dist/$FILE"
+          cd dist && sha256sum "$FILE" > "$FILE.sha256"
+      - name: Try the installer
+        run: |
+          export MUSICAH_URL="file://$PWD/dist"
+          sh install.sh --yes --dir "$PWD/try"
+          try/musicah --version
+          sh install.sh --yes --dir "$PWD/try" --uninstall
+          test ! -e try/musicah
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux
+          path: dist
+
+  windows:
+    name: Windows
+    runs-on: windows-latest
+    env:
+      FILE: musicah-windows-x86_64.exe
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build
+        shell: bash
+        env:
+          # No need for the Visual C++ runtime.
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: |
+          rustup update stable --no-self-update
+          cargo build --release --locked
+          mkdir dist
+          cp target/release/musicah.exe "dist/$FILE"
+          cd dist && sha256sum "$FILE" | sed 's/ \*/  /' > "$FILE.sha256"
+      # Windows PowerShell 5.1, the one that every Windows has.
+      - name: Try the installer
+        shell: powershell
+        run: |
+          $server = Start-Process python '-m', 'http.server', '8000', '--directory', 'dist' -PassThru
+          Start-Sleep 3
+          $env:MUSICAH_URL = 'http://127.0.0.1:8000'
+          $program = "$env:LOCALAPPDATA\Programs\musicah\musicah.exe"
+          Get-Content -Raw install.ps1 | Invoke-Expression
+          & $program --version
+          if ($LASTEXITCODE) { throw 'the program does not start' }
+          if ([Environment]::GetEnvironmentVariable('Path', 'User') -notlike '*musicah*') { throw 'not in PATH' }
+          & ([scriptblock]::Create((Get-Content -Raw install.ps1))) -Uninstall
+          if (Test-Path $program) { throw 'not removed' }
+          if ([Environment]::GetEnvironmentVariable('Path', 'User') -like '*musicah*') { throw 'still in PATH' }
+          Stop-Process $server.Id
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows
+          path: dist
+
+  draft:
+    name: Draft release
+    if: github.ref_type == 'tag'
+    needs: [linux, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Prepare the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          grep -qx "version = \"$version\"" Cargo.toml || { echo "Cargo.toml has another version"; exit 1; }
+          # The part of the changelog about this version.
+          awk -v title="## $version" 'index($0, title) == 1 { on = 1; next } /^## / { on = 0 } on' CHANGELOG.md > notes.md
+          test -s notes.md || { echo "CHANGELOG.md says nothing about $version"; exit 1; }
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "musicah $version" --notes-file notes.md dist/*
