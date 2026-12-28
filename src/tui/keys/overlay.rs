@@ -6,8 +6,8 @@ use crossterm::event::{KeyCode, KeyEvent};
 
 use crate::i18n;
 use crate::library::Library;
+use crate::tui::library_views::{refresh_playlist_view, reload_playlists};
 use crate::tui::state::{ActivityKind, AppState, Overlay};
-use crate::tui::views::{refresh_playlist_view, reload_playlists};
 use crate::tui::worker::Job;
 
 use super::types_text;

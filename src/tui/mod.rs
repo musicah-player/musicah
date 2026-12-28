@@ -3,8 +3,9 @@
 
 mod actions;
 mod app;
-pub mod downloader;
+pub mod download_pool;
 mod keys;
+mod library_views;
 mod play_control;
 mod playback;
 mod resume;
@@ -13,7 +14,6 @@ mod sort;
 pub mod state;
 mod terminal;
 pub mod ui;
-mod views;
 pub mod worker;
 
 use std::process::ExitCode;

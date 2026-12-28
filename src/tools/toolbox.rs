@@ -15,7 +15,7 @@ use sha2::{Digest, Sha256};
 use crate::logging;
 
 use super::copies::{
-    Copy, Version, find_in_path, managed_program, program_version, scan_copies, scan_dirs,
+    ToolCopy, Version, find_in_path, managed_program, program_version, scan_copies, scan_dirs,
 };
 use super::release::{
     MAX_DOWNLOAD, checksum_for, deno_asset, does_not_start, failed, get, get_text, latest_tag,
@@ -45,8 +45,8 @@ pub(super) struct Saved {
 
 #[derive(Default)]
 pub(super) struct State {
-    pub(super) system: Option<Copy>,
-    pub(super) managed: Vec<Copy>,
+    pub(super) system: Option<ToolCopy>,
+    pub(super) managed: Vec<ToolCopy>,
     pub(super) saved: Saved,
     pub(super) installing: bool,
     pub(super) stopping: bool,
@@ -60,12 +60,12 @@ pub(super) struct State {
 
 impl State {
     /// Every copy, the best first. A rejected version only comes last.
-    pub(super) fn ranked(&self) -> Vec<&Copy> {
+    pub(super) fn ranked(&self) -> Vec<&ToolCopy> {
         let rejected = self.saved.rejected.as_deref().and_then(Version::parse);
-        let mut copies: Vec<&Copy> = self.system.iter().chain(&self.managed).collect();
+        let mut copies: Vec<&ToolCopy> = self.system.iter().chain(&self.managed).collect();
         // Stable sort: with equal versions the system copy wins.
         copies.sort_by(|a, b| {
-            let key = |copy: &Copy| {
+            let key = |copy: &ToolCopy| {
                 (
                     Some(&copy.version) != rejected.as_ref(),
                     copy.version.clone(),
@@ -78,7 +78,7 @@ impl State {
 
     /// Managed copies beyond the best ones: one is enough next to the system
     /// copy, two without it, so that there is always a spare.
-    pub(super) fn obsolete(&self) -> Vec<Copy> {
+    pub(super) fn obsolete(&self) -> Vec<ToolCopy> {
         let keep = if self.system.is_some() { 1 } else { 2 };
         let managed = self
             .ranked()
@@ -103,7 +103,7 @@ impl Toolbox {
         let managed = scan_copies(&root.join("yt-dlp"));
         // The real version is measured in the background; until then the one
         // seen last time decides, or the oldest possible.
-        let system = find_in_path(YTDLP).map(|program| Copy {
+        let system = find_in_path(YTDLP).map(|program| ToolCopy {
             version: saved
                 .system_version
                 .as_deref()
@@ -273,7 +273,7 @@ impl Toolbox {
         };
         let version = program_version(&program);
         let mut state = self.lock();
-        state.system = version.map(|version| Copy { version, program });
+        state.system = version.map(|version| ToolCopy { version, program });
         let text = state.system.as_ref().map(|copy| copy.version.to_string());
         if state.saved.system_version != text {
             state.saved.system_version = text;
@@ -351,7 +351,7 @@ impl Toolbox {
                 .ok_or_else(|| failed(format!("no checksum for {asset}")))?;
             let dir = self.install("yt-dlp", &latest, &format!("{base}/{asset}"), &sum)?;
             let copy = managed_program(&dir)
-                .map(|program| Copy {
+                .map(|program| ToolCopy {
                     version: latest.clone(),
                     program,
                 })
@@ -370,7 +370,7 @@ impl Toolbox {
     }
 
     /// Records a completed check, and the copy it installed.
-    fn check_done(&self, installed: Option<Copy>) -> crate::Result<Option<String>> {
+    fn check_done(&self, installed: Option<ToolCopy>) -> crate::Result<Option<String>> {
         let mut state = self.lock();
         state.saved.checked_at = now();
         let version = installed.map(|copy| {

@@ -5,7 +5,7 @@ use std::{fs, io, thread};
 use sha2::{Digest, Sha256};
 
 use super::copies::{
-    Copy, Version, find_in_path, parse_version_output, program_version, scan_copies,
+    ToolCopy, Version, find_in_path, parse_version_output, program_version, scan_copies,
 };
 use super::release::{checksum_for, deno_asset};
 use super::toolbox::{State, Toolbox};
@@ -25,8 +25,8 @@ fn version(text: &str) -> Version {
     Version::parse(text).unwrap()
 }
 
-fn copy(text: &str) -> Copy {
-    Copy {
+fn copy(text: &str) -> ToolCopy {
+    ToolCopy {
         version: version(text),
         program: PathBuf::from(text),
     }

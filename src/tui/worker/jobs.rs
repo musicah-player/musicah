@@ -129,7 +129,7 @@ impl JobRunner {
                     Err(err) => failed("search failed", err),
                 }
             }
-            Job::SearchAlbums { query } => match self.catalog.search_ytm_albums_fast(&query, 12) {
+            Job::SearchAlbums { query } => match self.catalog.search_ytm_albums(&query, 12) {
                 Ok(albums) => JobResult::AlbumListFound { query, albums },
                 Err(err) => failed("album search failed", err),
             },
@@ -270,7 +270,7 @@ impl JobRunner {
             Some(artist) => format!("{title} {artist}"),
             None => title.to_string(),
         };
-        match self.catalog.search_ytm_albums_fast(&query, 10) {
+        match self.catalog.search_ytm_albums(&query, 10) {
             Ok(albums) => match pick_album(&albums, title, artist) {
                 Some(album) => self.fetch_album(&album.id),
                 None => JobResult::NotFound(NotFoundKind::Album),

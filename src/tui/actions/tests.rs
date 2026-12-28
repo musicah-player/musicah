@@ -11,11 +11,11 @@ use crate::config::SearchSource;
 use crate::i18n::Language;
 use crate::library::{AlbumInfo, Library};
 use crate::tui::keys::overlay::handle_confirm_delete_key;
+use crate::tui::library_views::{
+    go_back, load_favorites_view, load_saved_albums_view, open_playlist_view, reload_playlists,
+};
 use crate::tui::state::{
     AppState, ArtistEntry, MainView, NavItem, Overlay, Pane, TrackListKind, TrackRow,
-};
-use crate::tui::views::{
-    go_back, load_favorites_view, load_saved_albums_view, open_playlist_view, reload_playlists,
 };
 use crate::types::{TrackInfo, TrackRef};
 

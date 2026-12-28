@@ -2,10 +2,10 @@
 
 use crate::i18n;
 use crate::library::Library;
-use crate::tui::downloader::EnqueueResult;
+use crate::tui::download_pool::EnqueueResult;
+use crate::tui::library_views::refresh_favorites_view;
 use crate::tui::playback::attach_stored_gain;
 use crate::tui::state::{ActivityKind, AppState};
-use crate::tui::views::refresh_favorites_view;
 use crate::tui::worker::Job;
 use crate::types::{TrackInfo, TrackRef};
 

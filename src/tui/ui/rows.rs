@@ -115,7 +115,7 @@ pub(super) fn format_album_row(
     ]))
 }
 
-pub(super) fn format_track_row_editorial(
+pub(super) fn format_track_row(
     track: &TrackInfo,
     width: usize,
     is_fav: bool,

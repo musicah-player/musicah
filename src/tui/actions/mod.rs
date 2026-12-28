@@ -27,7 +27,12 @@ use crate::covers::{CoverLoader, CoverSlot};
 use crate::engine::Engine;
 use crate::i18n::{self, Language};
 use crate::library::Library;
-use crate::tui::downloader::Downloader;
+use crate::tui::download_pool::Downloader;
+use crate::tui::library_views::{
+    load_favorites_view, load_library_artists_view, load_local_files_view, load_most_played_view,
+    load_recently_played_view, load_saved_albums_view, open_library_artist_view,
+    open_playlist_view,
+};
 use crate::tui::play_control::PlayControl;
 use crate::tui::playback::start_track;
 use crate::tui::state::{
@@ -35,11 +40,6 @@ use crate::tui::state::{
     NavItem, Pane, SearchMode, TrackListKind, TrackRow,
 };
 use crate::tui::ui::CoverProtocols;
-use crate::tui::views::{
-    load_favorites_view, load_library_artists_view, load_local_files_view, load_most_played_view,
-    load_recently_played_view, load_saved_albums_view, open_library_artist_view,
-    open_playlist_view,
-};
 use crate::tui::worker::{Job, Worker};
 
 use albums::open_album;

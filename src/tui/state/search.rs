@@ -56,7 +56,7 @@ impl SearchMode {
         match self {
             SearchMode::BestAll => t.search_best_all,
             SearchMode::YouTubeMusicSongs => t.search_ytm_songs,
-            SearchMode::YouTubeMusicAlbums => t.search_ytm_albums,
+            SearchMode::YouTubeMusicAlbums => t.search_ytm_albums_ytdlp,
             SearchMode::YouTubeMusicArtists => t.search_ytm_artists,
             SearchMode::YouTube => t.search_youtube,
             SearchMode::SoundCloud => t.search_soundcloud,

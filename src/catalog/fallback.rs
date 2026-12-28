@@ -47,7 +47,7 @@ impl Catalog {
 
     /// Searches YouTube Music for full albums via `yt-dlp` and resolves up to
     /// `limit` (capped at 8) official album tracklists in parallel (max 4 workers).
-    pub fn search_ytm_albums(
+    pub fn search_ytm_albums_ytdlp(
         &self,
         query: &str,
         limit: usize,

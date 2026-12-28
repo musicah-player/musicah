@@ -137,17 +137,13 @@ impl Catalog {
     }
 
     /// Searches for albums, without their tracks: see [`Self::fetch_ytm_album`].
-    pub fn search_ytm_albums_fast(
-        &self,
-        query: &str,
-        limit: usize,
-    ) -> crate::Result<Vec<AlbumInfo>> {
+    pub fn search_ytm_albums(&self, query: &str, limit: usize) -> crate::Result<Vec<AlbumInfo>> {
         let limit = limit.clamp(1, 20);
         let albums = found_or_logged(search_ytm_albums_innertube(query, limit));
         if !albums.is_empty() {
             return Ok(albums);
         }
-        let full = self.search_ytm_albums(query, limit.min(6))?;
+        let full = self.search_ytm_albums_ytdlp(query, limit.min(6))?;
         Ok(full.into_iter().map(|a| a.album).collect())
     }
 

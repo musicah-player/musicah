@@ -35,7 +35,7 @@ pub const IT: Text = Text {
 
     search_best_all: "Migliore · Tutte le fonti",
     search_ytm_songs: "YouTube Music · Brani",
-    search_ytm_albums: "YouTube Music · Album",
+    search_ytm_albums_ytdlp: "YouTube Music · Album",
     search_youtube: "YouTube",
     search_soundcloud: "SoundCloud",
     search_library: "Libreria locale/salvata",
@@ -109,7 +109,7 @@ pub const IT: Text = Text {
     toast_found_tracks_library: "Brani trovati in libreria",
     toast_found_albums: "Album trovati",
     toast_scan_done: "Scansione completata: brani locali",
-    toast_scan_errors: "errori",
+    errors_word: "errori",
     toast_imported: "Importati",
     toast_imported_skipped: "saltati",
     toast_repeat: "Ripeti",

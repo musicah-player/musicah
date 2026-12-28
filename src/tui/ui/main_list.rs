@@ -17,7 +17,7 @@ use crate::types::TrackRef;
 
 use super::meters::{MeterState, draw_meter_bar};
 use super::now_playing::draw_now_playing;
-use super::rows::{DownloadMark, format_album_row, format_artist_row, format_track_row_editorial};
+use super::rows::{DownloadMark, format_album_row, format_artist_row, format_track_row};
 use super::text::truncate_chars;
 use super::{draw_hrule, draw_section_header};
 
@@ -135,7 +135,7 @@ fn draw_main_rows(
                         } else {
                             DownloadMark::None
                         };
-                        format_track_row_editorial(
+                        format_track_row(
                             track,
                             list_w,
                             state.is_favorite(&track.track_ref),
@@ -253,7 +253,7 @@ fn draw_main_rows(
                         } else {
                             DownloadMark::None
                         };
-                        format_track_row_editorial(
+                        format_track_row(
                             track,
                             list_w,
                             state.is_favorite(&track.track_ref),

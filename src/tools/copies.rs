@@ -39,7 +39,7 @@ impl std::fmt::Display for Version {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Copy {
+pub(super) struct ToolCopy {
     pub(super) version: Version,
     pub(super) program: PathBuf,
 }
@@ -66,10 +66,12 @@ pub(super) fn scan_dirs(dir: &Path) -> Vec<(Version, PathBuf)> {
     found
 }
 
-pub(super) fn scan_copies(dir: &Path) -> Vec<Copy> {
+pub(super) fn scan_copies(dir: &Path) -> Vec<ToolCopy> {
     scan_dirs(dir)
         .into_iter()
-        .filter_map(|(version, dir)| managed_program(&dir).map(|program| Copy { version, program }))
+        .filter_map(|(version, dir)| {
+            managed_program(&dir).map(|program| ToolCopy { version, program })
+        })
         .collect()
 }
 

@@ -107,7 +107,7 @@ pub struct Text {
     // Search modes
     pub search_best_all: &'static str,
     pub search_ytm_songs: &'static str,
-    pub search_ytm_albums: &'static str,
+    pub search_ytm_albums_ytdlp: &'static str,
     pub search_youtube: &'static str,
     pub search_soundcloud: &'static str,
     pub search_library: &'static str,
@@ -184,7 +184,7 @@ pub struct Text {
     pub toast_found_tracks_library: &'static str,
     pub toast_found_albums: &'static str,
     pub toast_scan_done: &'static str,
-    pub toast_scan_errors: &'static str,
+    pub errors_word: &'static str,
     pub toast_imported: &'static str,
     pub toast_imported_skipped: &'static str,
     pub toast_repeat: &'static str,

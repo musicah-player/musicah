@@ -2,11 +2,11 @@
 
 use crate::i18n;
 use crate::library::Library;
-use crate::tui::state::{AppState, MainView, NavItem, Overlay, Pane, TrackRow, UndoAction};
-use crate::tui::views::{
+use crate::tui::library_views::{
     load_favorites_view, playlist_is_visible, playlist_title, refresh_playlist_view,
     reload_playlists,
 };
+use crate::tui::state::{AppState, MainView, NavItem, Overlay, Pane, TrackRow, UndoAction};
 use crate::types::TrackInfo;
 
 /// Opens the rename modal for the highlighted playlist in Library or the

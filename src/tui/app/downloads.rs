@@ -3,8 +3,8 @@
 use crate::logging;
 use crate::tools::ToolEvent;
 use crate::tui::FAILURE_TOAST_DURATION;
-use crate::tui::downloader::DownloadEvent;
-use crate::tui::views::refresh_local_files_view;
+use crate::tui::download_pool::DownloadEvent;
+use crate::tui::library_views::refresh_local_files_view;
 
 use super::App;
 
@@ -63,7 +63,7 @@ impl App {
         } else {
             format!(
                 "{}: {done}/{total} ({failed} {})",
-                t.toast_download_done_many, t.toast_scan_errors
+                t.toast_download_done_many, t.errors_word
             )
         };
         self.state.set_toast(msg);

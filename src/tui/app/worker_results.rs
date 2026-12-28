@@ -8,11 +8,13 @@ use crate::library::{AlbumInfo, Library};
 use crate::logging;
 use crate::track_details::TrackDetails;
 use crate::tui::actions;
+use crate::tui::library_views::{
+    self, refresh_local_files_view, reload_downloaded_refs, reload_playlists,
+};
 use crate::tui::state::{
     ActivityKind, AlbumListKind, AlbumSummary, ArtistListKind, ArtistSection, MainView, Overlay,
     Pane, SearchMode, TrackListKind, TrackRow,
 };
-use crate::tui::views::{self, refresh_local_files_view, reload_downloaded_refs, reload_playlists};
 use crate::tui::worker::{ArtistMore, JobResult, NotFoundKind, Reply};
 use crate::types::{MediaRequest, TrackInfo, TrackRef};
 
@@ -85,7 +87,11 @@ impl App {
                 reload_playlists(&self.library, &mut self.state);
                 let playlist = self.state.playlists.iter().find(|p| p.id == id).cloned();
                 if awaited && let Some(playlist) = playlist {
-                    let _ = views::open_playlist_view(&self.library, &mut self.state, &playlist);
+                    let _ = library_views::open_playlist_view(
+                        &self.library,
+                        &mut self.state,
+                        &playlist,
+                    );
                     self.state.pane = Pane::Main;
                 }
                 let msg = format!(
@@ -286,13 +292,13 @@ impl App {
         let t = self.text();
         reload_downloaded_refs(&self.library, &mut self.state);
         if awaited {
-            views::load_local_files_view(&self.library, &mut self.state);
+            library_views::load_local_files_view(&self.library, &mut self.state);
         } else {
             refresh_local_files_view(&self.library, &mut self.state);
         }
         let mut msg = format!("{}: {tracks}", t.toast_scan_done);
         if errors > 0 {
-            msg.push_str(&format!(" ({errors} {})", t.toast_scan_errors));
+            msg.push_str(&format!(" ({errors} {})", t.errors_word));
         }
         self.state.set_toast(msg);
     }

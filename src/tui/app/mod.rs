@@ -30,8 +30,9 @@ use crate::types::{TrackInfo, TrackRef};
 
 use super::FAILURE_TOAST_DURATION;
 use super::actions::KeyCtx;
-use super::downloader::Downloader;
+use super::download_pool::Downloader;
 use super::keys::handle_key;
+use super::library_views::refresh_library_views;
 use super::play_control::{FailureOutcome, PlayControl};
 use super::playback::{
     apply_failure_outcome, attach_stored_gain, clamp_seek, resolve_local_override, start_track,
@@ -41,7 +42,6 @@ use super::resume::QueueSaver;
 use super::session::SessionState;
 use super::state::{AppState, Overlay, PreviewTarget};
 use super::ui::{self, CoverProtocols, MeterState};
-use super::views::refresh_library_views;
 use super::worker::{Job, Worker};
 
 const ACTIVE_TICK_RATE: Duration = Duration::from_millis(50);
