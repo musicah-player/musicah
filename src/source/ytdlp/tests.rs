@@ -1,0 +1,564 @@
+use std::path::Path;
+use std::time::Duration;
+
+use super::parse::{extract_expire_timestamp, parse_resolved_json, parse_search_json};
+use super::process::classify_failure;
+use super::*;
+use crate::Error;
+use crate::types::{GainInfo, HttpStream, MediaInput, SourceKind, TrackRef};
+
+const YOUTUBE_WITH_OPUS: &str = r#"
+    {
+      "id": "dQw4w9WgXcQ",
+      "title": "Never Gonna Give You Up",
+      "track": "Never Gonna Give You Up",
+      "artist": "Rick Astley",
+      "album": "Whenever You Need Somebody",
+      "duration": 213,
+      "thumbnail": "https://i.ytimg.com/vi/dQw4w9WgXcQ/maxresdefault.jpg",
+      "thumbnails": [
+        {"url": "https://i.ytimg.com/vi/dQw4w9WgXcQ/default.jpg", "width": 120, "height": 90},
+        {"url": "https://i.ytimg.com/vi/dQw4w9WgXcQ/maxresdefault.jpg", "width": 1280, "height": 720}
+      ],
+      "webpage_url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+      "formats": [
+        {
+          "format_id": "251",
+          "ext": "webm",
+          "acodec": "opus",
+          "vcodec": "none",
+          "protocol": "https",
+          "abr": 130.5,
+          "filesize": 3456789,
+          "filesize_approx": 9999999,
+          "url": "https://rr1---sn-abc.googlevideo.com/videoplayback?expire=1797100000&foo=1",
+          "http_headers": {
+            "User-Agent": "Mozilla/5.0",
+            "Accept": "*/*"
+          }
+        },
+        {
+          "format_id": "140",
+          "ext": "m4a",
+          "acodec": "mp4a.40.2",
+          "vcodec": "none",
+          "protocol": "https",
+          "abr": 128.0,
+          "filesize": 3000000,
+          "url": "https://rr1---sn-abc.googlevideo.com/videoplayback?expire=1797100000&foo=2",
+          "http_headers": {"User-Agent": "Mozilla/5.0"}
+        },
+        {
+          "format_id": "18",
+          "ext": "mp4",
+          "acodec": "mp4a.40.2",
+          "vcodec": "avc1.42001E",
+          "protocol": "https",
+          "abr": 96.0,
+          "url": "https://rr1---sn-abc.googlevideo.com/videoplayback?expire=1797100000&foo=3"
+        }
+      ]
+    }
+    "#;
+
+const YOUTUBE_WITHOUT_OPUS: &str = r#"
+    {
+      "id": "aaaaaaaaaaa",
+      "title": "Only AAC",
+      "duration": 100,
+      "webpage_url": "https://www.youtube.com/watch?v=aaaaaaaaaaa",
+      "formats": [
+        {
+          "format_id": "140",
+          "ext": "m4a",
+          "acodec": "mp4a.40.2",
+          "vcodec": "none",
+          "protocol": "https",
+          "abr": 128.0,
+          "filesize": 2000000,
+          "url": "https://rr1---sn-abc.googlevideo.com/videoplayback?expire=1797100001"
+        },
+        {
+          "format_id": "18",
+          "ext": "mp4",
+          "acodec": "mp4a.40.2",
+          "vcodec": "avc1.42001E",
+          "protocol": "https",
+          "abr": 96.0,
+          "url": "https://rr1---sn-abc.googlevideo.com/videoplayback?expire=1797100001"
+        }
+      ]
+    }
+    "#;
+
+const SOUNDCLOUD_PROGRESSIVE_AND_HLS: &str = r#"
+    {
+      "id": "123456",
+      "title": "Underground Track",
+      "uploader": "Some Artist",
+      "duration": 180.5,
+      "webpage_url": "https://soundcloud.com/some-artist/underground-track",
+      "formats": [
+        {
+          "format_id": "hls_mp3",
+          "ext": "mp3",
+          "acodec": "mp3",
+          "vcodec": "none",
+          "protocol": "m3u8_native",
+          "url": "https://cf-media.sndcdn.com/abc/playlist.m3u8"
+        },
+        {
+          "format_id": "http_mp3",
+          "ext": "mp3",
+          "acodec": "mp3",
+          "vcodec": "none",
+          "protocol": "https",
+          "filesize": 4321000,
+          "url": "https://cf-media.sndcdn.com/abc/stream.mp3",
+          "http_headers": {"User-Agent": "Mozilla/5.0"}
+        }
+      ]
+    }
+    "#;
+
+const HLS_ONLY: &str = r#"
+    {
+      "id": "hls-only",
+      "title": "HLS Only",
+      "webpage_url": "https://soundcloud.com/some-artist/hls-only",
+      "url": "https://cf-media.sndcdn.com/abc/playlist.m3u8?foo=1",
+      "ext": "mp3",
+      "protocol": "m3u8_native",
+      "http_headers": {},
+      "formats": [
+        {
+          "format_id": "hls_mp3",
+          "ext": "mp3",
+          "acodec": "mp3",
+          "vcodec": "none",
+          "protocol": "m3u8_native",
+          "url": "https://cf-media.sndcdn.com/abc/playlist.m3u8"
+        }
+      ]
+    }
+    "#;
+
+const YOUTUBE_SEARCH: &str = r#"
+    {
+      "_type": "playlist",
+      "entries": [
+        {
+          "_type": "url",
+          "id": "dQw4w9WgXcQ",
+          "title": "First Result",
+          "duration": 213,
+          "uploader": "Artist A",
+          "thumbnails": [
+            {"url": "https://i.ytimg.com/vi/dQw4w9WgXcQ/default.jpg", "width": 120, "height": 90}
+          ]
+        },
+        {
+          "_type": "url",
+          "id": "aaaaaaaaaaa",
+          "webpage_url": "https://www.youtube.com/watch?v=aaaaaaaaaaa",
+          "duration": null
+        },
+        {
+          "_type": "url",
+          "title": "No identifier"
+        }
+      ]
+    }
+    "#;
+
+const SOUNDCLOUD_SEARCH: &str = r#"
+    {
+      "_type": "playlist",
+      "entries": [
+        {
+          "id": "1",
+          "title": "SC First",
+          "webpage_url": "https://soundcloud.com/artist/sc-first",
+          "url": "https://api.soundcloud.com/tracks/1",
+          "duration": 200.0,
+          "uploader": "SC Artist"
+        },
+        {
+          "id": "2",
+          "webpage_url": "https://soundcloud.com/artist/no-title",
+          "url": "https://api.soundcloud.com/tracks/2"
+        },
+        {
+          "id": "3",
+          "title": "Only API URL",
+          "url": "https://api.soundcloud.com/tracks/3"
+        },
+        {
+          "id": "4",
+          "title": "No Duration",
+          "webpage_url": "https://soundcloud.com/artist/no-duration"
+        }
+      ]
+    }
+    "#;
+
+fn http(resolved: &ResolvedTrack) -> &HttpStream {
+    match &resolved.input {
+        MediaInput::Http(stream) => stream,
+        other => panic!("expected a progressive HTTP stream, got {other:?}"),
+    }
+}
+
+#[test]
+fn resolves_youtube_preferring_opus_251() {
+    let resolved = parse_resolved_json(YOUTUBE_WITH_OPUS).unwrap();
+
+    assert_eq!(
+        resolved.info.track_ref,
+        TrackRef::YouTube("dQw4w9WgXcQ".to_string())
+    );
+    assert_eq!(resolved.info.title, "Never Gonna Give You Up");
+    assert_eq!(resolved.info.artist.as_deref(), Some("Rick Astley"));
+    assert_eq!(
+        resolved.info.album.as_deref(),
+        Some("Whenever You Need Somebody")
+    );
+    assert_eq!(resolved.info.duration, Some(Duration::from_secs(213)));
+    assert_eq!(
+        resolved.info.cover.as_deref(),
+        Some("https://i.ytimg.com/vi/dQw4w9WgXcQ/maxresdefault.jpg")
+    );
+    assert_eq!(resolved.info.gain, GainInfo::default());
+
+    assert_eq!(http(&resolved).container_hint.as_deref(), Some("webm"));
+    assert_eq!(http(&resolved).content_length, Some(3_456_789));
+    assert_eq!(http(&resolved).expires_at, Some(1_797_100_000));
+    assert_eq!(
+        http(&resolved).headers,
+        vec![
+            ("Accept".to_string(), "*/*".to_string()),
+            ("User-Agent".to_string(), "Mozilla/5.0".to_string()),
+        ]
+    );
+    assert!(http(&resolved).url.contains("expire=1797100000"));
+}
+
+#[test]
+fn falls_back_to_aac_140_without_opus() {
+    let resolved = parse_resolved_json(YOUTUBE_WITHOUT_OPUS).unwrap();
+
+    assert_eq!(http(&resolved).container_hint.as_deref(), Some("m4a"));
+    assert_eq!(http(&resolved).content_length, Some(2_000_000));
+    assert!(http(&resolved).url.contains("foo") || http(&resolved).url.contains("expire"));
+    assert_eq!(
+        resolved.info.track_ref,
+        TrackRef::YouTube("aaaaaaaaaaa".to_string())
+    );
+}
+
+#[test]
+fn soundcloud_prefers_progressive_http_over_hls() {
+    let resolved = parse_resolved_json(SOUNDCLOUD_PROGRESSIVE_AND_HLS).unwrap();
+
+    assert_eq!(
+        resolved.info.track_ref,
+        TrackRef::SoundCloud("https://soundcloud.com/some-artist/underground-track".to_string())
+    );
+    assert_eq!(
+        http(&resolved).url,
+        "https://cf-media.sndcdn.com/abc/stream.mp3"
+    );
+    assert_eq!(http(&resolved).container_hint.as_deref(), Some("mp3"));
+    assert_eq!(http(&resolved).content_length, Some(4_321_000));
+    assert_eq!(resolved.info.artist.as_deref(), Some("Some Artist"));
+    assert_eq!(resolved.info.duration, Some(Duration::from_millis(180_500)));
+}
+
+#[test]
+fn hls_only_streams_resolve_to_hls_input() {
+    let resolved = parse_resolved_json(HLS_ONLY).unwrap();
+    assert!(
+        matches!(resolved.input, MediaInput::Hls(_)),
+        "{:?}",
+        resolved.input
+    );
+}
+
+/// Real `yt-dlp -J` output for a SoundCloud track,
+/// reduced to the relevant fields, with tokens removed.
+const SOUNDCLOUD_REAL_HLS: &str = r#"{
+  "id": "1411170535",
+  "title": "Resonance - Home Bladerunner ( Bladerunner 2049 )",
+  "uploader": "Haunuva",
+  "duration": 261.247,
+  "webpage_url": "https://soundcloud.com/haunu/home-resonance-slowed-blade-runner-2049-song",
+  "extractor": "soundcloud",
+  "extractor_key": "Soundcloud",
+  "format_id": "hls_aac_96k",
+  "protocol": "m3u8_native",
+  "ext": "m4a",
+  "acodec": "mp4a.40.2",
+  "vcodec": "none",
+  "abr": 96,
+  "url": "https://playback.example/TOKEN/aac_96k/98bbb36b-0fa0-4f58-9040-af90b7b09b40/playlist.m3u8?expires=1&Policy=REDACTED",
+  "http_headers": {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/153.0.0.0 Safari/537.36",
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "en-us,en;q=0.5",
+    "Sec-Fetch-Mode": "navigate"
+  },
+  "formats": [
+    {
+      "format_id": "hls_aac_96k",
+      "protocol": "m3u8_native",
+      "ext": "m4a",
+      "acodec": "mp4a.40.2",
+      "vcodec": "none",
+      "abr": 96,
+      "url": "https://playback.example/TOKEN/aac_96k/98bbb36b-0fa0-4f58-9040-af90b7b09b40/playlist.m3u8?expires=1&Policy=REDACTED"
+    }
+  ]
+}"#;
+
+#[test]
+fn real_soundcloud_track_resolves_to_hls() {
+    let resolved = parse_resolved_json(SOUNDCLOUD_REAL_HLS).unwrap();
+    assert_eq!(
+        resolved.info.track_ref,
+        TrackRef::SoundCloud(
+            "https://soundcloud.com/haunu/home-resonance-slowed-blade-runner-2049-song".into()
+        )
+    );
+    assert_eq!(resolved.info.artist.as_deref(), Some("Haunuva"));
+    let MediaInput::Hls(stream) = &resolved.input else {
+        panic!("expected HLS: {:?}", resolved.input)
+    };
+    assert!(
+        stream
+            .url
+            .ends_with("playlist.m3u8?expires=1&Policy=REDACTED")
+    );
+    assert_eq!(stream.content_length, None);
+    assert_eq!(stream.container_hint.as_deref(), Some("m4a"));
+    assert!(stream.headers.iter().any(|(k, _)| k == "User-Agent"));
+}
+
+#[test]
+fn parses_youtube_search_without_stream_urls() {
+    let tracks = parse_search_json(YOUTUBE_SEARCH, SourceKind::YouTube).unwrap();
+
+    assert_eq!(tracks.len(), 2);
+    assert_eq!(
+        tracks[0].track_ref,
+        TrackRef::YouTube("dQw4w9WgXcQ".to_string())
+    );
+    assert_eq!(tracks[0].title, "First Result");
+    assert_eq!(tracks[0].duration, Some(Duration::from_secs(213)));
+    assert_eq!(tracks[0].artist.as_deref(), Some("Artist A"));
+    assert_eq!(
+        tracks[1].title,
+        "https://www.youtube.com/watch?v=aaaaaaaaaaa"
+    );
+    assert_eq!(tracks[1].duration, None);
+    for track in &tracks {
+        match &track.track_ref {
+            TrackRef::YouTube(id) => assert!(!id.contains("googlevideo.com")),
+            other => panic!("unexpected track reference: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn parses_soundcloud_search_with_missing_fields() {
+    let tracks = parse_search_json(SOUNDCLOUD_SEARCH, SourceKind::SoundCloud).unwrap();
+
+    assert_eq!(tracks.len(), 4);
+    assert_eq!(
+        tracks[0].track_ref,
+        TrackRef::SoundCloud("https://soundcloud.com/artist/sc-first".to_string())
+    );
+    assert_eq!(tracks[0].duration, Some(Duration::from_secs(200)));
+    assert_eq!(tracks[1].title, "https://soundcloud.com/artist/no-title");
+    assert_eq!(tracks[1].duration, None);
+    assert_eq!(
+        tracks[2].track_ref,
+        TrackRef::SoundCloud("https://api.soundcloud.com/tracks/3".to_string())
+    );
+    assert_eq!(tracks[3].duration, None);
+    for track in &tracks {
+        match &track.track_ref {
+            TrackRef::SoundCloud(url) => {
+                assert!(!url.contains("cf-media"));
+                assert!(!url.contains("googlevideo"));
+            }
+            other => panic!("unexpected track reference: {other:?}"),
+        }
+        assert!(!track.title.is_empty());
+    }
+}
+
+#[test]
+fn extracts_expire_timestamp() {
+    assert_eq!(
+        extract_expire_timestamp(
+            "https://rr1---sn-abc.googlevideo.com/videoplayback?expire=1797100000&foo=1"
+        ),
+        Some(1_797_100_000)
+    );
+    assert_eq!(
+        extract_expire_timestamp(
+            "https://rr1---sn-abc.googlevideo.com/videoplayback?foo=1&expire=1797100000"
+        ),
+        Some(1_797_100_000)
+    );
+    assert_eq!(
+        extract_expire_timestamp("https://rr1---sn-abc.googlevideo.com/videoplayback?foo=1"),
+        None
+    );
+    assert_eq!(
+        extract_expire_timestamp(
+            "https://rr1---sn-abc.googlevideo.com/videoplayback?expire=not-a-number"
+        ),
+        None
+    );
+    assert_eq!(
+        extract_expire_timestamp(
+            "https://rr1---sn-abc.googlevideo.com/videoplayback?expire=999999999999999999999999"
+        ),
+        None
+    );
+}
+
+#[test]
+fn a_missing_ytdlp_is_reported() {
+    let ytdlp = YtDlp {
+        binary: "definitely-nonexistent-ytdlp-bin".to_string(),
+        ..YtDlp::default()
+    };
+
+    let result = ytdlp.resolve_with_fallback(&TrackRef::YouTube("dQw4w9WgXcQ".to_string()), false);
+    assert!(matches!(result, Err(Error::NoYtDlp(_))));
+}
+
+#[test]
+fn retry_policy_backoff_fallback_and_classification() {
+    assert_eq!(stream_retry_backoff(1), Duration::ZERO);
+    assert!(stream_retry_backoff(2) < stream_retry_backoff(3));
+    assert!(stream_retry_backoff(3) < stream_retry_backoff(4));
+    assert!(stream_retry_backoff(4) < stream_retry_backoff(5));
+
+    // 5 attempts: primary format on 1..=3, fallback on 4..=5.
+    assert!(!use_fallback_format_for_attempt(1, 5));
+    assert!(!use_fallback_format_for_attempt(2, 5));
+    assert!(!use_fallback_format_for_attempt(3, 5));
+    assert!(use_fallback_format_for_attempt(4, 5));
+    assert!(use_fallback_format_for_attempt(5, 5));
+    assert!(!use_fallback_format_for_attempt(1, 1));
+
+    let yt = TrackRef::YouTube("dQw4w9WgXcQ".into());
+    assert_eq!(
+        target_url_and_format_with_fallback(&yt, false).unwrap().1,
+        YOUTUBE_FORMAT
+    );
+    assert_eq!(
+        target_url_and_format_with_fallback(&yt, true).unwrap().1,
+        YOUTUBE_FALLBACK_FORMAT
+    );
+}
+
+#[test]
+fn failures_have_a_kind() {
+    use crate::Error;
+    type Kind = fn(&Error) -> bool;
+    let cases: &[(&str, Kind, bool)] = &[
+        (
+            "ERROR: Signature extraction failed",
+            |e| matches!(e, Error::YtDlp(_)),
+            true,
+        ),
+        (
+            "ERROR: Requested format is not available",
+            |e| matches!(e, Error::YtDlp(_)),
+            true,
+        ),
+        (
+            "ERROR: Sign in to confirm your age",
+            |e| matches!(e, Error::AgeRestricted),
+            false,
+        ),
+        (
+            "ERROR: This track is DRM protected",
+            |e| matches!(e, Error::Protected),
+            false,
+        ),
+        (
+            "Failed to resolve 'www.youtube.com'",
+            |e| matches!(e, Error::Offline(_)),
+            true,
+        ),
+        (
+            "ERROR: Video unavailable",
+            |e| matches!(e, Error::Unavailable(_)),
+            false,
+        ),
+        (
+            "ERROR: This video is unavailable",
+            |e| matches!(e, Error::Unavailable(_)),
+            false,
+        ),
+        (
+            "ERROR: HTTP Error 429: Too Many Requests",
+            |e| matches!(e, Error::Media(_)),
+            true,
+        ),
+    ];
+    for (message, kind, retryable) in cases {
+        let error = classify_failure(message);
+        assert!(kind(&error), "{message}: {error:?}");
+        assert_eq!(error.is_retryable(), *retryable, "{message}");
+    }
+}
+
+/// Stands in for yt-dlp: writes the file of `-o` a little at a time.
+#[cfg(unix)]
+fn slow_ytdlp(dir: &Path, chunks: u32) -> YtDlp {
+    use std::os::unix::fs::PermissionsExt;
+    let script = format!(
+        r#"#!/bin/sh
+while [ $# -gt 0 ]; do
+case "$1" in
+    -o) out="${{2%.*}}.webm" ;;
+    after_move:filepath) report="$2" ;;
+esac
+shift
+done
+i=0
+while [ $i -lt {chunks} ]; do printf x >> "$out"; sleep 0.5; i=$((i + 1)); done
+echo "$out" > "$report"
+[ {chunks} -gt 0 ] || sleep 30
+"#
+    );
+    let program = dir.join("fake-yt-dlp");
+    std::fs::write(&program, script).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    YtDlp {
+        binary: program.to_string_lossy().into_owned(),
+        timeout: Duration::from_millis(1500),
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn downloads_only_time_out_when_they_stall() {
+    let dir = std::env::temp_dir().join(format!("musicah-stall-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let template = dir.join("track.%(ext)s").to_string_lossy().into_owned();
+    let track = TrackRef::YouTube("dQw4w9WgXcQ".into());
+
+    let slow = slow_ytdlp(&dir, 6).download(&track, &template, false, false, None);
+    assert_eq!(slow.unwrap().path, dir.join("track.webm"));
+
+    let stalled = slow_ytdlp(&dir, 0).download(&track, &template, false, false, None);
+    assert!(stalled.unwrap_err().to_string().contains("timed out"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
