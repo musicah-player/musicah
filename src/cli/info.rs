@@ -14,7 +14,7 @@ use crate::engine::output::{DeviceType, InterfaceType, OutputDevice, list_output
 use crate::i18n::{self, AboutText, Text, counted};
 use crate::library::{Library, LibraryStats};
 use crate::logo::{self, Logo};
-use crate::paths::{default_data_dir, default_tools_dir};
+use crate::paths::{default_library_path, default_tools_dir};
 use crate::tools::{self, Installed};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -141,7 +141,7 @@ fn gather() -> Info {
     let tools = thread::spawn(|| tools::installed(default_tools_dir()));
     let outputs = thread::spawn(list_outputs);
     let system = system_name();
-    let path = default_data_dir().join("library.db");
+    let path = default_library_path();
     // Opening creates it: do not, just to say that it is empty.
     let stats = path
         .exists()

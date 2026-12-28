@@ -1,6 +1,6 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
-use super::albums::{enqueue_tracks, toggle_album_saved, toggle_highlighted_album_saved};
+use super::albums::{enqueue_tracks, toggle_saved};
 use super::playlists::{
     confirm_rename_playlist, confirm_save_queue_as_playlist, create_playlist,
     remove_selected_playlist_entry, reorder_playlist_entry, request_delete_playlist,
@@ -168,7 +168,7 @@ fn saving_an_album_updates_view_and_library() {
         saved: false,
     };
     state.enter_album(album.clone(), vec![yt("hzRltUL5M3k", "Change")]);
-    toggle_album_saved(&mut state, &library);
+    toggle_saved(&mut state, &library);
 
     assert!(matches!(
         state.track_list_kind(),
@@ -235,7 +235,7 @@ fn b_on_album_list_saves_without_wiping_known_tracklist() {
         .unwrap();
     state.show_albums("Albums — x", AlbumListKind::Results, vec![cached.clone()]);
     state.pane = Pane::Main;
-    toggle_highlighted_album_saved(&mut state, &library);
+    toggle_saved(&mut state, &library);
 
     let (stored, tracks) = library.get_album(&cached.id).unwrap().unwrap();
     assert!(stored.saved);
@@ -258,7 +258,7 @@ fn unsaving_in_saved_albums_removes_the_row() {
         .unwrap();
     load_saved_albums_view(&library, &mut state);
     state.pane = Pane::Main;
-    toggle_highlighted_album_saved(&mut state, &library);
+    toggle_saved(&mut state, &library);
     assert_eq!(state.main_len(), 1);
     assert_eq!(library.list_saved_albums().unwrap().len(), 1);
 }
@@ -284,7 +284,7 @@ fn b_on_artist_page_album_saves_new_album() {
     state.push_view(MainView::artist(page));
     state.pane = Pane::Main;
     assert!(state.highlighted_album().is_some());
-    toggle_highlighted_album_saved(&mut state, &library);
+    toggle_saved(&mut state, &library);
     assert!(
         library
             .list_saved_albums()
@@ -427,7 +427,7 @@ fn saving_a_filtered_album_keeps_all_its_tracks() {
     state.apply_view_transform();
     assert_eq!(state.main_len(), 1);
 
-    toggle_album_saved(&mut state, &library);
+    toggle_saved(&mut state, &library);
 
     let (_, stored) = library.get_album(&album.id).unwrap().expect("album");
     assert_eq!(stored.len(), 2);

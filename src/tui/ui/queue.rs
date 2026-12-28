@@ -11,11 +11,13 @@ use ratatui::widgets::ListItem;
 use crate::i18n::Text;
 use crate::tui::state::{AppState, Pane};
 
+use crate::types::format_duration;
+
 use super::cover::{CoverProtocols, draw_preview_cover, square_rows_for_cols};
 use super::main_list::draw_empty_message;
 use super::rows::{draw_rows, selection_prefix};
 use super::style::{ACCENT, MUTED, PLAYING, SECONDARY, bold};
-use super::text::{format_mmss, text_width, truncate_chars};
+use super::text::{text_width, truncate_chars};
 use super::{draw_hrule, draw_section_header};
 
 /// Draws the right column: borderless Up Next queue on top, hairline divider,
@@ -69,7 +71,7 @@ pub(super) fn draw_queue_pane(frame: &mut Frame<'_>, area: Rect, state: &AppStat
         .filter_map(|tr| tr.duration)
         .sum();
     if !total.is_zero() && area.width >= 26 {
-        summary.push_str(&format!(" · {}", format_mmss(total)));
+        summary.push_str(&format!(" · {}", format_duration(total)));
     }
     draw_section_header(frame, heading, t.pane_queue, &summary, active);
 
@@ -96,7 +98,7 @@ pub(super) fn draw_queue_pane(frame: &mut Frame<'_>, area: Rect, state: &AppStat
             } else {
                 Style::default().fg(SECONDARY)
             };
-            let duration = track.duration.map(format_mmss).unwrap_or_default();
+            let duration = track.duration.map(format_duration).unwrap_or_default();
             let room = list_w.saturating_sub(4 + text_width(&duration) + 2);
             let title = truncate_chars(&track.title, room);
             let mut left = room.saturating_sub(text_width(&title));

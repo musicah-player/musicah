@@ -11,10 +11,10 @@ use ratatui::widgets::{List, ListItem};
 use crate::catalog::{is_lossless_local, is_soundcloud_preview};
 use crate::i18n::Text;
 use crate::library::AlbumInfo;
-use crate::types::{TrackInfo, TrackRef};
+use crate::types::{TrackInfo, TrackRef, format_duration};
 
 use super::style::{ACCENT, MUTED, PLAYING, SECONDARY, bold};
-use super::text::{format_mmss, text_width, truncate_chars};
+use super::text::{text_width, truncate_chars};
 
 /// Distinctive symbol shown on online tracks that have a verified offline copy
 /// on disk (kept as a single constant so the glyph can be swapped easily).
@@ -146,7 +146,7 @@ pub(super) fn format_track_row(
 
     let dur = track
         .duration
-        .map(format_mmss)
+        .map(format_duration)
         .unwrap_or_else(|| "--:--".to_string());
     let (badge, badge_color) = track_quality_badge(track);
     let fav_str = if is_fav { "♥ " } else { "  " };

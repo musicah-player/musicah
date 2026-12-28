@@ -21,8 +21,8 @@ use std::time::Duration;
 
 use crate::config::Config;
 use crate::library::Library;
-use crate::logging::{self, Level};
-use crate::paths::{default_config_path, default_data_dir};
+use crate::logging;
+use crate::paths::{default_config_path, default_library_path};
 
 use app::App;
 use terminal::TerminalGuard;
@@ -35,11 +35,11 @@ const KEEP_BROWSED: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 /// Runs the terminal interface until the user quits.
 pub fn run() -> ExitCode {
-    let _ = logging::init_default(Level::Info);
+    let _ = logging::init();
     logging::info("tui", "starting musicah TUI");
 
     let (config, config_error) = Config::load_or_default(&default_config_path());
-    let db_path = default_data_dir().join("library.db");
+    let db_path = default_library_path();
     let library = match Library::open(&db_path) {
         Ok(lib) => lib,
         Err(err) => {

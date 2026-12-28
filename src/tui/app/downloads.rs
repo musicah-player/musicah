@@ -10,7 +10,7 @@ use super::App;
 
 impl App {
     pub(super) fn on_download(&mut self, event: DownloadEvent) {
-        let DownloadEvent::Finished {
+        let DownloadEvent {
             origin,
             title,
             outcome,

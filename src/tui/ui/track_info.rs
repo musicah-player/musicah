@@ -9,13 +9,13 @@ use ratatui::widgets::{Clear, Paragraph, Wrap};
 use crate::engine::Status;
 use crate::i18n::Text;
 use crate::track_details::TrackDetails;
-use crate::types::{GainOrigin, TrackInfo, TrackRef};
+use crate::types::{GainOrigin, TrackInfo, TrackRef, format_duration};
 
 use super::cover::{CoverProtocols, render_square_cover, square_area_in};
 use super::modals::{centered_rect, modal_block};
 use super::rows::track_quality_badge;
 use super::style::{ACCENT, MUTED, SECONDARY, bold};
-use super::text::{format_bytes, format_count, format_mmss, source_badge, truncate_chars};
+use super::text::{format_bytes, format_count, source_badge, truncate_chars};
 
 pub(super) struct TrackInfoModalView<'a> {
     pub(super) track: &'a TrackInfo,
@@ -103,7 +103,7 @@ fn build_cover_caption_lines(view: &TrackInfoModalView<'_>) -> Vec<Line<'static>
     let dur = view
         .track
         .duration
-        .map(format_mmss)
+        .map(format_duration)
         .unwrap_or_else(|| "--:--".to_string());
     let bottom = Line::styled(
         format!("{dur} · {} {}", view.play_count, t.info_plays),
@@ -133,7 +133,7 @@ fn build_track_info_lines(view: &TrackInfoModalView<'_>) -> Vec<Line<'static>> {
         push_kv(&mut lines, t.info_field_year, date);
     }
     if let Some(dur) = tr.duration {
-        push_kv(&mut lines, t.info_field_duration, &format_mmss(dur));
+        push_kv(&mut lines, t.info_field_duration, &format_duration(dur));
     }
     push_kv(
         &mut lines,

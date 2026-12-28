@@ -1,15 +1,22 @@
 //! Actions on playlists.
 
 use std::collections::HashSet;
+use std::path::Path;
 
 use crate::i18n;
-use crate::library::Library;
+use crate::library::{Library, PlaylistSummary};
+use crate::paths::expand_tilde;
 use crate::tui::library_views::{
-    load_favorites_view, playlist_is_visible, playlist_title, refresh_playlist_view,
+    load_favorites_view, playlist_is_visible, playlist_title, refresh_current_view,
     reload_playlists,
 };
-use crate::tui::state::{AppState, MainView, NavItem, Overlay, Pane, TrackRow, UndoAction};
+use crate::tui::state::{
+    ActivityKind, AppState, MainView, NavItem, Overlay, Pane, TrackRow, UndoAction,
+};
+use crate::tui::worker::Job;
 use crate::types::TrackInfo;
+
+use super::KeyCtx;
 
 /// Opens the rename modal for the highlighted playlist in Library or the
 /// playlist currently displayed in Main.
@@ -72,14 +79,14 @@ pub(in crate::tui) fn reorder_playlist_entry(
     };
     match library.move_playlist_position(pid, from_pos, to_pos) {
         Ok(true) => {
-            if let Err(err) = refresh_playlist_view(library, state) {
-                state.set_toast(format!("{}: {err}", t.toast_db_error));
+            if let Err(err) = refresh_current_view(library, state) {
+                state.show_db_error(&err);
             } else {
                 state.main_selected = to.min(state.main_len().saturating_sub(1));
             }
         }
         Ok(false) => {}
-        Err(err) => state.set_toast(format!("{}: {err}", t.toast_db_error)),
+        Err(err) => state.show_db_error(&err),
     }
 }
 
@@ -112,7 +119,7 @@ pub(in crate::tui) fn confirm_delete_playlist(
             }
             state.set_toast(format!("{}: {name}", t.toast_playlist_deleted));
         }
-        Err(err) => state.set_toast(format!("{}: {err}", t.toast_db_error)),
+        Err(err) => state.show_db_error(&err),
     }
 }
 
@@ -135,8 +142,8 @@ pub(in crate::tui) fn remove_selected_playlist_entry(state: &mut AppState, libra
     match library.remove_playlist_entry(pid, position, &info.track_ref) {
         Ok(true) => {
             reload_playlists(library, state);
-            if let Err(err) = refresh_playlist_view(library, state) {
-                state.set_toast(format!("{}: {err}", t.toast_db_error));
+            if let Err(err) = refresh_current_view(library, state) {
+                state.show_db_error(&err);
                 return;
             }
             let msg = format!(
@@ -151,7 +158,7 @@ pub(in crate::tui) fn remove_selected_playlist_entry(state: &mut AppState, libra
             state.set_toast(msg);
         }
         Ok(false) => {}
-        Err(err) => state.set_toast(format!("{}: {err}", t.toast_db_error)),
+        Err(err) => state.show_db_error(&err),
     }
 }
 
@@ -171,7 +178,7 @@ pub(in crate::tui) fn create_playlist(
         });
     reload_playlists(library, state);
     let msg = match (created, first_track) {
-        (Err(err), _) => format!("{}: {err}", t.toast_db_error),
+        (Err(err), _) => return state.show_db_error(&err),
         (Ok(()), Some(track)) => {
             format!("{} \"{name}\": {}", t.toast_added_to_playlist, track.title)
         }
@@ -194,7 +201,7 @@ pub(in crate::tui) fn confirm_rename_playlist(
             state.set_toast(format!("{}: {new_name}", t.toast_playlist_renamed));
         }
         Ok(false) => {}
-        Err(err) => state.set_toast(format!("{}: {err}", t.toast_db_error)),
+        Err(err) => state.show_db_error(&err),
     }
 }
 
@@ -208,25 +215,51 @@ pub(in crate::tui) fn confirm_save_queue_as_playlist(
         state.set_toast(t.toast_queue_empty);
         return;
     }
-    match library.create_playlist(name) {
-        Ok(pid) => {
-            let items: Vec<TrackInfo> = state.queue.items().to_vec();
-            let count = items.len();
-            for tr in &items {
-                if let Err(err) = library.add_track_to_playlist(pid, tr) {
-                    state.set_toast(format!("{}: {err}", t.toast_db_error));
-                    return;
-                }
-            }
+    match library.import_playlist(name, state.queue.items(), &HashSet::new()) {
+        Ok(_) => {
             reload_playlists(library, state);
             state.set_toast(format!(
                 "{}: \"{name}\" ({})",
                 t.toast_queue_saved,
-                t.tracks(count)
+                t.tracks(state.queue.len())
             ));
         }
-        Err(err) => state.set_toast(format!("{}: {err}", t.toast_db_error)),
+        Err(err) => state.show_db_error(&err),
     }
+}
+
+/// Reads a playlist file in the background.
+pub(in crate::tui) fn import_playlist(state: &mut AppState, ctx: &mut KeyCtx<'_>, path: &str) {
+    let t = i18n::text(state.language);
+    let message = format!("{} {path}…", t.busy_importing);
+    let job = Job::ImportPlaylist {
+        path: expand_tilde(Path::new(path)),
+        default_source: ctx.config.default_source,
+    };
+    ctx.start_job(state, ActivityKind::Library, message, job);
+}
+
+/// Appends a track to a playlist. `again` when it is already there.
+pub(in crate::tui) fn add_to_playlist(
+    state: &mut AppState,
+    library: &Library,
+    playlist: &PlaylistSummary,
+    track: &TrackInfo,
+    again: bool,
+) {
+    let t = i18n::text(state.language);
+    if let Err(err) = library.add_track_to_playlist(playlist.id, track) {
+        return state.show_db_error(&err);
+    }
+    reload_playlists(library, state);
+    if state.current_playlist_id() == Some(playlist.id) {
+        let _ = refresh_current_view(library, state);
+    }
+    let mut message = format!("{} \"{}\"", t.toast_added_to_playlist, playlist.name);
+    if again {
+        message.push_str(&format!(" {}", t.toast_added_duplicate_suffix));
+    }
+    state.set_toast(format!("{message}: {}", track.title));
 }
 
 /// Lets the user choose a playlist for the selected track.

@@ -227,6 +227,11 @@ impl AppState {
         self.toast_until = Some(Instant::now() + duration);
     }
 
+    pub fn show_db_error(&mut self, err: &crate::Error) {
+        let t = i18n::text(self.language);
+        self.set_toast(format!("{}: {err}", t.toast_db_error));
+    }
+
     /// Hides the toast when its time is over.
     pub fn expire_toast(&mut self, now: Instant) {
         if self.toast_until.is_some_and(|until| now >= until) {

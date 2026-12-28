@@ -1,23 +1,21 @@
 //! Keys while a window is open.
 
-use std::path::PathBuf;
+use std::mem;
 
 use crossterm::event::{KeyCode, KeyEvent};
 
 use crate::i18n;
 use crate::library::Library;
-use crate::tui::library_views::{refresh_playlist_view, reload_playlists};
-use crate::tui::state::{ActivityKind, AppState, Overlay};
-use crate::tui::worker::Job;
+use crate::tui::state::{AppState, Overlay};
+use crate::types::TrackInfo;
 
 use super::types_text;
 use crate::tui::actions::{
-    KeyCtx, confirm_delete_playlist, confirm_rename_playlist, confirm_save_queue_as_playlist,
-    create_playlist, run_search,
+    KeyCtx, add_to_playlist, confirm_delete_playlist, confirm_rename_playlist,
+    confirm_save_queue_as_playlist, create_playlist, import_playlist, run_search,
 };
 
 pub(super) fn handle_overlay_key(key: KeyEvent, state: &mut AppState, ctx: &mut KeyCtx<'_>) {
-    let t = i18n::text(state.language);
     let library = ctx.library;
     if !types_text(key) {
         return;
@@ -54,56 +52,21 @@ pub(super) fn handle_overlay_key(key: KeyEvent, state: &mut AppState, ctx: &mut 
                 state.overlay = Overlay::None;
                 state.remember_search(&q);
                 if !q.is_empty() {
-                    run_search(state, library, ctx.worker, q, selected_mode);
+                    run_search(state, ctx, q, selected_mode);
                 }
             }
             _ => {}
         },
-        Overlay::NewPlaylist { name, add_track } => match key.code {
+        Overlay::NewPlaylist { name: text, .. }
+        | Overlay::RenamePlaylist { name: text, .. }
+        | Overlay::SaveQueueAsPlaylist { name: text }
+        | Overlay::ImportPlaylist { path: text } => match key.code {
             KeyCode::Esc => state.overlay = Overlay::None,
             KeyCode::Backspace => {
-                name.pop();
+                text.pop();
             }
-            KeyCode::Char(c) => name.push(c),
-            KeyCode::Enter => {
-                let clean = name.trim().to_string();
-                let add_track = add_track.take();
-                state.overlay = Overlay::None;
-                if !clean.is_empty() {
-                    create_playlist(state, library, &clean, add_track.as_deref());
-                }
-            }
-            _ => {}
-        },
-        Overlay::RenamePlaylist { id, name } => match key.code {
-            KeyCode::Esc => state.overlay = Overlay::None,
-            KeyCode::Backspace => {
-                name.pop();
-            }
-            KeyCode::Char(c) => name.push(c),
-            KeyCode::Enter => {
-                let pid = *id;
-                let clean = name.trim().to_string();
-                state.overlay = Overlay::None;
-                if !clean.is_empty() {
-                    confirm_rename_playlist(state, library, pid, &clean);
-                }
-            }
-            _ => {}
-        },
-        Overlay::SaveQueueAsPlaylist { name } => match key.code {
-            KeyCode::Esc => state.overlay = Overlay::None,
-            KeyCode::Backspace => {
-                name.pop();
-            }
-            KeyCode::Char(c) => name.push(c),
-            KeyCode::Enter => {
-                let clean = name.trim().to_string();
-                state.overlay = Overlay::None;
-                if !clean.is_empty() {
-                    confirm_save_queue_as_playlist(state, library, &clean);
-                }
-            }
+            KeyCode::Char(c) => text.push(c),
+            KeyCode::Enter => submit_text(state, ctx),
             _ => {}
         },
         Overlay::FilterList { query, previous } => match key.code {
@@ -129,36 +92,6 @@ pub(super) fn handle_overlay_key(key: KeyEvent, state: &mut AppState, ctx: &mut 
             }
             _ => {}
         },
-        Overlay::ImportPlaylist { path } => match key.code {
-            KeyCode::Esc => state.overlay = Overlay::None,
-            KeyCode::Backspace => {
-                path.pop();
-            }
-            KeyCode::Char(c) => path.push(c),
-            KeyCode::Enter => {
-                let raw = path.trim().to_string();
-                state.overlay = Overlay::None;
-                if !raw.is_empty() {
-                    let expanded = if let Some(rest) = raw.strip_prefix("~/")
-                        && let Some(home) = crate::paths::home_dir()
-                    {
-                        home.join(rest)
-                    } else {
-                        PathBuf::from(&raw)
-                    };
-                    let message = format!("{} {raw}…", t.busy_importing);
-                    let activity = state.begin_activity(ActivityKind::Library, message);
-                    ctx.worker.send_for(
-                        activity,
-                        Job::ImportPlaylist {
-                            path: expanded,
-                            default_source: ctx.config.default_source,
-                        },
-                    );
-                }
-            }
-            _ => {}
-        },
         Overlay::AddToPlaylist {
             track,
             selected,
@@ -169,57 +102,19 @@ pub(super) fn handle_overlay_key(key: KeyEvent, state: &mut AppState, ctx: &mut 
             KeyCode::Char('j') | KeyCode::Down => {
                 *selected = (*selected + 1).min(state.playlists.len());
             }
-            KeyCode::Char('n') => {
-                state.overlay = Overlay::NewPlaylist {
-                    name: String::new(),
-                    add_track: Some(track.clone()),
-                };
-            }
-            KeyCode::Enter if *selected >= state.playlists.len() => {
-                state.overlay = Overlay::NewPlaylist {
-                    name: String::new(),
-                    add_track: Some(track.clone()),
-                };
-            }
+            KeyCode::Char('n') => state.overlay = new_playlist_for(track),
             KeyCode::Char('k') | KeyCode::Up => {
                 *selected = selected.saturating_sub(1);
             }
-            KeyCode::Enter => {
-                let chosen = state.playlists.get(*selected).cloned();
-                let track = (**track).clone();
-                let was_dup = chosen
-                    .as_ref()
-                    .is_some_and(|pl| existing_playlists.contains(&pl.id));
-                state.overlay = Overlay::None;
-                if let Some(pl) = chosen {
-                    match library.add_track_to_playlist(pl.id, &track) {
-                        Ok(()) => {
-                            reload_playlists(library, state);
-                            if state.current_playlist_id() == Some(pl.id) {
-                                let _ = refresh_playlist_view(library, state);
-                            }
-                            let msg = if was_dup {
-                                format!(
-                                    "{} \"{}\" {}: {}",
-                                    t.toast_added_to_playlist,
-                                    pl.name,
-                                    t.toast_added_duplicate_suffix,
-                                    track.title
-                                )
-                            } else {
-                                format!(
-                                    "{} \"{}\": {}",
-                                    t.toast_added_to_playlist, pl.name, track.title
-                                )
-                            };
-                            state.set_toast(msg);
-                        }
-                        Err(err) => {
-                            state.set_toast(format!("{}: {err}", t.toast_db_error));
-                        }
-                    }
+            KeyCode::Enter => match state.playlists.get(*selected).cloned() {
+                Some(playlist) => {
+                    let again = existing_playlists.contains(&playlist.id);
+                    let track = track.clone();
+                    state.overlay = Overlay::None;
+                    add_to_playlist(state, library, &playlist, &track, again);
                 }
-            }
+                None => state.overlay = new_playlist_for(track),
+            },
             _ => {}
         },
         Overlay::TrackInfo { scroll, .. } => match key.code {
@@ -254,6 +149,33 @@ pub(super) fn handle_overlay_key(key: KeyEvent, state: &mut AppState, ctx: &mut 
                 _ => {}
             }
         }
+    }
+}
+
+fn new_playlist_for(track: &TrackInfo) -> Overlay {
+    Overlay::NewPlaylist {
+        name: String::new(),
+        add_track: Some(Box::new(track.clone())),
+    }
+}
+
+/// Enter in a window that asks for one line of text. Blank changes nothing.
+fn submit_text(state: &mut AppState, ctx: &mut KeyCtx<'_>) {
+    let library = ctx.library;
+    match mem::take(&mut state.overlay) {
+        Overlay::NewPlaylist { name, add_track } if !name.trim().is_empty() => {
+            create_playlist(state, library, name.trim(), add_track.as_deref());
+        }
+        Overlay::RenamePlaylist { id, name } if !name.trim().is_empty() => {
+            confirm_rename_playlist(state, library, id, name.trim());
+        }
+        Overlay::SaveQueueAsPlaylist { name } if !name.trim().is_empty() => {
+            confirm_save_queue_as_playlist(state, library, name.trim());
+        }
+        Overlay::ImportPlaylist { path } if !path.trim().is_empty() => {
+            import_playlist(state, ctx, path.trim());
+        }
+        _ => {}
     }
 }
 

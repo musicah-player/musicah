@@ -2,7 +2,6 @@
 
 use crate::i18n;
 use crate::library::{AlbumInfo, Library};
-use crate::tui::playback::start_track;
 use crate::tui::state::{
     ActivityKind, AlbumListKind, AppState, ArtistEntry, MainView, TrackListKind,
 };
@@ -10,39 +9,6 @@ use crate::tui::worker::Job;
 use crate::types::TrackInfo;
 
 use super::KeyCtx;
-
-/// `b` on an album tracklist: save / unsave the album.
-pub(in crate::tui) fn toggle_album_saved(state: &mut AppState, library: &Library) {
-    let t = i18n::text(state.language);
-    let MainView::TrackList {
-        kind: TrackListKind::Album(album),
-        all_rows,
-        ..
-    } = &mut state.main_view
-    else {
-        return;
-    };
-    let new_saved = !album.saved;
-    let tracks: Vec<TrackInfo> = all_rows.iter().map(|r| r.info.clone()).collect();
-    let mut updated = album.clone();
-    updated.saved = new_saved;
-    let result = library
-        .upsert_album(&updated, &tracks)
-        .and_then(|()| library.set_album_saved(&updated.id, new_saved).map(|_| ()));
-    match result {
-        Ok(()) => {
-            album.saved = new_saved;
-            let prefix = if new_saved {
-                t.toast_saved_album
-            } else {
-                t.toast_removed_album
-            };
-            let msg = format!("{prefix}: {}", updated.title);
-            state.set_toast(msg);
-        }
-        Err(err) => state.set_toast(format!("{}: {err}", t.toast_db_error)),
-    }
-}
 
 /// Opens an album's tracklist: from memory or the library if known, else
 /// fetched in the background (`JobResult::AlbumFetched`).
@@ -55,9 +21,8 @@ pub(super) fn open_album(state: &mut AppState, ctx: &mut KeyCtx<'_>, info: Album
         state.enter_album(album, tracks);
     } else {
         let message = format!("{} {}…", t.busy_opening_album, info.title);
-        let activity = state.begin_activity(ActivityKind::Page, message);
-        ctx.worker
-            .send_for(activity, Job::FetchAlbum { browse_id: info.id });
+        let job = Job::FetchAlbum { browse_id: info.id };
+        ctx.start_job(state, ActivityKind::Page, message, job);
     }
 }
 
@@ -120,7 +85,7 @@ pub(in crate::tui) fn enqueue_album(
             if shuffle_play {
                 if let Some(first) = state.replace_queue_shuffled(tracks) {
                     state.set_toast(format!("{}: {}", t.toast_shuffle_playing, info.title));
-                    start_track(ctx.library, ctx.worker, state, ctx.play_ctrl, first);
+                    ctx.start_track(state, first);
                 }
             } else {
                 enqueue_tracks(state, tracks, play_next);
@@ -134,46 +99,52 @@ pub(in crate::tui) fn enqueue_album(
             } else {
                 ActivityKind::Background
             };
-            let activity = state.begin_activity(kind, message);
-            ctx.worker.send_for(
-                activity,
-                Job::FetchAlbumForQueue {
-                    album: info,
-                    play_next,
-                    shuffle_play,
-                },
-            );
+            let job = Job::FetchAlbumForQueue {
+                album: info,
+                play_next,
+                shuffle_play,
+            };
+            ctx.start_job(state, kind, message, job);
         }
     }
 }
 
-/// `b` on an album row (album list or artist page): save / unsave it.
-pub(in crate::tui) fn toggle_highlighted_album_saved(state: &mut AppState, library: &Library) {
+/// `b`: saves the highlighted album, or the one that is open; or removes it.
+pub(in crate::tui) fn toggle_saved(state: &mut AppState, library: &Library) {
     let t = i18n::text(state.language);
-    let Some(info) = state.highlighted_album().cloned() else {
-        return;
+    let (mut album, tracks) = match (state.highlighted_album(), &state.main_view) {
+        (Some(album), _) => (album.clone(), Vec::new()),
+        (
+            None,
+            MainView::TrackList {
+                kind: TrackListKind::Album(album),
+                all_rows,
+                ..
+            },
+        ) => {
+            let tracks = all_rows.iter().map(|row| row.info.clone()).collect();
+            (album.clone(), tracks)
+        }
+        _ => return,
     };
-    let stored = library.get_album(&info.id).ok().flatten();
-    let currently_saved = stored.as_ref().map_or(info.saved, |(a, _)| a.saved);
-    let new_saved = !currently_saved;
-    let result = if stored.is_some() {
-        library.set_album_saved(&info.id, new_saved).map(|_| ())
-    } else {
-        let mut album = info.clone();
-        album.saved = new_saved;
-        library.upsert_album(&album, &[])
+    let stored = library.get_album(&album.id).ok().flatten();
+    album.saved = !stored
+        .as_ref()
+        .map_or(album.saved, |(stored, _)| stored.saved);
+    let result = match stored {
+        Some(_) => library.set_album_saved(&album.id, album.saved).map(drop),
+        None => library.upsert_album(&album, &tracks),
     };
     if let Err(err) = result {
-        state.set_toast(format!("{}: {err}", t.toast_db_error));
-        return;
+        return state.show_db_error(&err);
     }
-    mark_album_saved(state, &info.id, new_saved);
-    let prefix = if new_saved {
+    mark_album_saved(state, &album.id, album.saved);
+    let prefix = if album.saved {
         t.toast_saved_album
     } else {
         t.toast_removed_album
     };
-    state.set_toast(format!("{prefix}: {}", info.title));
+    state.set_toast(format!("{prefix}: {}", album.title));
 }
 
 /// Updates the saved flag of an album everywhere it is shown; un-saving in
@@ -198,6 +169,10 @@ fn mark_album_saved(state: &mut AppState, album_id: &str, saved: bool) {
                 }
             }
         }
+        MainView::TrackList {
+            kind: TrackListKind::Album(album),
+            ..
+        } if album.id == album_id => album.saved = saved,
         MainView::Artist { page, entries, .. } => {
             for a in page
                 .albums
@@ -216,14 +191,5 @@ fn mark_album_saved(state: &mut AppState, album_id: &str, saved: bool) {
             }
         }
         _ => {}
-    }
-}
-
-/// Saves the highlighted album, or the one that is open; or removes it.
-pub(in crate::tui) fn toggle_saved(state: &mut AppState, library: &Library) {
-    if state.highlighted_album().is_some() {
-        toggle_highlighted_album_saved(state, library);
-    } else {
-        toggle_album_saved(state, library);
     }
 }

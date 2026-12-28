@@ -11,10 +11,10 @@ use ratatui::widgets::Paragraph;
 use crate::engine::{PlaybackState, Status};
 use crate::i18n::Text;
 use crate::tui::state::AppState;
-use crate::types::TrackInfo;
+use crate::types::{TrackInfo, format_duration};
 
 use super::style::{ACCENT, MUTED, NOTICE, SECONDARY, bold};
-use super::text::{format_mmss, source_badge, text_width, truncate_chars};
+use super::text::{source_badge, text_width, truncate_chars};
 
 pub(super) fn draw_now_playing(
     frame: &mut Frame<'_>,
@@ -52,10 +52,10 @@ pub(super) fn draw_now_playing(
 
     let time_str = format!(
         "{} / {}",
-        format_mmss(status.position),
+        format_duration(status.position),
         status
             .duration
-            .map_or_else(|| "--:--".to_string(), format_mmss)
+            .map_or_else(|| "--:--".to_string(), format_duration)
     );
 
     let (row1, row2) = match &status.track {

@@ -2,8 +2,7 @@
 
 use crate::i18n;
 use crate::library::Library;
-use crate::tui::library_views::{refresh_playlist_view, reload_playlists};
-use crate::tui::playback::start_track;
+use crate::tui::library_views::{refresh_current_view, reload_playlists};
 use crate::tui::state::{AppState, NavItem, Overlay, Pane, UndoAction};
 use crate::types::TrackInfo;
 
@@ -25,10 +24,10 @@ pub(in crate::tui) fn shuffle_play_selection(state: &mut AppState, ctx: &mut Key
                     let infos: Vec<TrackInfo> = tracks.into_iter().map(|tr| tr.info).collect();
                     if let Some(first) = state.replace_queue_shuffled(infos) {
                         state.set_toast(format!("{}: {}", t.toast_shuffle_playing, pl.name));
-                        start_track(library, ctx.worker, state, ctx.play_ctrl, first);
+                        ctx.start_track(state, first);
                     }
                 }
-                Err(err) => state.set_toast(format!("{}: {err}", t.toast_db_error)),
+                Err(err) => state.show_db_error(&err),
             }
         }
         Pane::Main => {
@@ -42,7 +41,7 @@ pub(in crate::tui) fn shuffle_play_selection(state: &mut AppState, ctx: &mut Key
             }
             if let Some(first) = state.replace_queue_shuffled(all) {
                 state.set_toast(t.toast_shuffle_playing);
-                start_track(library, ctx.worker, state, ctx.play_ctrl, first);
+                ctx.start_track(state, first);
             }
         }
         Pane::Queue => {}
@@ -114,12 +113,12 @@ pub(in crate::tui) fn undo_last(state: &mut AppState, library: &Library) {
                     position,
                     track,
                 });
-                state.set_toast(format!("{}: {err}", t.toast_db_error));
+                state.show_db_error(&err);
                 return;
             }
             reload_playlists(library, state);
             if state.current_playlist_id() == Some(playlist_id) {
-                let _ = refresh_playlist_view(library, state);
+                let _ = refresh_current_view(library, state);
             }
             track.title
         }

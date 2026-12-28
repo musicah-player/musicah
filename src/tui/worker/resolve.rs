@@ -79,12 +79,8 @@ pub(super) fn resolve_for_play(
                     fresh
                 }
             };
-            let mut info = merge_track_info(track, &resolved.info);
-            if info.gain.track_lufs.is_none() {
-                info.gain = track.gain;
-            }
             Ok(MediaRequest {
-                info,
+                info: merge_track_info(track, &resolved.info),
                 input: resolved.input,
             })
         }

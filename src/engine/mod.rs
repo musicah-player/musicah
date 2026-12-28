@@ -312,6 +312,34 @@ impl Engine {
         });
     }
 
+    /// Moves inside the current track.
+    pub fn seek_to(&self, target: Duration) {
+        self.send(Command::Seek(inside_track(target, self.status().duration)));
+    }
+
+    /// Moves back or forward from the current position.
+    pub fn seek_by(&self, seconds: i64) {
+        self.seek_by_micros(seconds * 1_000_000);
+    }
+
+    pub fn seek_by_micros(&self, offset: i64) {
+        let position = self.status().position;
+        let distance = Duration::from_micros(offset.unsigned_abs());
+        self.seek_to(if offset < 0 {
+            position.saturating_sub(distance)
+        } else {
+            position.saturating_add(distance)
+        });
+    }
+
+    /// Changes the volume by `delta` hundredths.
+    pub fn step_volume(&self, delta: i32) {
+        self.send(Command::SetVolume(stepped_volume(
+            self.controls.volume(),
+            delta,
+        )));
+    }
+
     pub fn meters(&self) -> AudioMeters {
         self.controls.meters()
     }
@@ -334,6 +362,20 @@ impl Engine {
     }
 }
 
+/// The last second of a track always plays: going past the end moves on to the
+/// next track instead of failing.
+fn inside_track(target: Duration, duration: Option<Duration>) -> Duration {
+    duration.map_or(target, |total| {
+        target.min(total.saturating_sub(Duration::from_secs(1)))
+    })
+}
+
+/// Goes through integer percentages, so that 100% is exactly `1.0`.
+fn stepped_volume(volume: f32, delta: i32) -> f32 {
+    let percent = (volume * 100.0).round() as i32;
+    (percent + delta).clamp(0, 100) as f32 / 100.0
+}
+
 impl Drop for Engine {
     fn drop(&mut self) {
         self.send(Command::Shutdown);
@@ -345,7 +387,25 @@ impl Drop for Engine {
 
 #[cfg(test)]
 mod tests {
-    use super::Timeline;
+    use super::{Timeline, inside_track, stepped_volume};
+    use std::time::Duration;
+
+    #[test]
+    fn seeks_stay_inside_the_track() {
+        let secs = Duration::from_secs;
+        assert_eq!(inside_track(secs(500), Some(secs(200))), secs(199));
+        assert_eq!(inside_track(secs(20), Some(secs(200))), secs(20));
+        assert_eq!(inside_track(secs(20), None), secs(20));
+    }
+
+    #[test]
+    fn volume_steps_stay_on_integer_percentages() {
+        assert_eq!(stepped_volume(1.0, 5), 1.0);
+        assert_eq!(stepped_volume(0.85, 5), 0.9);
+        assert_eq!(stepped_volume(0.85, -5), 0.8);
+        assert_eq!(stepped_volume(0.0, -5), 0.0);
+        assert_eq!(stepped_volume(0.97, 5), 1.0);
+    }
 
     #[test]
     fn timeline_follows_seeks() {

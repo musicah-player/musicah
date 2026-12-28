@@ -181,17 +181,13 @@ fn parse_play(args: &[OsString]) -> Result<Action, CliError> {
     let mut volume = None;
     let mut normalize = true;
     let mut paused = false;
-    let mut i = 0;
-    while i < args.len() {
-        let arg = &args[i];
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("-h" | "--help") => return Ok(Action::Help),
             Some("-V" | "--version") => return Ok(Action::Version),
             Some("--volume") => {
-                i += 1;
-                let Some(value) = args.get(i) else {
-                    return Err(CliError::MissingValue("--volume"));
-                };
+                let value = args.next().ok_or(CliError::MissingValue("--volume"))?;
                 let text = value
                     .to_str()
                     .ok_or_else(|| CliError::InvalidVolume(value.to_string_lossy().into_owned()))?;
@@ -205,18 +201,14 @@ fn parse_play(args: &[OsString]) -> Result<Action, CliError> {
             }
             Some("--no-norm") => normalize = false,
             Some("--paused") => paused = true,
-            Some("--") => {
-                for extra in &args[i + 1..] {
-                    set_target(&mut target, extra);
-                }
-                break;
-            }
+            Some("--") => args
+                .by_ref()
+                .for_each(|extra| set_target(&mut target, extra)),
             Some(option) if option.starts_with('-') => {
                 return Err(CliError::UnknownOption(option.to_owned()));
             }
             _ => set_target(&mut target, arg),
         }
-        i += 1;
     }
     let target = target.ok_or(CliError::MissingTarget)?;
     Ok(Action::Play(PlayArgs {
@@ -230,31 +222,23 @@ fn parse_play(args: &[OsString]) -> Result<Action, CliError> {
 fn parse_download(args: &[OsString]) -> Result<Action, CliError> {
     let mut target = None;
     let mut dir = None;
-    let mut i = 0;
-    while i < args.len() {
-        let arg = &args[i];
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("-h" | "--help") => return Ok(Action::Help),
             Some("-V" | "--version") => return Ok(Action::Version),
             Some("--dir") => {
-                i += 1;
-                let Some(value) = args.get(i) else {
-                    return Err(CliError::MissingValue("--dir"));
-                };
+                let value = args.next().ok_or(CliError::MissingValue("--dir"))?;
                 dir = Some(PathBuf::from(value));
             }
-            Some("--") => {
-                for extra in &args[i + 1..] {
-                    set_target(&mut target, extra);
-                }
-                break;
-            }
+            Some("--") => args
+                .by_ref()
+                .for_each(|extra| set_target(&mut target, extra)),
             Some(option) if option.starts_with('-') => {
                 return Err(CliError::UnknownOption(option.to_owned()));
             }
             _ => set_target(&mut target, arg),
         }
-        i += 1;
     }
     let target = target.ok_or(CliError::MissingTarget)?;
     Ok(Action::Download(DownloadArgs { target, dir }))

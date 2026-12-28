@@ -12,7 +12,7 @@ use crate::paths::default_state_dir;
 /// Default maximum log size before rotating to `<path>.old` on startup (2 MiB).
 pub const MAX_LOG_BYTES: u64 = 2 * 1024 * 1024;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug)]
 pub enum Level {
     Error,
     Warn,
@@ -32,14 +32,13 @@ impl Level {
 /// Self-contained file logger instance.
 pub struct FileLogger {
     file: Mutex<File>,
-    max_level: Level,
 }
 
 impl FileLogger {
     /// Opens (or creates) a log file at `path`, creating missing parent
     /// directories and rotating to `<path>.old` if the file already meets or
     /// exceeds `max_bytes`.
-    pub fn open(path: &Path, max_level: Level, max_bytes: u64) -> crate::Result<Self> {
+    pub fn open(path: &Path, max_bytes: u64) -> crate::Result<Self> {
         if let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
         {
@@ -57,21 +56,17 @@ impl FileLogger {
         let file = OpenOptions::new().create(true).append(true).open(path)?;
         Ok(Self {
             file: Mutex::new(file),
-            max_level,
         })
     }
 
-    /// Writes one single-line entry when `level <= self.max_level`.
+    /// Writes one single-line entry.
     /// Never panics and never writes to stdout or stderr.
     pub fn write_entry(&self, level: Level, target: &str, message: &str) {
-        if level > self.max_level {
-            return;
-        }
         let Ok(mut file) = self.file.lock() else {
             return;
         };
         let (secs, millis) = timestamp_parts();
-        let clean = sanitize_line(message);
+        let clean = message.replace(['\r', '\n'], " ");
         let _ = writeln!(
             file,
             "{secs}.{millis:03} [{}] {target}: {clean}",
@@ -82,20 +77,13 @@ impl FileLogger {
 
 static GLOBAL: OnceLock<FileLogger> = OnceLock::new();
 
-/// Initializes the global file logger at `path`.
-/// Calling `init` more than once is a harmless no-op.
-pub fn init(path: &Path, max_level: Level) -> crate::Result<()> {
-    if GLOBAL.get().is_some() {
-        return Ok(());
+/// Starts writing to the log file. More than once is a harmless no-op.
+pub fn init() -> crate::Result<()> {
+    if GLOBAL.get().is_none() {
+        let path = default_state_dir().join("musicah.log");
+        let _ = GLOBAL.set(FileLogger::open(&path, MAX_LOG_BYTES)?);
     }
-    let logger = FileLogger::open(path, max_level, MAX_LOG_BYTES)?;
-    let _ = GLOBAL.set(logger);
     Ok(())
-}
-
-/// Initializes the global file logger at `default_state_dir().join("musicah.log")`.
-pub fn init_default(max_level: Level) -> crate::Result<()> {
-    init(&default_state_dir().join("musicah.log"), max_level)
 }
 
 /// Logs a single entry if the global logger is initialized.
@@ -130,30 +118,17 @@ fn timestamp_parts() -> (u64, u32) {
     (duration.as_secs(), duration.subsec_millis())
 }
 
-fn sanitize_line(message: &str) -> String {
-    let mut out = String::with_capacity(message.len());
-    for ch in message.chars() {
-        match ch {
-            '\r' | '\n' => out.push(' '),
-            other => out.push(other),
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
-
     use super::*;
     use crate::temp_dir::TempDir;
 
     #[test]
-    fn creates_dirs_filters_levels_and_sanitizes_newlines() {
+    fn creates_dirs_and_writes_one_line_per_entry() {
         let dir = TempDir::new();
         let path = dir.join("nested").join("musicah.log");
-        let logger = FileLogger::open(&path, Level::Warn, MAX_LOG_BYTES).unwrap();
+        let logger = FileLogger::open(&path, MAX_LOG_BYTES).unwrap();
 
-        logger.write_entry(Level::Info, "engine", "hidden");
         logger.write_entry(Level::Warn, "http", "retrying\nafter\r\n403");
         logger.write_entry(Level::Error, "ytdlp", "failed");
 
@@ -170,7 +145,7 @@ mod tests {
         let path = dir.join("musicah.log");
         fs::write(&path, vec![b'x'; 128]).unwrap();
 
-        let logger = FileLogger::open(&path, Level::Info, 64).unwrap();
+        let logger = FileLogger::open(&path, 64).unwrap();
         logger.write_entry(Level::Info, "app", "fresh start");
 
         let backup = rotated_path(&path);

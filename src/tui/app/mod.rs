@@ -34,10 +34,7 @@ use super::download_pool::Downloader;
 use super::keys::handle_key;
 use super::library_views::refresh_library_views;
 use super::play_control::{FailureOutcome, PlayControl};
-use super::playback::{
-    apply_failure_outcome, attach_stored_gain, clamp_seek, resolve_local_override, start_track,
-    toggle_play,
-};
+use super::playback::{attach_stored_gain, resolve_local_override};
 use super::resume::QueueSaver;
 use super::session::SessionState;
 use super::state::{AppState, Overlay, PreviewTarget};
@@ -168,7 +165,9 @@ impl App {
             while let Some(reply) = self.worker.try_recv() {
                 self.on_reply(reply);
             }
-            self.retry_if_due();
+            if let Some(job) = self.play_ctrl.take_due_retry(Instant::now()) {
+                self.worker.send(job);
+            }
             while let Some(event) = self.downloader.try_recv() {
                 self.on_download(event);
             }
@@ -202,48 +201,30 @@ impl App {
         i18n::text(self.state.language)
     }
 
-    fn start_track(&mut self, track: TrackInfo) {
-        start_track(
-            &self.library,
-            &self.worker,
-            &mut self.state,
-            &mut self.play_ctrl,
-            track,
-        );
+    /// What the actions work with.
+    fn ctx(&mut self) -> (KeyCtx<'_>, &mut AppState) {
+        let ctx = KeyCtx {
+            engine: &self.engine,
+            library: &self.library,
+            worker: &self.worker,
+            downloader: &self.downloader,
+            covers: &self.covers,
+            cover_protocols: &mut self.cover_protocols,
+            config: &self.config,
+            play_ctrl: &mut self.play_ctrl,
+            session_language_override: &mut self.session_language_override,
+        };
+        (ctx, &mut self.state)
     }
 
-    fn toggle_play(&mut self) {
-        toggle_play(
-            &self.engine,
-            &self.library,
-            &self.worker,
-            &mut self.state,
-            &mut self.play_ctrl,
-        );
+    fn start_track(&mut self, track: TrackInfo) {
+        let (mut ctx, state) = self.ctx();
+        ctx.start_track(state, track);
     }
 
     fn on_play_failure(&mut self, outcome: FailureOutcome) {
-        apply_failure_outcome(
-            outcome,
-            &self.library,
-            &self.worker,
-            &mut self.state,
-            &mut self.play_ctrl,
-        );
-    }
-
-    /// Tries a track again once its pause is over.
-    fn retry_if_due(&mut self) {
-        let due = self.play_ctrl.take_due_retry(Instant::now());
-        let Some((job, attempt, max_attempts, title)) = due else {
-            return;
-        };
-        let t = self.text();
-        self.state.starting_message = Some(format!(
-            "{} ({attempt}/{max_attempts}): {title}…",
-            t.busy_retrying
-        ));
-        self.worker.send(job);
+        let (mut ctx, state) = self.ctx();
+        ctx.on_play_failure(state, outcome);
     }
 
     fn on_cover(&mut self, loaded: CoverLoaded) {
@@ -264,50 +245,25 @@ impl App {
     }
 
     fn on_media_action(&mut self, action: MediaAction) {
+        let (mut ctx, state) = self.ctx();
         match action {
-            MediaAction::Play if self.engine.status().state != PlaybackState::Stopped => {
-                self.engine.send(Command::Play);
+            MediaAction::Play if ctx.engine.status().state != PlaybackState::Stopped => {
+                ctx.engine.send(Command::Play);
             }
-            MediaAction::Pause => self.engine.send(Command::Pause),
-            MediaAction::Play | MediaAction::PlayPause => {
-                self.toggle_play();
-            }
+            MediaAction::Pause => ctx.engine.send(Command::Pause),
+            MediaAction::Play | MediaAction::PlayPause => ctx.toggle_play(state),
             MediaAction::Stop => {
-                let new_gen = self.play_ctrl.cancel();
-                self.worker.set_play_generation(new_gen);
-                self.state.starting_message = None;
-                self.engine.send(Command::Stop);
+                let new_gen = ctx.play_ctrl.cancel();
+                ctx.worker.set_play_generation(new_gen);
+                state.starting_message = None;
+                ctx.engine.send(Command::Stop);
             }
-            MediaAction::Next => {
-                if let Some(next) = self.state.queue.next_manual().cloned() {
-                    self.start_track(next);
-                }
-            }
-            MediaAction::Previous => {
-                if let Some(prev) = self.state.queue.prev().cloned() {
-                    self.start_track(prev);
-                }
-            }
-            MediaAction::Seek(offset_us) => {
-                let status = self.engine.status();
-                let target = if offset_us >= 0 {
-                    status
-                        .position
-                        .saturating_add(Duration::from_micros(offset_us as u64))
-                } else {
-                    status
-                        .position
-                        .saturating_sub(Duration::from_micros(offset_us.unsigned_abs()))
-                };
-                let clamped = clamp_seek(target, status.duration);
-                self.engine.send(Command::Seek(clamped));
-            }
-            MediaAction::SetPosition(pos) => {
-                let clamped = clamp_seek(pos, self.engine.status().duration);
-                self.engine.send(Command::Seek(clamped));
-            }
-            MediaAction::SetVolume(vol) => self.engine.send(Command::SetVolume(vol)),
-            MediaAction::Quit => self.state.should_quit = true,
+            MediaAction::Next => ctx.play_next(state),
+            MediaAction::Previous => ctx.play_previous(state),
+            MediaAction::Seek(offset_us) => ctx.engine.seek_by_micros(offset_us),
+            MediaAction::SetPosition(position) => ctx.engine.seek_to(position),
+            MediaAction::SetVolume(vol) => ctx.engine.send(Command::SetVolume(vol)),
+            MediaAction::Quit => state.should_quit = true,
         }
     }
 
@@ -328,7 +284,7 @@ impl App {
             self.preload_for = wanted_ref;
             if let Some(mut track) = wanted {
                 let local_override =
-                    resolve_local_override(&self.library, &mut self.state, &mut track);
+                    resolve_local_override(&self.library, &mut self.state, &track.track_ref);
                 attach_stored_gain(&self.library, &mut track, local_override.as_deref());
                 self.worker.send(Job::PreResolve {
                     track,
@@ -451,18 +407,8 @@ impl App {
         if let TermEvent::Key(key) = event::read()?
             && matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat)
         {
-            let mut ctx = KeyCtx {
-                engine: &self.engine,
-                library: &self.library,
-                worker: &self.worker,
-                downloader: &self.downloader,
-                covers: &self.covers,
-                cover_protocols: &mut self.cover_protocols,
-                config: &self.config,
-                play_ctrl: &mut self.play_ctrl,
-                session_language_override: &mut self.session_language_override,
-            };
-            handle_key(key, &mut self.state, &mut ctx);
+            let (mut ctx, state) = self.ctx();
+            handle_key(key, state, &mut ctx);
         }
         Ok(())
     }

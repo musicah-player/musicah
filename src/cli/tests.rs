@@ -3,10 +3,10 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use super::args::{Action, CliError, PlayArgs, Target, classify, parse_args};
-use super::output::{format_duration, format_status_line, format_track};
-use super::play::{seek_target, step_volume};
+use super::output::{format_status_line, format_track};
 use crate::engine::{PlaybackState, Status};
 use crate::logo;
+use crate::types::format_duration;
 use crate::types::{StreamFormat, TrackInfo, TrackRef};
 
 fn parse(args: &[&str]) -> Result<Action, CliError> {
@@ -302,34 +302,4 @@ fn titles_do_not_control_the_terminal() {
     let title = "\u{1b}]0;owned\u{7}\u{1b}[31mSong\nname";
     let info = TrackInfo::new(TrackRef::YouTube("dQw4w9WgXcQ".into()), title);
     assert_eq!(format_track(&info), "♪ ]0;owned[31mSong name");
-}
-
-#[test]
-fn seeks_are_clamped() {
-    let duration = Some(Duration::from_secs(60));
-    assert_eq!(
-        seek_target(Duration::from_secs(10), -30, duration),
-        Duration::ZERO
-    );
-    assert_eq!(
-        seek_target(Duration::from_secs(50), 30, duration),
-        Duration::from_secs(59)
-    );
-    assert_eq!(
-        seek_target(Duration::from_secs(10), 5, duration),
-        Duration::from_secs(15)
-    );
-    assert_eq!(
-        seek_target(Duration::from_secs(50), 30, None),
-        Duration::from_secs(80)
-    );
-}
-
-#[test]
-fn volume_steps_stay_on_integer_percentages() {
-    assert_eq!(step_volume(1.0, 5), 1.0);
-    assert_eq!(step_volume(0.85, 5), 0.9);
-    assert_eq!(step_volume(0.85, -5), 0.8);
-    assert_eq!(step_volume(0.0, -5), 0.0);
-    assert_eq!(step_volume(0.97, 5), 1.0);
 }

@@ -1,22 +1,11 @@
 //! What the commands print, and the raw mode of the terminal.
 
 use std::io;
-use std::time::Duration;
 
 use crossterm::terminal;
 
 use crate::engine::{PlaybackState, Status};
-use crate::types::{StreamFormat, TrackInfo};
-
-pub(super) fn format_duration(duration: Duration) -> String {
-    let seconds = duration.as_secs();
-    let (hours, minutes, seconds) = (seconds / 3600, (seconds % 3600) / 60, seconds % 60);
-    if hours > 0 {
-        format!("{hours}:{minutes:02}:{seconds:02}")
-    } else {
-        format!("{minutes:02}:{seconds:02}")
-    }
-}
+use crate::types::{StreamFormat, TrackInfo, format_duration};
 
 pub(super) fn format_track(info: &TrackInfo) -> String {
     let mut line = format!("♪ {}", info.title);
@@ -113,36 +102,20 @@ pub(super) fn write_line(interactive: bool, text: &str) {
     }
 }
 
-pub(super) fn restore_raw(raw: &mut Option<RawModeGuard>, interactive: bool) {
-    if let Some(guard) = raw.as_mut() {
-        guard.restore();
-    }
-    if interactive {
-        eprintln!();
-    }
-}
-
-/// Restores the terminal even when the player exits through a panic.
-pub(super) struct RawModeGuard {
-    active: bool,
-}
+/// Restores the terminal, even when the player exits through a panic, and
+/// leaves the status line.
+pub(super) struct RawModeGuard;
 
 impl RawModeGuard {
     pub(super) fn enable() -> io::Result<Self> {
         terminal::enable_raw_mode()?;
-        Ok(RawModeGuard { active: true })
-    }
-
-    fn restore(&mut self) {
-        if self.active {
-            let _ = terminal::disable_raw_mode();
-            self.active = false;
-        }
+        Ok(RawModeGuard)
     }
 }
 
 impl Drop for RawModeGuard {
     fn drop(&mut self) {
-        self.restore();
+        let _ = terminal::disable_raw_mode();
+        eprintln!();
     }
 }

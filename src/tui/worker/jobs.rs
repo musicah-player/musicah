@@ -34,12 +34,9 @@ pub(super) struct JobRunner {
 }
 
 impl JobRunner {
-    /// Works until told to stop.
+    /// Works until the [`super::Worker`] is gone.
     pub(super) fn run(&self, requests: &Receiver<Request>, replies: &Sender<Reply>) {
         while let Ok(Request { activity, job }) = requests.recv() {
-            if matches!(job, Job::Shutdown) {
-                break;
-            }
             if let Some(result) = self.perform(job) {
                 // Nobody listens any more while the program closes: not an error.
                 let _ = replies.send(Reply { activity, result });
@@ -52,7 +49,6 @@ impl JobRunner {
     fn perform(&self, job: Job) -> Option<JobResult> {
         let failed = |what: &str, err: crate::Error| JobResult::Error(format!("{what}: {err}"));
         Some(match job {
-            Job::Shutdown => return None,
             Job::ResolveAndPlay {
                 generation,
                 track,

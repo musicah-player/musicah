@@ -6,7 +6,7 @@
 use std::io::{self, IsTerminal};
 use std::path::Path;
 use std::process::ExitCode;
-use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 use crossterm::event::{self, Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -22,9 +22,7 @@ use crate::source::ytdlp::{
 use crate::types::{HttpStream, MediaInput, MediaRequest, TrackInfo, TrackRef};
 
 use super::args::{PlayArgs, Target, classify};
-use super::output::{
-    RawModeGuard, format_track, print_error, print_status, restore_raw, write_line,
-};
+use super::output::{RawModeGuard, format_track, print_error, print_status, write_line};
 use super::{first_result, load_config, prepare_tools};
 
 /// Status refresh period in interactive mode (~8 times per second).
@@ -56,9 +54,7 @@ fn resolve_online_with_retries(
     let max_attempts = max_attempts.max(1);
     let mut attempt = start_attempt.max(1);
     loop {
-        if attempt > start_attempt {
-            std::thread::sleep(stream_retry_backoff(attempt));
-        }
+        std::thread::sleep(stream_retry_backoff(attempt));
         let fallback = use_fallback_format_for_attempt(attempt, max_attempts);
         match ytdlp.resolve_with_fallback(track_ref, fallback) {
             Ok(resolved) => return Ok((resolved, attempt)),
@@ -149,8 +145,17 @@ pub(super) fn play(args: PlayArgs) -> ExitCode {
         }
     };
 
-    let max_attempts = config.stream_resolve_attempts.max(1);
-    let mut attempts_used = prepared.attempts_used;
+    let Prepared {
+        request,
+        online,
+        attempts_used,
+    } = prepared;
+    let online = online.map(|track_ref| Online {
+        ytdlp,
+        track_ref,
+        attempts_used,
+        max_attempts: config.stream_resolve_attempts.max(1),
+    });
 
     let (engine, events) = Engine::spawn(Box::new(CpalOutput::on_device(
         config.audio_device.as_deref(),
@@ -161,126 +166,81 @@ pub(super) fn play(args: PlayArgs) -> ExitCode {
     engine.send(Command::SetNormalization(normalization));
     engine.send(Command::Load {
         id: 0,
-        request: Box::new(prepared.request),
+        request: Box::new(request),
         paused: args.paused,
     });
-    // Results of background stream renewals.
-    let (renewals_tx, renewals) = mpsc::channel::<crate::Result<()>>();
 
     let interactive = io::stdin().is_terminal() && io::stderr().is_terminal();
-    let mut raw = if interactive {
-        match RawModeGuard::enable() {
-            Ok(guard) => Some(guard),
-            Err(err) => {
-                eprintln!("error: cannot enable raw mode: {err}");
-                return ExitCode::FAILURE;
-            }
+    let raw = match interactive.then(RawModeGuard::enable).transpose() {
+        Ok(raw) => raw,
+        Err(err) => {
+            eprintln!("error: cannot enable raw mode: {err}");
+            return ExitCode::FAILURE;
         }
-    } else {
-        None
     };
+    let result = follow(&engine, &events, online, args.paused, interactive);
+    drop(raw);
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            print_error(&message);
+            ExitCode::FAILURE
+        }
+    }
+}
 
-    let status_interval = if interactive {
-        STATUS_INTERVAL
+/// The online track being played, to renew its stream or to try again.
+struct Online {
+    ytdlp: YtDlp,
+    track_ref: TrackRef,
+    attempts_used: u32,
+    max_attempts: u32,
+}
+
+/// Follows the track until it ends or the user quits.
+fn follow(
+    engine: &Engine,
+    events: &Receiver<Event>,
+    mut online: Option<Online>,
+    paused: bool,
+    interactive: bool,
+) -> Result<(), String> {
+    let (status_interval, wait) = if interactive {
+        (STATUS_INTERVAL, EVENT_WAIT)
     } else {
-        PLAIN_STATUS_INTERVAL
+        (PLAIN_STATUS_INTERVAL, PLAIN_STATUS_INTERVAL)
     };
-    let wait = if interactive {
-        EVENT_WAIT
-    } else {
-        PLAIN_STATUS_INTERVAL
-    };
+    // Results of background stream renewals.
+    let (renewals_tx, renewals) = mpsc::channel::<crate::Result<()>>();
     let mut last_status = Instant::now() - status_interval;
 
     loop {
-        if raw.is_some() {
-            match poll_key(&engine) {
-                Ok(Some(exit)) => {
-                    restore_raw(&mut raw, interactive);
-                    return exit;
-                }
-                Ok(None) => {}
-                Err(err) => {
-                    restore_raw(&mut raw, interactive);
-                    eprintln!("error: cannot read the terminal: {err}");
-                    return ExitCode::FAILURE;
-                }
-            }
+        if interactive
+            && poll_key(engine).map_err(|err| format!("cannot read the terminal: {err}"))?
+        {
+            return Ok(());
         }
 
         match events.recv_timeout(wait) {
             Ok(Event::Loaded { playing, .. }) => {
                 write_line(interactive, &format_track(&playing.info));
             }
-            Ok(Event::Ended) | Ok(Event::Stopped) => {
-                restore_raw(&mut raw, interactive);
-                return ExitCode::SUCCESS;
-            }
-            Ok(Event::StreamExpired { refresh, .. }) => match &prepared.online {
-                Some(track_ref) => {
+            Ok(Event::Ended | Event::Stopped) => return Ok(()),
+            Ok(Event::StreamExpired { refresh, .. }) => match &online {
+                Some(online) => {
                     write_line(interactive, "stream URL expired: renewing…");
-                    renew_in_background(
-                        ytdlp.clone(),
-                        track_ref.clone(),
-                        refresh,
-                        max_attempts,
-                        renewals_tx.clone(),
-                    );
+                    renew_in_background(online, refresh, renewals_tx.clone());
                 }
                 None => refresh.give_up("the stream expired"),
             },
-            Ok(Event::Error(message)) => {
-                restore_raw(&mut raw, interactive);
-                print_error(&message);
-                return ExitCode::FAILURE;
-            }
+            Ok(Event::Error(message)) => return Err(message),
             Ok(Event::LoadFailed { error, .. }) => {
-                if let Some(track_ref) = &prepared.online
-                    && attempts_used < max_attempts
-                    && error.is_retryable()
-                {
-                    let next_attempt = attempts_used + 1;
-                    write_line(
-                        interactive,
-                        &format!(
-                            "load failed ({error}); retrying ({next_attempt}/{max_attempts})…"
-                        ),
-                    );
-                    std::thread::sleep(stream_retry_backoff(next_attempt));
-                    match resolve_online_with_retries(
-                        &ytdlp,
-                        track_ref,
-                        next_attempt,
-                        max_attempts,
-                        interactive,
-                    ) {
-                        Ok((ResolvedTrack { info, input }, used)) => {
-                            attempts_used = used;
-                            engine.send(Command::Load {
-                                id: 0,
-                                request: Box::new(MediaRequest { info, input }),
-                                paused: args.paused,
-                            });
-                            continue;
-                        }
-                        Err((err, used)) => {
-                            restore_raw(&mut raw, interactive);
-                            print_error(&format!(
-                                "could not play track after {used} attempts: {err}"
-                            ));
-                            return ExitCode::FAILURE;
-                        }
-                    }
-                }
-                restore_raw(&mut raw, interactive);
-                if attempts_used > 1 {
-                    print_error(&format!(
-                        "could not play track after {attempts_used} attempts: {error}"
-                    ));
-                } else {
-                    print_error(&error);
-                }
-                return ExitCode::FAILURE;
+                let request = resolve_again(online.as_mut(), &error, interactive)?;
+                engine.send(Command::Load {
+                    id: 0,
+                    request: Box::new(request),
+                    paused,
+                });
             }
             Ok(Event::SeekFailed(message)) => {
                 write_line(interactive, &format!("cannot move there: {message}"));
@@ -293,10 +253,7 @@ pub(super) fn play(args: PlayArgs) -> ExitCode {
                 | Event::LoudnessMeasured { .. },
             )
             | Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => {
-                restore_raw(&mut raw, interactive);
-                return ExitCode::SUCCESS;
-            }
+            Err(RecvTimeoutError::Disconnected) => return Ok(()),
         }
 
         match renewals.try_recv() {
@@ -313,31 +270,58 @@ pub(super) fn play(args: PlayArgs) -> ExitCode {
     }
 }
 
+/// After a failed start: a fresh stream, or the reason to give up.
+fn resolve_again(
+    online: Option<&mut Online>,
+    error: &crate::Error,
+    interactive: bool,
+) -> Result<MediaRequest, String> {
+    let Some(online) = online else {
+        return Err(error.to_string());
+    };
+    let (used, max) = (online.attempts_used, online.max_attempts);
+    if used >= max || !error.is_retryable() {
+        return Err(if used > 1 {
+            format!("could not play track after {used} attempts: {error}")
+        } else {
+            error.to_string()
+        });
+    }
+    let next = used + 1;
+    write_line(
+        interactive,
+        &format!("load failed ({error}); retrying ({next}/{max})…"),
+    );
+    match resolve_online_with_retries(&online.ytdlp, &online.track_ref, next, max, interactive) {
+        Ok((ResolvedTrack { info, input }, used)) => {
+            online.attempts_used = used;
+            Ok(MediaRequest { info, input })
+        }
+        Err((err, used)) => Err(format!("could not play track after {used} attempts: {err}")),
+    }
+}
+
 /// Renews the stream on its own thread: yt-dlp takes seconds.
-fn renew_in_background(
-    ytdlp: YtDlp,
-    track_ref: TrackRef,
-    refresh: StreamRefresh,
-    max_attempts: u32,
-    done: Sender<crate::Result<()>>,
-) {
+fn renew_in_background(online: &Online, refresh: StreamRefresh, done: Sender<crate::Result<()>>) {
+    let (ytdlp, track_ref) = (online.ytdlp.clone(), online.track_ref.clone());
+    let max_attempts = online.max_attempts;
     std::thread::spawn(move || {
         let renewed = ytdlp.renew(&track_ref, &refresh, max_attempts, || true);
         let _ = done.send(renewed.map(drop));
     });
 }
 
-/// Polls and handles one key press. Returns an exit code when the user quits.
-fn poll_key(engine: &Engine) -> io::Result<Option<ExitCode>> {
+/// Handles the keys pressed so far. Returns `true` when the user quits.
+fn poll_key(engine: &Engine) -> io::Result<bool> {
     while event::poll(Duration::ZERO)? {
         if let TermEvent::Key(key) = event::read()?
             && matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat)
             && handle_key(engine, key)
         {
-            return Ok(Some(ExitCode::SUCCESS));
+            return Ok(true);
         }
     }
-    Ok(None)
+    Ok(false)
 }
 
 fn handle_key(engine: &Engine, key: KeyEvent) -> bool {
@@ -352,49 +336,13 @@ fn handle_key(engine: &Engine, key: KeyEvent) -> bool {
             engine.send(Command::Stop);
             return true;
         }
-        KeyCode::Left => seek(engine, if shift { -30 } else { -5 }),
-        KeyCode::Right => seek(engine, if shift { 30 } else { 5 }),
-        KeyCode::Char('h') => seek(engine, -30),
-        KeyCode::Char('l') => seek(engine, 30),
-        KeyCode::Char('+') | KeyCode::Char('=') | KeyCode::Up => change_volume(engine, 5),
-        KeyCode::Char('-') | KeyCode::Down => change_volume(engine, -5),
+        KeyCode::Left => engine.seek_by(if shift { -30 } else { -5 }),
+        KeyCode::Right => engine.seek_by(if shift { 30 } else { 5 }),
+        KeyCode::Char('h') => engine.seek_by(-30),
+        KeyCode::Char('l') => engine.seek_by(30),
+        KeyCode::Char('+') | KeyCode::Char('=') | KeyCode::Up => engine.step_volume(5),
+        KeyCode::Char('-') | KeyCode::Down => engine.step_volume(-5),
         _ => {}
     }
     false
-}
-
-fn seek(engine: &Engine, seconds: i64) {
-    let status = engine.status();
-    engine.send(Command::Seek(seek_target(
-        status.position,
-        seconds,
-        status.duration,
-    )));
-}
-
-fn change_volume(engine: &Engine, delta: i32) {
-    let volume = step_volume(engine.status().volume, delta);
-    engine.send(Command::SetVolume(volume));
-}
-
-/// Seek target inside the track: its last second always plays.
-pub(super) fn seek_target(
-    position: Duration,
-    delta_seconds: i64,
-    duration: Option<Duration>,
-) -> Duration {
-    let target = if delta_seconds >= 0 {
-        position.saturating_add(Duration::from_secs(delta_seconds as u64))
-    } else {
-        position.saturating_sub(Duration::from_secs(delta_seconds.unsigned_abs()))
-    };
-    duration.map_or(target, |total| {
-        target.min(total.saturating_sub(Duration::from_secs(1)))
-    })
-}
-
-/// Volume step through integer percentages so 100% is exactly `1.0f32`.
-pub(super) fn step_volume(volume: f32, delta: i32) -> f32 {
-    let percent = (volume * 100.0).round() as i32;
-    (percent + delta).clamp(0, 100) as f32 / 100.0
 }

@@ -25,7 +25,6 @@ pub(super) enum PendingStage {
 
 #[derive(Clone, Debug)]
 pub(super) struct PendingPlay {
-    pub(super) generation: u64,
     pub(super) track: TrackInfo,
     pub(super) local_override: Option<PathBuf>,
     pub(super) attempt: u32,
@@ -87,7 +86,6 @@ impl PlayControl {
             1
         };
         self.pending = Some(PendingPlay {
-            generation: self.generation,
             track,
             local_override,
             attempt: 1,
@@ -107,31 +105,24 @@ impl PlayControl {
     /// Marks the currently pending play as handed to the engine when the
     /// resolved generation matches.
     pub(super) fn on_resolved(&mut self, generation: u64) -> bool {
-        let Some(p) = &mut self.pending else {
-            return false;
-        };
-        if p.generation == generation
-            && generation == self.generation
-            && p.stage == PendingStage::Resolving
-        {
-            p.stage = PendingStage::Loading;
-            true
-        } else {
-            false
+        match &mut self.pending {
+            Some(p) if generation == self.generation && p.stage == PendingStage::Resolving => {
+                p.stage = PendingStage::Loading;
+                true
+            }
+            _ => false,
         }
     }
 
     /// Handles `Event::Loaded`. Returns `false` if another track was chosen in
     /// the meantime.
     pub(super) fn on_loaded(&mut self, generation: u64) -> bool {
-        match &self.pending {
-            Some(pending) if pending.generation != generation => false,
-            _ => {
-                self.pending = None;
-                self.failures = 0;
-                true
-            }
+        if self.pending.is_some() && generation != self.generation {
+            return false;
         }
+        self.pending = None;
+        self.failures = 0;
+        true
     }
 
     /// Records a resolve failure for `generation`. Returns `None` if the error
@@ -142,15 +133,8 @@ impl PlayControl {
         error: Error,
         now: Instant,
     ) -> Option<(TrackRef, FailureOutcome)> {
-        let matches = self.pending.as_ref().is_some_and(|p| {
-            p.generation == generation
-                && generation == self.generation
-                && p.stage == PendingStage::Resolving
-        });
-        if !matches {
-            return None;
-        }
-        Some(self.fail_pending(error, now))
+        self.is_at(generation, PendingStage::Resolving)
+            .then(|| self.fail_pending(error, now))
     }
 
     /// Records an `Event::LoadFailed` from the engine. Returns `None` if it
@@ -161,11 +145,12 @@ impl PlayControl {
         error: Error,
         now: Instant,
     ) -> Option<(TrackRef, FailureOutcome)> {
-        let matches = self
-            .pending
-            .as_ref()
-            .is_some_and(|p| p.generation == generation && p.stage == PendingStage::Loading);
-        matches.then(|| self.fail_pending(error, now))
+        self.is_at(generation, PendingStage::Loading)
+            .then(|| self.fail_pending(error, now))
+    }
+
+    fn is_at(&self, generation: u64, stage: PendingStage) -> bool {
+        generation == self.generation && self.pending.as_ref().is_some_and(|p| p.stage == stage)
     }
 
     /// Whether the track that just ended is the last of many broken ones. With
@@ -243,8 +228,8 @@ impl PlayControl {
     }
 
     /// If a retry backoff timer has elapsed, advances to `Resolving` and
-    /// returns the next `Job::ResolveAndPlay` to dispatch along with display info.
-    pub(super) fn take_due_retry(&mut self, now: Instant) -> Option<(Job, u32, u32, String)> {
+    /// returns the next `Job::ResolveAndPlay` to dispatch.
+    pub(super) fn take_due_retry(&mut self, now: Instant) -> Option<Job> {
         let p = self.pending.as_mut()?;
         let PendingStage::WaitingRetry { until } = p.stage else {
             return None;
@@ -253,14 +238,13 @@ impl PlayControl {
             return None;
         }
         p.stage = PendingStage::Resolving;
-        let job = Job::ResolveAndPlay {
-            generation: p.generation,
+        Some(Job::ResolveAndPlay {
+            generation: self.generation,
             track: p.track.clone(),
             local_override: p.local_override.clone(),
             force_refresh: true,
             use_fallback_format: use_fallback_format_for_attempt(p.attempt, p.max_attempts),
-        };
-        Some((job, p.attempt, p.max_attempts, p.track.title.clone()))
+        })
     }
 }
 
@@ -317,10 +301,9 @@ mod tests {
         assert!(ctrl.take_due_retry(now).is_none());
 
         // Once backoff elapses, attempt 2 forces a fresh resolve (primary format).
-        let (job, attempt, max, _) = ctrl
+        let job = ctrl
             .take_due_retry(now + Duration::from_secs(1))
             .expect("retry due");
-        assert_eq!((attempt, max), (2, 5));
         assert!(matches!(
             job,
             Job::ResolveAndPlay {
@@ -357,10 +340,9 @@ mod tests {
             Error::StreamExpired,
             now + Duration::from_secs(5),
         );
-        let (job, attempt, _, _) = ctrl
+        let job = ctrl
             .take_due_retry(now + Duration::from_secs(10))
             .expect("attempt 4 due");
-        assert_eq!(attempt, 4);
         assert!(matches!(
             job,
             Job::ResolveAndPlay {

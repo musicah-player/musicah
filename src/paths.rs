@@ -26,6 +26,11 @@ pub fn default_data_dir() -> PathBuf {
     app_dir("XDG_DATA_HOME", ".local/share", "data")
 }
 
+/// The database of the library.
+pub fn default_library_path() -> PathBuf {
+    default_data_dir().join("library.db")
+}
+
 /// Cache directory: `$XDG_CACHE_HOME/musicah` or `$HOME/.cache/musicah`;
 /// `%LOCALAPPDATA%\\musicah\\cache` on Windows.
 pub fn default_cache_dir() -> PathBuf {
@@ -64,18 +69,15 @@ fn windows_dir(var: &str, name: &str) -> PathBuf {
         .join(name)
 }
 
-/// Expands a leading `~` component using `home`.
-///
-/// Paths that do not start with `~`, or calls without a known home directory,
-/// are returned unchanged. This function is pure: it never reads the
-/// environment.
-pub(crate) fn expand_tilde(path: &Path, home: Option<&Path>) -> PathBuf {
-    let Some(home) = home else {
-        return path.to_path_buf();
-    };
-    match path.strip_prefix("~") {
-        Ok(rest) => home.join(rest),
-        Err(_) => path.to_path_buf(),
+/// Expands a leading `~` component. Other paths are returned unchanged.
+pub(crate) fn expand_tilde(path: &Path) -> PathBuf {
+    expand_tilde_to(path, home_dir().as_deref())
+}
+
+fn expand_tilde_to(path: &Path, home: Option<&Path>) -> PathBuf {
+    match (path.strip_prefix("~"), home) {
+        (Ok(rest), Some(home)) => home.join(rest),
+        _ => path.to_path_buf(),
     }
 }
 
@@ -126,19 +128,19 @@ mod tests {
     fn expand_tilde_with_home() {
         let home = Path::new("/home/user");
         assert_eq!(
-            expand_tilde(Path::new("~/Music"), Some(home)),
+            expand_tilde_to(Path::new("~/Music"), Some(home)),
             PathBuf::from("/home/user/Music")
         );
         assert_eq!(
-            expand_tilde(Path::new("~"), Some(home)),
+            expand_tilde_to(Path::new("~"), Some(home)),
             PathBuf::from("/home/user")
         );
         assert_eq!(
-            expand_tilde(Path::new("/absolute/music"), Some(home)),
+            expand_tilde_to(Path::new("/absolute/music"), Some(home)),
             PathBuf::from("/absolute/music")
         );
         assert_eq!(
-            expand_tilde(Path::new("relative/music"), Some(home)),
+            expand_tilde_to(Path::new("relative/music"), Some(home)),
             PathBuf::from("relative/music")
         );
     }
@@ -146,11 +148,11 @@ mod tests {
     #[test]
     fn expand_tilde_without_home() {
         assert_eq!(
-            expand_tilde(Path::new("~/Music"), None),
+            expand_tilde_to(Path::new("~/Music"), None),
             PathBuf::from("~/Music")
         );
         assert_eq!(
-            expand_tilde(Path::new("/absolute/music"), None),
+            expand_tilde_to(Path::new("/absolute/music"), None),
             PathBuf::from("/absolute/music")
         );
     }

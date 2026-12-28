@@ -6,14 +6,14 @@
 
 use std::path::{Path, PathBuf};
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 use crate::dsp::gain::Normalization;
 use crate::i18n::Language;
-use crate::paths::{expand_tilde, home_dir};
+use crate::paths::expand_tilde;
 
 /// Default online catalog source for searches.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 pub enum SearchSource {
     #[default]
     #[serde(rename = "youtube_music")]
@@ -31,7 +31,8 @@ pub const DEFAULT_DOWNLOAD_PARALLEL: usize = 4;
 pub const DEFAULT_STREAM_RESOLVE_ATTEMPTS: u32 = 5;
 
 /// User configuration.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(default)]
 pub struct Config {
     /// Local music folder for offline tracks (default: `~/Music`).
     pub music_dir: PathBuf,
@@ -83,14 +84,13 @@ impl Config {
     /// leading `~/` in `music_dir` is expanded to the current home directory
     /// and `volume` is clamped to `0.0..=1.0`.
     pub fn load(path: &Path) -> crate::Result<Self> {
-        let mut config = match std::fs::read_to_string(path) {
-            Ok(input) => Self::from_toml_str(&input)?,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Self::default(),
-            Err(err) => return Err(crate::Error::Io(err)),
-        };
-        // Also for the defaults (`~/Music`) when there is no file.
-        config.music_dir = expand_tilde(&config.music_dir, home_dir().as_deref());
-        Ok(config)
+        match std::fs::read_to_string(path) {
+            Ok(input) => Self::from_toml_str(&input).map(Self::with_home),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                Ok(Self::default().with_home())
+            }
+            Err(err) => Err(crate::Error::Io(err)),
+        }
     }
 
     /// Like [`Config::load`], with the defaults for a file that cannot be
@@ -98,12 +98,13 @@ impl Config {
     pub fn load_or_default(path: &Path) -> (Self, Option<crate::Error>) {
         match Self::load(path) {
             Ok(config) => (config, None),
-            Err(err) => {
-                let mut config = Self::default();
-                config.music_dir = expand_tilde(&config.music_dir, home_dir().as_deref());
-                (config, Some(err))
-            }
+            Err(err) => (Self::default().with_home(), Some(err)),
         }
+    }
+
+    fn with_home(mut self) -> Self {
+        self.music_dir = expand_tilde(&self.music_dir);
+        self
     }
 
     /// Parses a TOML document, keeping the defaults for omitted fields.
@@ -112,29 +113,23 @@ impl Config {
     /// environment. In particular `~/` is expanded by [`Config::load`], not
     /// here.
     pub fn from_toml_str(input: &str) -> crate::Result<Self> {
-        let file: ConfigFile = toml::from_str(input).map_err(toml_error)?;
-        Ok(Self::from_file(file))
+        let mut config: Self = toml::from_str(input).map_err(toml_error)?;
+        config.fix_ranges();
+        Ok(config)
     }
 
-    fn from_file(file: ConfigFile) -> Self {
+    /// Brings every number back to a value that makes sense. A NaN would turn
+    /// the whole output into NaN samples.
+    fn fix_ranges(&mut self) {
         let defaults = Self::default();
-        let volume = if file.volume.is_finite() {
-            file.volume.clamp(0.0, 1.0)
-        } else {
-            defaults.volume
-        };
-        Config {
-            music_dir: file.music_dir,
-            audio_device: file.audio_device,
-            volume,
-            normalization: Normalization::from(file.normalization),
-            default_source: file.default_source,
-            language: file.language,
-            download_parallel: file.download_parallel.clamp(1, 8),
-            stream_resolve_attempts: file.stream_resolve_attempts.clamp(1, 10),
-            update_tools: file.update_tools,
-            logo: file.logo,
-        }
+        let finite_or = |value: f32, default: f32| if value.is_finite() { value } else { default };
+        self.volume = finite_or(self.volume, defaults.volume).clamp(0.0, 1.0);
+        let norm = &mut self.normalization;
+        norm.target_lufs = finite_or(norm.target_lufs, defaults.normalization.target_lufs);
+        norm.max_boost_db =
+            finite_or(norm.max_boost_db, defaults.normalization.max_boost_db).max(0.0);
+        self.download_parallel = self.download_parallel.clamp(1, 8);
+        self.stream_resolve_attempts = self.stream_resolve_attempts.clamp(1, 10);
     }
 }
 
@@ -142,87 +137,10 @@ pub(crate) fn toml_error(err: impl Into<Box<dyn std::error::Error + Send + Sync>
     crate::Error::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, err))
 }
 
-/// [`Config`] as written in the file.
-#[derive(Debug, Deserialize)]
-#[serde(default)]
-struct ConfigFile {
-    music_dir: PathBuf,
-    audio_device: Option<String>,
-    volume: f32,
-    normalization: NormalizationFile,
-    default_source: SearchSource,
-    language: Language,
-    download_parallel: usize,
-    stream_resolve_attempts: u32,
-    update_tools: bool,
-    logo: String,
-}
-
-impl Default for ConfigFile {
-    fn default() -> Self {
-        ConfigFile::from(&Config::default())
-    }
-}
-
-impl From<&Config> for ConfigFile {
-    fn from(config: &Config) -> Self {
-        ConfigFile {
-            music_dir: config.music_dir.clone(),
-            audio_device: config.audio_device.clone(),
-            volume: config.volume,
-            normalization: NormalizationFile::from(config.normalization),
-            default_source: config.default_source,
-            language: config.language,
-            download_parallel: config.download_parallel,
-            stream_resolve_attempts: config.stream_resolve_attempts,
-            update_tools: config.update_tools,
-            logo: config.logo.clone(),
-        }
-    }
-}
-
-/// Serde mirror of [`Normalization`], which does not implement serde itself.
-#[derive(Debug, Deserialize)]
-#[serde(default)]
-struct NormalizationFile {
-    enabled: bool,
-    target_lufs: f32,
-    max_boost_db: f32,
-}
-
-impl Default for NormalizationFile {
-    fn default() -> Self {
-        NormalizationFile::from(Normalization::default())
-    }
-}
-
-impl From<Normalization> for NormalizationFile {
-    fn from(normalization: Normalization) -> Self {
-        NormalizationFile {
-            enabled: normalization.enabled,
-            target_lufs: normalization.target_lufs,
-            max_boost_db: normalization.max_boost_db,
-        }
-    }
-}
-
-impl From<NormalizationFile> for Normalization {
-    /// Non-finite values fall back to the defaults (a NaN gain would turn the
-    /// whole output into NaN samples); the boost cannot be negative.
-    fn from(file: NormalizationFile) -> Self {
-        let defaults = Normalization::default();
-        let finite_or = |v: f32, d: f32| if v.is_finite() { v } else { d };
-        Normalization {
-            enabled: file.enabled,
-            target_lufs: finite_or(file.target_lufs, defaults.target_lufs),
-            max_boost_db: finite_or(file.max_boost_db, defaults.max_boost_db).max(0.0),
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::paths::home_dir;
     use crate::temp_dir::TempDir;
 
     #[test]
@@ -233,7 +151,7 @@ mod tests {
         let config = Config::load(&path).unwrap();
         // Defaults, with `~/Music` expanded like a loaded file would be.
         let expected = Config {
-            music_dir: expand_tilde(&Config::default().music_dir, home_dir().as_deref()),
+            music_dir: expand_tilde(&Config::default().music_dir),
             ..Config::default()
         };
         assert_eq!(config, expected);

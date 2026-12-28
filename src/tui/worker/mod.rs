@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
-use std::thread::{self, JoinHandle};
+use std::thread;
 
 use crate::catalog::{AlbumWithTracks, ArtistMoreRef, ArtistPage, ArtistSummary, Catalog};
 use crate::config::SearchSource;
@@ -114,7 +114,6 @@ pub enum Job {
         path: PathBuf,
         default_source: SearchSource,
     },
-    Shutdown,
 }
 
 /// Results sent back from the background worker to the TUI loop.
@@ -236,7 +235,6 @@ pub struct Worker {
     rx: Receiver<Reply>,
     cache: Cache,
     latest_play_generation: Arc<AtomicU64>,
-    threads: Vec<JoinHandle<()>>,
 }
 
 impl Worker {
@@ -246,8 +244,9 @@ impl Worker {
         let cache: Cache = Arc::default();
         let details_cache: DetailsCache = Arc::default();
         let latest_play_generation = Arc::new(AtomicU64::new(0));
-        let mut threads = Vec::new();
-        let mut queue = |name: &str| {
+        // Nobody waits for the threads, as yt-dlp may take long: they end once
+        // the worker is gone and with it their queues.
+        let queue = |name: &str| {
             let (job_tx, job_rx) = mpsc::channel();
             let replies = res_tx.clone();
             let runner = JobRunner {
@@ -258,11 +257,10 @@ impl Worker {
                 details_cache: details_cache.clone(),
                 latest_play_generation: latest_play_generation.clone(),
             };
-            let thread = thread::Builder::new()
+            thread::Builder::new()
                 .name(name.into())
                 .spawn(move || runner.run(&job_rx, &replies))
                 .expect("spawn tui worker");
-            threads.push(thread);
             job_tx
         };
         let playback = queue("musicah-playback");
@@ -277,7 +275,6 @@ impl Worker {
             rx: res_rx,
             cache,
             latest_play_generation,
-            threads,
         }
     }
 
@@ -317,29 +314,12 @@ impl Worker {
             | Job::FetchTrackDetails { .. } => &self.browsing,
             Job::PreResolve { .. } => &self.preload,
             Job::ScanLocal { .. } | Job::ImportPlaylist { .. } => &self.library,
-            Job::Shutdown => {
-                for queue in [&self.playback, &self.browsing, &self.preload] {
-                    let _ = queue.send(Request {
-                        activity,
-                        job: Job::Shutdown,
-                    });
-                }
-                &self.library
-            }
         };
         let _ = queue.send(Request { activity, job });
     }
 
     pub fn try_recv(&self) -> Option<Reply> {
         self.rx.try_recv().ok()
-    }
-}
-
-impl Drop for Worker {
-    fn drop(&mut self) {
-        self.send(Job::Shutdown);
-        // Do not block exit indefinitely if yt-dlp is currently running.
-        self.threads.clear();
     }
 }
 

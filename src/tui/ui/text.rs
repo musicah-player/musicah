@@ -1,7 +1,5 @@
 //! Cutting and formatting text.
 
-use std::time::Duration;
-
 use ratatui::style::Style;
 use ratatui::text::Span;
 
@@ -30,18 +28,6 @@ pub(super) fn format_bytes(bytes: u64) -> String {
         format!("{:.1} KiB", b / KIB)
     } else {
         format!("{bytes} B")
-    }
-}
-
-pub(super) fn format_mmss(d: Duration) -> String {
-    let secs = d.as_secs();
-    let h = secs / 3600;
-    let m = (secs % 3600) / 60;
-    let s = secs % 60;
-    if h > 0 {
-        format!("{h}:{m:02}:{s:02}")
-    } else {
-        format!("{m:02}:{s:02}")
     }
 }
 

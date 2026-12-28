@@ -12,9 +12,10 @@ mod tracks;
 pub(super) use albums::{album_queued_toast, enqueue_tracks, toggle_saved};
 pub(super) use list::{change_sort, go_back_or_clear_filter, open_filter, toggle_offline_only};
 pub(super) use playlists::{
-    confirm_delete_playlist, confirm_rename_playlist, confirm_save_queue_as_playlist,
-    create_playlist, open_playlist_picker, remove_selected_playlist_entry, reorder_playlist_entry,
-    request_delete_playlist, request_rename_playlist,
+    add_to_playlist, confirm_delete_playlist, confirm_rename_playlist,
+    confirm_save_queue_as_playlist, create_playlist, import_playlist, open_playlist_picker,
+    remove_selected_playlist_entry, reorder_playlist_entry, request_delete_playlist,
+    request_rename_playlist,
 };
 pub(super) use queue::{
     clear_queue, enqueue_selected, move_queue_item, remove_selected_queue_item, request_save_queue,
@@ -34,7 +35,6 @@ use crate::tui::library_views::{
     open_playlist_view,
 };
 use crate::tui::play_control::PlayControl;
-use crate::tui::playback::start_track;
 use crate::tui::state::{
     ActivityKind, AlbumListKind, AppState, ArtistEntry, ArtistSection, MainView, NavItem, Pane,
     SearchMode, TrackListKind, TrackRow,
@@ -55,6 +55,14 @@ pub(in crate::tui) struct KeyCtx<'a> {
     pub config: &'a Config,
     pub play_ctrl: &'a mut PlayControl,
     pub session_language_override: &'a mut Option<Language>,
+}
+
+impl KeyCtx<'_> {
+    /// Sends a job to the background, announced by `message` until it is done.
+    fn start_job(&self, state: &mut AppState, kind: ActivityKind, message: String, job: Job) {
+        let activity = state.begin_activity(kind, message);
+        self.worker.send_for(activity, job);
+    }
 }
 
 pub(super) fn switch_language(state: &mut AppState, ctx: &mut KeyCtx<'_>) {
@@ -97,119 +105,84 @@ pub(super) fn open_track_info(state: &mut AppState, ctx: &mut KeyCtx<'_>) {
 
 pub(super) fn run_search(
     state: &mut AppState,
-    library: &Library,
-    worker: &Worker,
-    q: String,
+    ctx: &mut KeyCtx<'_>,
+    query: String,
     mode: SearchMode,
 ) {
     let t = i18n::text(state.language);
-    match mode {
+    let (busy, job) = match mode {
+        SearchMode::Library => return search_library(state, ctx.library, &query),
         SearchMode::BestAll => {
-            let local_tracks = library
-                .list_local_tracks()
-                .unwrap_or_default()
-                .into_iter()
-                .map(|tr| tr.info)
-                .collect();
-            let message = format!("{} \"{q}\"…", t.busy_searching_best);
-            let activity = state.begin_activity(ActivityKind::Page, message);
-            worker.send_for(
-                activity,
-                Job::SearchBest {
-                    query: q,
-                    local_tracks,
-                },
-            );
+            let local_tracks = ctx.library.list_local_tracks().unwrap_or_default();
+            let job = Job::SearchBest {
+                query: query.clone(),
+                local_tracks: local_tracks.into_iter().map(|track| track.info).collect(),
+            };
+            (t.busy_searching_best, job)
         }
-        SearchMode::Library => {
-            let found_tracks = library.search_tracks(&q, 100);
-            let found_albums = library.search_albums(&q, 30).unwrap_or_default();
-            match found_tracks {
-                Ok(found) if found.is_empty() && !found_albums.is_empty() => {
-                    let count = found_albums.len();
-                    let summaries = found_albums;
-                    state.show_albums(
-                        format!("{}: {q}", t.library_search_prefix),
-                        AlbumListKind::Results,
-                        summaries,
-                    );
-                    state.pane = Pane::Main;
-                    state.set_toast(format!("{}: {count}", t.toast_found_albums));
-                }
-                Ok(found) => {
-                    let count = found.len();
-                    state.show_tracks(
-                        format!("{}: {q}", t.library_search_prefix),
-                        TrackListKind::Results,
-                        TrackRow::from_library_tracks(found),
-                    );
-                    state.pane = Pane::Main;
-                    state.set_toast(format!("{}: {count}", t.toast_found_tracks_library));
-                }
-                Err(err) => state.set_toast(format!("{}: {err}", t.toast_db_error)),
-            }
-        }
-        SearchMode::YouTubeMusicAlbums => {
-            let message = format!("{} \"{q}\"…", t.busy_searching_albums);
-            let activity = state.begin_activity(ActivityKind::Page, message);
-            worker.send_for(activity, Job::SearchAlbums { query: q });
-        }
-        SearchMode::YouTubeMusicArtists => {
-            let message = format!("{} \"{q}\"…", t.busy_searching_artists);
-            let activity = state.begin_activity(ActivityKind::Page, message);
-            worker.send_for(activity, Job::SearchArtists { query: q });
-        }
-        other => {
-            let message = format!("{} \"{q}\"…", t.busy_searching);
-            let activity = state.begin_activity(ActivityKind::Page, message);
-            worker.send_for(
-                activity,
-                Job::SearchSongs {
-                    query: q,
-                    mode: other,
-                },
-            );
-        }
+        SearchMode::YouTubeMusicAlbums => (
+            t.busy_searching_albums,
+            Job::SearchAlbums {
+                query: query.clone(),
+            },
+        ),
+        SearchMode::YouTubeMusicArtists => (
+            t.busy_searching_artists,
+            Job::SearchArtists {
+                query: query.clone(),
+            },
+        ),
+        mode => (
+            t.busy_searching,
+            Job::SearchSongs {
+                query: query.clone(),
+                mode,
+            },
+        ),
+    };
+    let message = format!("{busy} \"{query}\"…");
+    ctx.start_job(state, ActivityKind::Page, message, job);
+}
+
+fn search_library(state: &mut AppState, library: &Library, query: &str) {
+    let t = i18n::text(state.language);
+    let title = format!("{}: {query}", t.library_search_prefix);
+    let tracks = match library.search_tracks(query, 100) {
+        Ok(tracks) => tracks,
+        Err(err) => return state.show_db_error(&err),
+    };
+    let albums = library.search_albums(query, 30).unwrap_or_default();
+    if tracks.is_empty() && !albums.is_empty() {
+        let count = albums.len();
+        state.show_albums(title, AlbumListKind::Results, albums);
+        state.set_toast(format!("{}: {count}", t.toast_found_albums));
+    } else {
+        let count = tracks.len();
+        let rows = TrackRow::from_library_tracks(tracks);
+        state.show_tracks(title, TrackListKind::Results, rows);
+        state.set_toast(format!("{}: {count}", t.toast_found_tracks_library));
     }
+    state.pane = Pane::Main;
 }
 
 /// Opens a Library entry in the Main pane.
 pub(super) fn open_nav_item(state: &mut AppState, ctx: &mut KeyCtx<'_>, item: NavItem) {
-    let t = i18n::text(state.language);
     let library = ctx.library;
     match item {
-        NavItem::Favorites => {
-            load_favorites_view(library, state);
-            state.pane = Pane::Main;
-        }
-        NavItem::SavedAlbums => {
-            load_saved_albums_view(library, state);
-            state.pane = Pane::Main;
-        }
-        NavItem::Artists => {
-            load_library_artists_view(library, state);
-            state.pane = Pane::Main;
-        }
-        NavItem::LocalFiles => {
-            load_local_files_view(library, state);
-            state.pane = Pane::Main;
-        }
-        NavItem::RecentlyPlayed => {
-            load_recently_played_view(library, state);
-            state.pane = Pane::Main;
-        }
-        NavItem::MostPlayed => {
-            load_most_played_view(library, state);
-            state.pane = Pane::Main;
-        }
-        NavItem::Search => state.open_search(),
-        NavItem::Playlist(pl) => match open_playlist_view(library, state, &pl) {
-            Ok(()) => state.pane = Pane::Main,
-            Err(err) => {
-                state.set_toast(format!("{}: {err}", t.toast_db_error));
+        NavItem::Favorites => load_favorites_view(library, state),
+        NavItem::SavedAlbums => load_saved_albums_view(library, state),
+        NavItem::Artists => load_library_artists_view(library, state),
+        NavItem::LocalFiles => load_local_files_view(library, state),
+        NavItem::RecentlyPlayed => load_recently_played_view(library, state),
+        NavItem::MostPlayed => load_most_played_view(library, state),
+        NavItem::Search => return state.open_search(),
+        NavItem::Playlist(playlist) => {
+            if let Err(err) = open_playlist_view(library, state, &playlist) {
+                return state.show_db_error(&err);
             }
-        },
+        }
     }
+    state.pane = Pane::Main;
 }
 
 pub(super) fn activate_selection(state: &mut AppState, ctx: &mut KeyCtx<'_>) {
@@ -229,7 +202,7 @@ pub(super) fn activate_selection(state: &mut AppState, ctx: &mut KeyCtx<'_>) {
                 let start = state.main_selected.min(rows.len() - 1);
                 let all = state.current_track_infos();
                 if let Some(first) = state.replace_queue(all, start) {
-                    start_track(library, ctx.worker, state, ctx.play_ctrl, first);
+                    ctx.start_track(state, first);
                 }
             }
             MainView::AlbumList { albums, .. } => {
@@ -246,13 +219,10 @@ pub(super) fn activate_selection(state: &mut AppState, ctx: &mut KeyCtx<'_>) {
                     open_library_artist_view(library, state, artist);
                 } else {
                     let message = format!("{} {}…", t.busy_opening_artist, artist.name);
-                    let activity = state.begin_activity(ActivityKind::Page, message);
-                    ctx.worker.send_for(
-                        activity,
-                        Job::FetchArtist {
-                            browse_id: artist.id,
-                        },
-                    );
+                    let job = Job::FetchArtist {
+                        browse_id: artist.id,
+                    };
+                    ctx.start_job(state, ActivityKind::Page, message, job);
                 }
             }
             MainView::Artist {
@@ -272,7 +242,7 @@ pub(super) fn activate_selection(state: &mut AppState, ctx: &mut KeyCtx<'_>) {
                             .filter(|e| matches!(e, ArtistEntry::Song(_)))
                             .count();
                         if let Some(first) = state.replace_queue(songs, start) {
-                            start_track(library, ctx.worker, state, ctx.play_ctrl, first);
+                            ctx.start_track(state, first);
                         }
                     }
                     ArtistEntry::Album { info, .. } => open_album(state, ctx, info),
@@ -298,8 +268,7 @@ pub(super) fn activate_selection(state: &mut AppState, ctx: &mut KeyCtx<'_>) {
                             *loading = Some(section);
                         }
                         let message = format!("{}…", t.busy_loading_more);
-                        let activity = state.begin_activity(ActivityKind::Background, message);
-                        ctx.worker.send_for(activity, job);
+                        ctx.start_job(state, ActivityKind::Background, message, job);
                     }
                 }
             }
@@ -307,7 +276,7 @@ pub(super) fn activate_selection(state: &mut AppState, ctx: &mut KeyCtx<'_>) {
         Pane::Queue => {
             state.abandon_play();
             if let Some(track) = state.queue.select(state.queue_selected).cloned() {
-                start_track(library, ctx.worker, state, ctx.play_ctrl, track);
+                ctx.start_track(state, track);
             }
         }
     }
@@ -318,8 +287,12 @@ pub(in crate::tui) fn scan_music(state: &mut AppState, ctx: &mut KeyCtx<'_>) {
     let t = i18n::text(state.language);
     let dir = ctx.config.music_dir.clone();
     let message = format!("{} {}…", t.busy_scanning, dir.display());
-    let activity = state.begin_activity(ActivityKind::Library, message);
-    ctx.worker.send_for(activity, Job::ScanLocal { dir });
+    ctx.start_job(
+        state,
+        ActivityKind::Library,
+        message,
+        Job::ScanLocal { dir },
+    );
 }
 
 #[cfg(test)]

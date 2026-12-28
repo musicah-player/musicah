@@ -30,33 +30,12 @@ pub(super) fn reload_playlists(library: &Library, state: &mut AppState) {
 }
 
 pub(super) fn load_favorites_view(library: &Library, state: &mut AppState) {
-    if let Some(rows) = favorite_rows(library, state) {
+    if let Ok(favorites) = library.list_favorites() {
         let t = i18n::text(state.language);
+        state.set_favorites_cache(&favorites);
+        let rows = TrackRow::from_library_tracks(favorites);
         state.show_tracks(t.nav_favorites, TrackListKind::Favorites, rows);
     }
-}
-
-/// Reloads Favorites in place (e.g. after un-favoriting a row) if it is the
-/// current view; always refreshes the favorites cache.
-pub(super) fn refresh_favorites_view(library: &Library, state: &mut AppState) {
-    let Some(rows) = favorite_rows(library, state) else {
-        return;
-    };
-    if let MainView::TrackList {
-        title,
-        kind: TrackListKind::Favorites,
-        ..
-    } = &state.main_view
-    {
-        let title = title.clone();
-        state.refresh_view(MainView::track_list(title, TrackListKind::Favorites, rows));
-    }
-}
-
-fn favorite_rows(library: &Library, state: &mut AppState) -> Option<Vec<TrackRow>> {
-    let favs = library.list_favorites().ok()?;
-    state.set_favorites_cache(&favs);
-    Some(TrackRow::from_library_tracks(favs))
 }
 
 pub(super) fn load_saved_albums_view(library: &Library, state: &mut AppState) {
@@ -150,22 +129,10 @@ pub(super) fn load_local_files_view(library: &Library, state: &mut AppState) {
     }
 }
 
-pub(super) fn is_local_files_view(state: &AppState) -> bool {
-    matches!(state.track_list_kind(), Some(TrackListKind::LocalFiles))
-}
-
-/// Reloads Local Files in place (e.g. after a download completes).
+/// Reloads Local Files in place, if on screen (e.g. after a download).
 pub(super) fn refresh_local_files_view(library: &Library, state: &mut AppState) {
-    if !is_local_files_view(state) {
-        return;
-    }
-    let t = i18n::text(state.language);
-    if let Ok(tracks) = library.list_local_tracks() {
-        state.refresh_view(MainView::track_list(
-            t.nav_local_files,
-            TrackListKind::LocalFiles,
-            TrackRow::from_library_tracks(tracks),
-        ));
+    if state.track_list_kind() == Some(&TrackListKind::LocalFiles) {
+        let _ = refresh_current_view(library, state);
     }
 }
 
@@ -202,71 +169,45 @@ pub(super) fn go_back(library: &Library, state: &mut AppState) {
     if !state.pop_view() {
         return;
     }
-    let result = match &state.main_view {
-        MainView::TrackList {
-            kind: TrackListKind::Playlist { .. },
-            ..
-        } => {
-            let selected = state.selected_row().map(|row| row.info.track_ref.clone());
-            refresh_playlist_view(library, state).map(|()| {
-                if let Some(track_ref) = selected {
-                    state.select_nearest(&track_ref);
-                }
-            })
-        }
-        MainView::TrackList {
-            kind: TrackListKind::Favorites,
-            ..
-        } => {
-            refresh_favorites_view(library, state);
-            Ok(())
-        }
-        MainView::TrackList {
-            kind: TrackListKind::LocalFiles,
-            ..
-        } => {
-            refresh_local_files_view(library, state);
-            Ok(())
-        }
-        MainView::AlbumList {
-            kind: AlbumListKind::Saved,
-            ..
-        } => refresh_saved_albums_view(library, state),
-        _ => Ok(()),
+    let selected = match state.current_playlist_id() {
+        Some(_) => state.selected_row().map(|row| row.info.track_ref.clone()),
+        None => None,
     };
-    if let Err(err) = result {
+    if let Err(err) = refresh_current_view(library, state) {
         logging::warn("library", &format!("cannot refresh the view: {err}"));
+    } else if let Some(track_ref) = selected {
+        state.select_nearest(&track_ref);
     }
 }
 
-fn refresh_saved_albums_view(library: &Library, state: &mut AppState) -> crate::Result<()> {
-    let t = i18n::text(state.language);
-    let albums = library.list_saved_albums()?;
-    state.refresh_view(MainView::album_list(
-        t.nav_saved_albums,
-        AlbumListKind::Saved,
-        albums,
-    ));
-    Ok(())
-}
-
-/// Reloads the playlist currently on screen in place.
-pub(super) fn refresh_playlist_view(library: &Library, state: &mut AppState) -> crate::Result<()> {
-    let MainView::TrackList {
-        title,
-        kind: TrackListKind::Playlist { id },
-        ..
-    } = &state.main_view
-    else {
-        return Ok(());
+/// Reads the view on screen again, in place, if it comes from the library.
+pub(super) fn refresh_current_view(library: &Library, state: &mut AppState) -> crate::Result<()> {
+    let view = match &state.main_view {
+        MainView::TrackList { title, kind, .. } => {
+            let rows = match kind {
+                TrackListKind::Favorites => {
+                    TrackRow::from_library_tracks(library.list_favorites()?)
+                }
+                TrackListKind::LocalFiles => {
+                    TrackRow::from_library_tracks(library.list_local_tracks()?)
+                }
+                TrackListKind::Playlist { id } => playlist_rows(library, *id)?,
+                _ => return Ok(()),
+            };
+            MainView::track_list(title.clone(), kind.clone(), rows)
+        }
+        MainView::AlbumList {
+            title,
+            kind: AlbumListKind::Saved,
+            ..
+        } => MainView::album_list(
+            title.clone(),
+            AlbumListKind::Saved,
+            library.list_saved_albums()?,
+        ),
+        _ => return Ok(()),
     };
-    let (title, id) = (title.clone(), *id);
-    let rows = playlist_rows(library, id)?;
-    state.refresh_view(MainView::track_list(
-        title,
-        TrackListKind::Playlist { id },
-        rows,
-    ));
+    state.refresh_view(view);
     Ok(())
 }
 

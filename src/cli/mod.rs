@@ -6,12 +6,11 @@ mod info;
 mod output;
 mod play;
 
-use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use crate::catalog::Catalog;
 use crate::config::Config;
-use crate::paths::{default_config_path, default_tools_dir, expand_tilde, home_dir};
+use crate::paths::{default_config_path, default_tools_dir};
 use crate::source::ytdlp::YtDlp;
 use crate::tools;
 use crate::types::TrackInfo;
@@ -69,10 +68,6 @@ fn first_result(config: &Config, ytdlp: &YtDlp, query: &str) -> Result<TrackInfo
     let first = first.ok_or_else(|| format!("no results for \"{query}\""))?;
     eprintln!("found: {}", format_track(&first));
     Ok(first)
-}
-
-fn expand_cli_tilde(path: &Path) -> PathBuf {
-    expand_tilde(path, home_dir().as_deref())
 }
 
 #[cfg(test)]

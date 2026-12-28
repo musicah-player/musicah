@@ -6,6 +6,8 @@
 //! - Opus `R128_TRACK_GAIN` (RFC 7845 §5.2.1): Q7.8 fixed point dB, relative
 //!   to -23 LUFS (EBU R128).
 
+use serde::Deserialize;
+
 use crate::types::GainInfo;
 
 /// Reference loudness of ReplayGain 2.0 gains.
@@ -14,7 +16,8 @@ pub const REPLAYGAIN_REFERENCE_LUFS: f32 = -18.0;
 pub const R128_REFERENCE_LUFS: f32 = -23.0;
 
 /// User-facing normalization settings.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(default)]
 pub struct Normalization {
     pub enabled: bool,
     /// Loudness every track is brought to, in LUFS.

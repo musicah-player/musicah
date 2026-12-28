@@ -5,21 +5,21 @@ use std::process::ExitCode;
 
 use crate::download::download_track;
 use crate::library::Library;
-use crate::paths::default_data_dir;
+use crate::paths::{default_library_path, expand_tilde};
 use crate::source::ytdlp::YtDlp;
 
 use super::args::{DownloadArgs, Target, classify};
 use super::output::{format_track, print_error};
-use super::{expand_cli_tilde, first_result, load_config, prepare_tools};
+use super::{first_result, load_config, prepare_tools};
 
 pub(super) fn run_download(args: DownloadArgs) -> ExitCode {
     let config = load_config();
     let dest_dir = match args.dir {
-        Some(dir) => expand_cli_tilde(&dir),
+        Some(dir) => expand_tilde(&dir),
         None => config.music_dir.clone(),
     };
 
-    let db_path = default_data_dir().join("library.db");
+    let db_path = default_library_path();
     let library = match Library::open(&db_path) {
         Ok(lib) => lib,
         Err(err) => {

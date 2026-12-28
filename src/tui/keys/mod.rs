@@ -6,7 +6,6 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::i18n;
 use crate::queue::RepeatMode;
-use crate::tui::playback::{seek_by, start_track, step_engine_volume, toggle_play};
 use crate::tui::state::{AppState, Overlay, Pane};
 
 use super::actions::{
@@ -61,23 +60,13 @@ fn handle_global_key(key: KeyEvent, state: &mut AppState, ctx: &mut KeyCtx<'_>) 
         KeyCode::Char('L') => switch_language(state, ctx),
         KeyCode::Char('i') => open_track_info(state, ctx),
 
-        KeyCode::Char(' ') | KeyCode::Char('p') => {
-            toggle_play(engine, ctx.library, ctx.worker, state, ctx.play_ctrl);
-        }
-        KeyCode::Left => seek_by(engine, if shift { -30 } else { -5 }),
-        KeyCode::Right => seek_by(engine, if shift { 30 } else { 5 }),
-        KeyCode::Char('+') | KeyCode::Char('=') => step_engine_volume(engine, 5),
-        KeyCode::Char('-') => step_engine_volume(engine, -5),
-        KeyCode::Char('N') => {
-            if let Some(next) = state.queue.next_manual().cloned() {
-                start_track(ctx.library, ctx.worker, state, ctx.play_ctrl, next);
-            }
-        }
-        KeyCode::Char('P') => {
-            if let Some(prev) = state.queue.prev().cloned() {
-                start_track(ctx.library, ctx.worker, state, ctx.play_ctrl, prev);
-            }
-        }
+        KeyCode::Char(' ') | KeyCode::Char('p') => ctx.toggle_play(state),
+        KeyCode::Left => engine.seek_by(if shift { -30 } else { -5 }),
+        KeyCode::Right => engine.seek_by(if shift { 30 } else { 5 }),
+        KeyCode::Char('+') | KeyCode::Char('=') => engine.step_volume(5),
+        KeyCode::Char('-') => engine.step_volume(-5),
+        KeyCode::Char('N') => ctx.play_next(state),
+        KeyCode::Char('P') => ctx.play_previous(state),
         KeyCode::Char('r') => {
             let mode_str = match state.queue.cycle_repeat() {
                 RepeatMode::Off => t.repeat_off,

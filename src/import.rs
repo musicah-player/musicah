@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::links;
-use crate::paths::{expand_tilde, home_dir};
+use crate::paths::expand_tilde;
 use crate::source::scan::is_supported_audio;
 use crate::types::TrackRef;
 
@@ -272,7 +272,7 @@ fn percent_decode(text: &str) -> String {
 }
 
 fn resolve_local_path(line: &str, base_dir: Option<&Path>) -> PathBuf {
-    let path = expand_tilde(Path::new(line), home_dir().as_deref());
+    let path = expand_tilde(Path::new(line));
     if path.is_absolute() {
         return path;
     }
