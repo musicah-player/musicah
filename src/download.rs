@@ -100,8 +100,8 @@ fn download_inner(
     };
 
     let tmp_path = &downloaded.path;
-    let meta = match fs::metadata(tmp_path) {
-        Ok(m) if m.is_file() && m.len() > 0 => m,
+    match fs::metadata(tmp_path) {
+        Ok(m) if m.is_file() && m.len() > 0 => {}
         Ok(_) => {
             cleanup_temp_files(dest_dir, &temp_prefix);
             return Err(Error::Media(format!(
@@ -116,8 +116,7 @@ fn download_inner(
                 format!("cannot verify downloaded file {}: {err}", tmp_path.display()),
             )));
         }
-    };
-    let _ = meta;
+    }
 
     let merged_online = merge_online_info(track_ref, known_info, downloaded.metadata.as_ref());
     let ext = tmp_path

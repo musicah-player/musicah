@@ -41,6 +41,8 @@ const MIN_CHECK_GAP: Duration = Duration::from_secs(3600);
 const MISSING_CHECK_GAP: Duration = Duration::from_secs(30);
 /// How long a failing track waits before the spare copy is tried again.
 const SPARE_GAP: Duration = Duration::from_secs(600);
+/// Deno only runs the scripts yt-dlp needs: it can stay behind for a while.
+const DENO_CHECK_INTERVAL: Duration = Duration::from_secs(30 * 24 * 3600);
 /// Longest wait for the very first download.
 const FIRST_INSTALL_TIMEOUT: Duration = Duration::from_secs(300);
 /// Far above any real release; stops a runaway download.
@@ -104,6 +106,10 @@ struct Saved {
     system_version: Option<String>,
     /// Version that failed where an older one worked.
     rejected: Option<String>,
+    /// Release that does not start on this system.
+    broken: Option<String>,
+    /// Unix time of the last check for a newer Deno.
+    deno_checked_at: u64,
 }
 
 #[derive(Default)]
@@ -116,6 +122,8 @@ struct State {
     check_requested: bool,
     last_check_attempt: Option<Instant>,
     last_spare_use: Option<Instant>,
+    /// The best copy when the spare one was tried.
+    suspect: Option<Version>,
     events: VecDeque<ToolEvent>,
 }
 
@@ -130,6 +138,17 @@ impl State {
             key(b).cmp(&key(a))
         });
         copies
+    }
+
+    /// Managed copies that would never be used: one is enough next to the
+    /// system copy, two without it, so that there is always a spare.
+    fn obsolete(&self) -> Vec<Copy> {
+        let keep = if self.system.is_some() { 1 } else { 2 };
+        let is_system = |copy: &Copy| Some(copy) == self.system.as_ref();
+        let ranked = self.ranked();
+        let useful = ranked.iter().take_while(|copy| !is_system(copy)).take(keep).count();
+        let managed = ranked.into_iter().filter(|copy| !is_system(copy));
+        managed.skip(useful).cloned().collect()
     }
 }
 
@@ -260,16 +279,18 @@ pub fn spare_command() -> Option<(Command, String)> {
     if state.last_spare_use.is_some_and(|at| at.elapsed() < SPARE_GAP) {
         return None;
     }
-    let spare = state.ranked().get(1).map(|copy| (*copy).clone())?;
+    let ranked = state.ranked();
+    let (best, spare) = (ranked.first()?.version.clone(), (*ranked.get(1)?).clone());
+    state.suspect = Some(best);
     state.last_spare_use = Some(Instant::now());
     drop(state);
     Some((toolbox.command_for(&spare.program), spare.version.to_string()))
 }
 
 /// The spare copy worked where the best one did not: use it from now on.
-pub fn reject_current() {
+pub fn reject_suspect() {
     if let Some(toolbox) = TOOLBOX.get() {
-        toolbox.reject_current();
+        toolbox.reject_suspect();
     }
 }
 
@@ -370,12 +391,17 @@ impl Toolbox {
         }
     }
 
-    fn reject_current(&self) {
+    fn reject_suspect(&self) {
         let mut state = self.lock();
+        let suspect = state.suspect.take();
         let ranked = state.ranked();
         let (Some(current), Some(spare)) = (ranked.first(), ranked.get(1)) else {
             return;
         };
+        // An update may have arrived in the meantime: it did not fail.
+        if suspect.as_ref() != Some(&current.version) {
+            return;
+        }
         let (current, spare) = (current.version.to_string(), spare.version.to_string());
         logging::warn("tools", &format!("yt-dlp {current} fails, back to {spare}"));
         state.saved.rejected = Some(current);
@@ -471,22 +497,18 @@ impl Toolbox {
     /// running yt-dlp still needs its files.
     fn prune(&self) {
         let mut state = self.lock();
-        let system = state.system.as_ref().map(|copy| copy.version.clone());
-        let newest = state.managed.iter().map(|copy| copy.version.clone()).max();
-        let keep = if system.is_some() { 1 } else { 2 };
-        state.managed.sort_by(|a, b| b.version.cmp(&a.version));
-        let obsolete = if system.is_some() && system >= newest {
-            // The system caught up.
-            std::mem::take(&mut state.managed)
-        } else {
-            let at = keep.min(state.managed.len());
-            state.managed.split_off(at)
-        };
+        let obsolete = state.obsolete();
+        state.managed.retain(|copy| !obsolete.contains(copy));
         drop(state);
         for copy in obsolete {
             if let Some(dir) = copy.program.parent() {
                 let _ = fs::remove_dir_all(dir);
             }
+        }
+        let mut denos = scan_dirs(&self.root.join("deno"));
+        denos.pop();
+        for (_, dir) in denos {
+            let _ = fs::remove_dir_all(dir);
         }
         // Leftovers of interrupted downloads.
         for tool in ["yt-dlp", "deno"] {
@@ -512,6 +534,14 @@ impl Toolbox {
         let latest = Version::parse(&tag).ok_or_else(|| failed(format!("odd version '{tag}'")))?;
         let newest = {
             let state = self.lock();
+            let known = |saved: &Option<String>| saved.as_deref() == Some(&*latest.to_string());
+            if known(&state.saved.broken) && !self.is_older(state.saved.checked_at, CHECK_INTERVAL) {
+                return Err(does_not_start(&tag));
+            }
+            if known(&state.saved.rejected) && !state.ranked().is_empty() {
+                drop(state);
+                return self.check_done(None);
+            }
             state
                 .system
                 .iter()
@@ -532,11 +562,19 @@ impl Toolbox {
                 .filter(|copy| program_version(&copy.program).as_ref() == Some(&copy.version));
             let Some(copy) = copy else {
                 let _ = fs::remove_dir_all(&dir);
-                return Err(failed(format!("yt-dlp {tag} does not start on this system")));
+                let mut state = self.lock();
+                state.saved.checked_at = now();
+                state.saved.broken = Some(latest.to_string());
+                self.save(&state);
+                return Err(does_not_start(&tag));
             };
             Some(copy)
         };
+        self.check_done(installed)
+    }
 
+    /// Records a completed check, and the copy it installed.
+    fn check_done(&self, installed: Option<Copy>) -> crate::Result<Option<String>> {
         let mut state = self.lock();
         state.saved.checked_at = now();
         let version = installed.map(|copy| {
@@ -550,14 +588,20 @@ impl Toolbox {
         Ok(version)
     }
 
-    fn needs_deno(&self) -> bool {
-        deno_asset().is_some()
-            && find_in_path("deno").is_none()
-            && scan_dirs(&self.root.join("deno")).is_empty()
-            && !self.lock().stopping
+    fn is_older(&self, unix_time: u64, age: Duration) -> bool {
+        now().saturating_sub(unix_time) >= age.as_secs()
     }
 
-    /// Downloads Deno once, if neither the system nor musicah has it.
+    fn needs_deno(&self) -> bool {
+        let state = self.lock();
+        deno_asset().is_some()
+            && find_in_path("deno").is_none()
+            && !state.stopping
+            && (scan_dirs(&self.root.join("deno")).is_empty()
+                || self.is_older(state.saved.deno_checked_at, DENO_CHECK_INTERVAL))
+    }
+
+    /// Downloads Deno if the system has none, and renews it now and then.
     fn ensure_deno(&self) {
         let Some(asset) = deno_asset().filter(|_| self.needs_deno()) else {
             return;
@@ -566,16 +610,30 @@ impl Toolbox {
             let tag = latest_tag(DENO_REPO)?;
             let version =
                 Version::parse(&tag).ok_or_else(|| failed(format!("odd version '{tag}'")))?;
+            let installed = scan_dirs(&self.root.join("deno")).pop();
+            if installed.is_some_and(|(installed, _)| installed >= version) {
+                return Ok(tag);
+            }
             let url = format!("{DENO_REPO}/releases/download/{tag}/{asset}");
             let sum = checksum_for(&get_text(&format!("{url}.sha256sum"))?, "")
                 .ok_or_else(|| failed(format!("no checksum for {asset}")))?;
-            self.install("deno", &version, &url, &sum)?;
+            let dir = self.install("deno", &version, &url, &sum)?;
+            let program = dir.join(format!("deno{}", std::env::consts::EXE_SUFFIX));
+            if program_version(&program).as_ref() != Some(&version) {
+                let _ = fs::remove_dir_all(&dir);
+                return Err(failed(format!("deno {tag} does not start on this system")));
+            }
             Ok(tag)
         };
         match install() {
-            Ok(tag) => logging::info("tools", &format!("deno {tag} installed")),
+            Ok(tag) => logging::info("tools", &format!("deno {tag} ready")),
             Err(err) => logging::warn("tools", &format!("cannot install deno: {err}")),
         }
+        // Also after a failure: an old Deno works, and a missing one is
+        // looked for anyway.
+        let mut state = self.lock();
+        state.saved.deno_checked_at = now();
+        self.save(&state);
     }
 
     /// Downloads, verifies and unpacks an archive into `<tool>/<version>`.
@@ -623,6 +681,10 @@ impl Toolbox {
         file.sync_all()?;
         Ok(hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect())
     }
+}
+
+fn does_not_start(tag: &str) -> crate::Error {
+    failed(format!("yt-dlp {tag} does not start on this system"))
 }
 
 fn failed(message: String) -> crate::Error {
@@ -821,6 +883,45 @@ mod tests {
     }
 
     #[test]
+    fn pruning_keeps_the_copies_that_work() {
+        let obsolete = |state: &State| -> Vec<String> {
+            state.obsolete().iter().map(|copy| copy.version.to_string()).collect()
+        };
+        let mut state = State {
+            system: Some(copy("2026.11.23")),
+            managed: vec![copy("2026.12.12"), copy("2026.12.20")],
+            ..State::default()
+        };
+        assert_eq!(obsolete(&state), ["2026.12.12"]);
+        state.saved.rejected = Some("2026.12.20".into());
+        assert_eq!(obsolete(&state), ["2026.12.20"], "the one in use stays");
+
+        // The system copy is the newest, but it was rejected.
+        state.system = Some(copy("2026.12.20"));
+        state.managed = vec![copy("2026.12.12")];
+        assert!(obsolete(&state).is_empty());
+        state.saved.rejected = None;
+        assert_eq!(obsolete(&state), ["2026.12.12"], "the system caught up");
+
+        state.system = None;
+        state.managed = vec![copy("2026.10.1"), copy("2026.12.12"), copy("2026.11.23")];
+        assert_eq!(obsolete(&state), ["2026.10.01"]);
+    }
+
+    #[test]
+    fn an_update_that_arrives_in_the_meantime_is_not_rejected() {
+        let root = std::env::temp_dir().join(format!("musicah-test-suspect-{}", std::process::id()));
+        let toolbox = Toolbox::open(root);
+        {
+            let mut state = toolbox.lock();
+            state.managed = vec![copy("2026.12.20"), copy("2026.12.12"), copy("2026.11.23")];
+            state.suspect = Some(version("2026.12.12"));
+        }
+        toolbox.reject_suspect();
+        assert_eq!(toolbox.lock().saved.rejected, None);
+    }
+
+    #[test]
     fn rejection_survives_a_restart() {
         let root = std::env::temp_dir().join(format!("musicah-test-tools-{}", std::process::id()));
         let toolbox = Toolbox::open(root.clone());
@@ -828,8 +929,9 @@ mod tests {
             let mut state = toolbox.lock();
             state.system = Some(copy("2026.11.23"));
             state.managed = vec![copy("2026.12.12")];
+            state.suspect = Some(version("2026.12.12"));
         }
-        toolbox.reject_current();
+        toolbox.reject_suspect();
         assert_eq!(
             toolbox.lock().events.pop_front(),
             Some(ToolEvent::RolledBack("2026.11.23".into()))

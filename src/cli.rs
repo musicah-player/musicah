@@ -25,6 +25,7 @@ use crate::engine::output::CpalOutput;
 use crate::engine::{Command, Engine, Event, PlaybackState, Status};
 use crate::library::Library;
 use crate::logo::{self, Logo};
+use crate::import::is_explicit;
 use crate::source::StreamRefresh;
 use crate::source::tags;
 use crate::source::ytdlp::{
@@ -136,7 +137,7 @@ fn classify(target: &OsStr, exists: impl Fn(&Path) -> bool) -> Target {
         .extension()
         .and_then(OsStr::to_str)
         .is_some_and(|ext| AUDIO_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()));
-    if exists(&path) || has_audio_extension || text.contains('/') {
+    if exists(&path) || has_audio_extension || is_explicit(&text) {
         Target::File(path)
     } else {
         Target::Query(text.trim().to_string())
@@ -1056,7 +1057,9 @@ mod tests {
         // Hosts are matched exactly, not by substring.
         assert_eq!(classify_str("https://notyoutube.com/watch?v=hzRltUL5M3k", false), Url("https://notyoutube.com/watch?v=hzRltUL5M3k".to_string()));
         assert_eq!(classify_str("song.flac", false), File(PathBuf::from("song.flac")));
-        assert_eq!(classify_str("Music/track", false), File(PathBuf::from("Music/track")));
+        assert_eq!(classify_str("./track", false), File(PathBuf::from("./track")));
+        assert_eq!(classify_str("Music/track", true), File(PathBuf::from("Music/track")));
+        assert_eq!(classify_str("AC/DC Thunderstruck", false), Query("AC/DC Thunderstruck".to_string()));
         assert_eq!(classify_str("Change", true), File(PathBuf::from("Change")), "existing file without extension");
         assert_eq!(classify_str("Deftones Change", false), Query("Deftones Change".to_string()));
     }

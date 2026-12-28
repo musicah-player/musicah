@@ -2,7 +2,7 @@
 //! Track Info (`i`) modal.
 //!
 //! - **YouTube / YouTube Music**: fast InnerTube `player` POST (~0.3s) using
-//!   `ureq` + system OpenSSL, parsing `videoDetails`, `microformat`, and
+//!   `ureq`, parsing `videoDetails`, `microformat`, and
 //!   structured "Provided to YouTube by …" credits.
 //! - **SoundCloud**: `yt-dlp --dump-single-json --no-download`.
 //! - **Local files**: `lofty` audio properties & extended tags + file size.
@@ -16,8 +16,8 @@ use std::time::{Duration, Instant};
 use lofty::file::{AudioFile, TaggedFileExt};
 use lofty::tag::{Accessor, ItemKey};
 use serde_json::Value;
-use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
+use crate::source::http::tls_config;
 use crate::types::TrackRef;
 
 const INNERTUBE_PLAYER_URL: &str = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false";
@@ -58,17 +58,6 @@ pub fn fetch_details(track_ref: &TrackRef) -> crate::Result<TrackDetails> {
     }
 }
 
-fn details_agent_config() -> ureq::config::Config {
-    let tls = TlsConfig::builder()
-        .provider(TlsProvider::NativeTls)
-        .root_certs(RootCerts::PlatformVerifier)
-        .build();
-    ureq::Agent::config_builder()
-        .tls_config(tls)
-        .timeout_global(Some(HTTP_TIMEOUT))
-        .build()
-}
-
 fn fetch_youtube_details(video_id: &str) -> crate::Result<TrackDetails> {
     let payload = serde_json::json!({
         "videoId": video_id,
@@ -81,7 +70,11 @@ fn fetch_youtube_details(video_id: &str) -> crate::Result<TrackDetails> {
             }
         }
     });
-    let agent = details_agent_config().new_agent();
+    let agent = ureq::Agent::config_builder()
+        .tls_config(tls_config())
+        .timeout_global(Some(HTTP_TIMEOUT))
+        .build()
+        .new_agent();
     let mut response = agent
         .post(INNERTUBE_PLAYER_URL)
         .header("Content-Type", "application/json")
@@ -425,12 +418,6 @@ fn format_yyyymmdd(raw: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn details_agent_uses_native_tls_provider() {
-        let cfg = details_agent_config();
-        assert_eq!(cfg.tls_config().provider(), TlsProvider::NativeTls);
-    }
 
     #[test]
     fn parses_youtube_player_json_and_structured_credits() {

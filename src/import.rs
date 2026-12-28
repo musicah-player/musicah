@@ -322,7 +322,7 @@ fn is_local_path(line: &str) -> bool {
 }
 
 /// A link, or a path that cannot be mistaken for a title.
-fn is_explicit(line: &str) -> bool {
+pub(crate) fn is_explicit(line: &str) -> bool {
     line.contains("://") || has_path_prefix(line) || Path::new(line).is_absolute()
 }
 

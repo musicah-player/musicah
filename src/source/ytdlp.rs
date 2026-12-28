@@ -6,7 +6,7 @@
 //! download-to-disk path, separately from playback resolution.)
 
 use std::io::{self, Read};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
@@ -18,9 +18,11 @@ use crate::logging;
 use crate::tools;
 use crate::types::{HttpStream, MediaInput, SourceKind, TrackInfo, TrackRef};
 
-/// Default timeout for explicit offline downloads (5 minutes), separate from
-/// the 30 s metadata resolution timeout.
-pub const DEFAULT_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(300);
+/// How long an offline download may go without writing anything. There is no
+/// limit on the whole download: a long mix on a slow line takes its time.
+pub const DOWNLOAD_STALL_TIMEOUT: Duration = Duration::from_secs(120);
+/// How often the size of a download is looked at.
+const PROGRESS_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Compact JSON subset printed by `yt-dlp` during single-invocation CLI URL
 /// downloads so we populate SQLite metadata without spawning `yt-dlp` twice.
@@ -79,7 +81,7 @@ impl YtDlp {
     pub fn for_download() -> Self {
         YtDlp {
             binary: tools::YTDLP.to_string(),
-            timeout: DEFAULT_DOWNLOAD_TIMEOUT,
+            timeout: DOWNLOAD_STALL_TIMEOUT,
         }
     }
 
@@ -134,7 +136,11 @@ impl YtDlp {
         }
         args.push(&url);
 
-        let output = self.run_with_options(&args, show_progress, cancel);
+        let output = self.run_command(tools::command(&self.binary), &args, RunOptions {
+            inherit_stdio: show_progress,
+            cancel,
+            written: Some(&|| bytes_written(dest_template)),
+        });
         let path_text = std::fs::read_to_string(&path_report).ok();
         let meta_text = if with_metadata {
             std::fs::read_to_string(&meta_report).ok()
@@ -201,11 +207,11 @@ impl YtDlp {
         if let Some((command, version)) = tools::spare_command() {
             logging::info("tools", &format!("trying the same track with yt-dlp {version}"));
             let spare = self
-                .run_command(command, &args, false, None)
+                .run_command(command, &args, RunOptions::default())
                 .and_then(json_output)
                 .and_then(|json| parse_resolved_json(&json));
             if spare.is_ok() {
-                tools::reject_current();
+                tools::reject_suspect();
                 return spare;
             }
         }
@@ -242,25 +248,16 @@ impl YtDlp {
     /// completion. `-J` output can exceed the OS pipe buffer, so waiting for
     /// the child before reading its pipes would deadlock.
     fn run(&self, args: &[&str]) -> crate::Result<ProcessOutput> {
-        self.run_with_options(args, false, None)
-    }
-
-    fn run_with_options(
-        &self,
-        args: &[&str],
-        inherit_stdio: bool,
-        cancel: Option<&AtomicBool>,
-    ) -> crate::Result<ProcessOutput> {
-        self.run_command(tools::command(&self.binary), args, inherit_stdio, cancel)
+        self.run_command(tools::command(&self.binary), args, RunOptions::default())
     }
 
     fn run_command(
         &self,
         mut cmd: Command,
         args: &[&str],
-        inherit_stdio: bool,
-        cancel: Option<&AtomicBool>,
+        options: RunOptions<'_>,
     ) -> crate::Result<ProcessOutput> {
+        let RunOptions { inherit_stdio, cancel, written } = options;
         cmd.args(args)
             .stdin(Stdio::null())
             .stdout(if inherit_stdio {
@@ -302,9 +299,21 @@ impl YtDlp {
             Some(spawn_reader(stderr))
         };
 
-        let started = Instant::now();
+        let mut deadline = Instant::now() + self.timeout;
+        let mut next_check = Instant::now() + PROGRESS_CHECK_INTERVAL;
+        let mut last_size = 0;
 
         loop {
+            if let Some(written) = written
+                && Instant::now() >= next_check
+            {
+                next_check = Instant::now() + PROGRESS_CHECK_INTERVAL;
+                let size = written();
+                if size != last_size {
+                    last_size = size;
+                    deadline = Instant::now() + self.timeout;
+                }
+            }
             match child.try_wait() {
                 Ok(Some(status)) => {
                     let stdout = stdout_reader
@@ -329,7 +338,7 @@ impl YtDlp {
                             "yt-dlp download cancelled",
                         )));
                     }
-                    if started.elapsed() >= self.timeout {
+                    if Instant::now() >= deadline {
                         let _ = child.kill();
                         let _ = child.wait();
                         // Do not join the readers: a grandchild (e.g. the deno
@@ -357,6 +366,33 @@ impl YtDlp {
             }
         }
     }
+}
+
+/// How to run yt-dlp, when it is not just for its output.
+#[derive(Clone, Copy, Default)]
+struct RunOptions<'a> {
+    /// Shows its messages on the terminal.
+    inherit_stdio: bool,
+    cancel: Option<&'a AtomicBool>,
+    /// Bytes written so far: the timeout starts again whenever they change.
+    written: Option<&'a dyn Fn() -> u64>,
+}
+
+/// Size of the files a download with this `-o` template has written so far.
+fn bytes_written(template: &str) -> u64 {
+    let base = Path::new(template.trim_end_matches("%(ext)s"));
+    let (Some(dir), Some(prefix)) = (base.parent(), base.file_name()) else {
+        return 0;
+    };
+    let prefix = prefix.to_string_lossy();
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with(&*prefix))
+        .filter_map(|entry| entry.metadata().ok())
+        .map(|metadata| metadata.len())
+        .sum()
 }
 
 fn target_url_and_format(track_ref: &TrackRef) -> crate::Result<(String, &'static str)> {
@@ -1372,5 +1408,46 @@ mod tests {
         assert!(!is_retryable_stream_error(
             "media error: yt-dlp exited with exit status: 1: ERROR: [soundcloud] 123: This video is DRM protected"
         ));
+    }
+
+    /// Stands in for yt-dlp: writes the file of `-o` a little at a time.
+    #[cfg(unix)]
+    fn slow_ytdlp(dir: &Path, chunks: u32) -> YtDlp {
+        use std::os::unix::fs::PermissionsExt;
+        let script = format!(
+            r#"#!/bin/sh
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -o) out="${{2%.*}}.webm" ;;
+        after_move:filepath) report="$2" ;;
+    esac
+    shift
+done
+i=0
+while [ $i -lt {chunks} ]; do printf x >> "$out"; sleep 0.5; i=$((i + 1)); done
+echo "$out" > "$report"
+[ {chunks} -gt 0 ] || sleep 30
+"#
+        );
+        let program = dir.join("fake-yt-dlp");
+        std::fs::write(&program, script).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        YtDlp { binary: program.to_string_lossy().into_owned(), timeout: Duration::from_millis(1500) }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn downloads_only_time_out_when_they_stall() {
+        let dir = std::env::temp_dir().join(format!("musicah-stall-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let template = dir.join("track.%(ext)s").to_string_lossy().into_owned();
+        let track = TrackRef::YouTube("dQw4w9WgXcQ".into());
+
+        let slow = slow_ytdlp(&dir, 6).download(&track, &template, false, false, None);
+        assert_eq!(slow.unwrap().path, dir.join("track.webm"));
+
+        let stalled = slow_ytdlp(&dir, 0).download(&track, &template, false, false, None);
+        assert!(stalled.unwrap_err().to_string().contains("timed out"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

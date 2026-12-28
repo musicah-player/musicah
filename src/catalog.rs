@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 
 use crate::config::DefaultSearchSource;
 use crate::library::AlbumInfo;
+use crate::logging;
 use crate::source::ytdlp::YtDlp;
 use crate::types::{SourceKind, TrackInfo, TrackRef};
 
@@ -97,9 +98,8 @@ impl Catalog {
         let limit = limit.clamp(1, 50);
         match source {
             DefaultSearchSource::YouTubeMusic => {
-                if let Ok(tracks) = search_ytm_songs_innertube(query, limit)
-                    && !tracks.is_empty()
-                {
+                let tracks = found_or_logged(search_ytm_songs_innertube(query, limit));
+                if !tracks.is_empty() {
                     return Ok(tracks);
                 }
                 self.search_ytm_songs_ytdlp(query, limit)
@@ -138,26 +138,13 @@ impl Catalog {
                 }
                 .search(SourceKind::SoundCloud, query, 6)
             });
+            let crashed = |_| Err(crate::Error::Media("the search crashed".into()));
             (
-                ytm_handle.join().unwrap_or_else(|_| Ok(Vec::new())),
-                sc_handle.join().unwrap_or_else(|_| Ok(Vec::new())),
+                ytm_handle.join().unwrap_or_else(crashed),
+                sc_handle.join().unwrap_or_else(crashed),
             )
         });
-
-        let ytm_tracks = ytm_res.unwrap_or_default();
-        let sc_tracks = sc_res.unwrap_or_default();
-
-        if local_matches.is_empty() && ytm_tracks.is_empty() && sc_tracks.is_empty() {
-            return Ok(Vec::new());
-        }
-
-        Ok(merge_and_rank_best(
-            query,
-            local_matches,
-            ytm_tracks,
-            sc_tracks,
-            limit,
-        ))
+        combine_sources(query, local_matches, ytm_res, sc_res, limit)
     }
 
     /// Fast album search returning clean `AlbumInfo` metadata (~0.3s via
@@ -169,9 +156,8 @@ impl Catalog {
         limit: usize,
     ) -> crate::Result<Vec<AlbumInfo>> {
         let limit = limit.clamp(1, 20);
-        if let Ok(albums) = search_ytm_albums_innertube(query, limit)
-            && !albums.is_empty()
-        {
+        let albums = found_or_logged(search_ytm_albums_innertube(query, limit));
+        if !albums.is_empty() {
             return Ok(albums);
         }
         let full = self.search_ytm_albums(query, limit.min(6))?;
@@ -244,11 +230,12 @@ impl Catalog {
     /// back to `yt-dlp --flat-playlist` when needed.
     pub fn fetch_ytm_album(&self, browse_id_or_url: &str) -> crate::Result<AlbumWithTracks> {
         let (browse_id, _) = normalize_album_target(browse_id_or_url);
-        if browse_id.starts_with("MPREb_")
-            && let Ok(album) = fetch_ytm_album_innertube(&browse_id)
-            && !album.tracks.is_empty()
-        {
-            return Ok(album);
+        if browse_id.starts_with("MPREb_") {
+            match fetch_ytm_album_innertube(&browse_id) {
+                Ok(album) if !album.tracks.is_empty() => return Ok(album),
+                Ok(_) => {}
+                Err(err) => log_fallback(&err),
+            }
         }
         self.fetch_ytm_album_ytdlp(browse_id_or_url)
     }
@@ -1364,6 +1351,43 @@ fn filter_local_tracks(query: &str, local_tracks: &[TrackInfo]) -> Vec<TrackInfo
         .collect()
 }
 
+/// Results of a direct search, or nothing: yt-dlp is asked next.
+fn found_or_logged<T>(result: crate::Result<Vec<T>>) -> Vec<T> {
+    result.unwrap_or_else(|err| {
+        log_fallback(&err);
+        Vec::new()
+    })
+}
+
+fn log_fallback(err: &crate::Error) {
+    logging::warn("catalog", &format!("YouTube Music failed, trying yt-dlp: {err}"));
+}
+
+/// Merges what each source found. A source that fails is only an error when
+/// there is nothing else to show.
+fn combine_sources(
+    query: &str,
+    local: Vec<TrackInfo>,
+    ytm: crate::Result<Vec<TrackInfo>>,
+    soundcloud: crate::Result<Vec<TrackInfo>>,
+    limit: usize,
+) -> crate::Result<Vec<TrackInfo>> {
+    let mut failure = None;
+    let mut found = |name: &str, result: crate::Result<Vec<TrackInfo>>| {
+        result.unwrap_or_else(|err| {
+            logging::warn("catalog", &format!("{name} search failed: {err}"));
+            failure.get_or_insert(err);
+            Vec::new()
+        })
+    };
+    let ytm = found("YouTube Music", ytm);
+    let soundcloud = found("SoundCloud", soundcloud);
+    match failure {
+        Some(err) if local.is_empty() && ytm.is_empty() && soundcloud.is_empty() => Err(err),
+        _ => Ok(merge_and_rank_best(query, local, ytm, soundcloud, limit)),
+    }
+}
+
 /// Merges results from Local, YouTube Music, and SoundCloud, deduplicating
 /// identical `(title, artist)` pairs in favor of the higher audio quality
 /// source, suppressing SoundCloud 30s Go+ previews when a full match exists,
@@ -2299,5 +2323,17 @@ mod tests {
             catalog.fetch_ytm_album_ytdlp("MPREb_tdKpHxZ4C9Z"),
             Err(crate::Error::Io(_))
         ));
+    }
+
+    #[test]
+    fn a_failed_source_is_an_error_only_without_other_results() {
+        let offline = || Err(crate::Error::Media("Failed to resolve host".into()));
+        let track = TrackInfo::new(TrackRef::YouTube("dQw4w9WgXcQ".into()), "Song");
+        let search = |ytm, soundcloud| combine_sources("song", Vec::new(), ytm, soundcloud, 10);
+
+        assert!(search(offline(), offline()).is_err());
+        assert!(search(offline(), Ok(Vec::new())).is_err());
+        assert_eq!(search(Ok(Vec::new()), Ok(Vec::new())).unwrap(), []);
+        assert_eq!(search(Ok(vec![track.clone()]), offline()).unwrap(), [track]);
     }
 }
