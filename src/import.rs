@@ -25,7 +25,7 @@ pub enum PlaylistEntry {
         path: PathBuf,
         title_hint: Option<String>,
     },
-    /// A free-text search query (e.g. `Deftones - Change`).
+    /// A free-text search query (e.g. `Nightbus - Lantern`).
     SearchQuery {
         /// Cleaned query string to pass to YouTube/SoundCloud search.
         query: String,
@@ -163,7 +163,7 @@ fn strip_one_prefix(line: &str) -> Option<&str> {
     }
 
     // Numbering: "1. ", "01) ", and "12 - ". Requiring the separator keeps
-    // artists such as "21 Savage - a lot" intact.
+    // artists such as "21 Lanterns - a lot" intact.
     let digits_end = line.bytes().take_while(u8::is_ascii_digit).count();
     if digits_end == 0 {
         return None;
@@ -310,16 +310,16 @@ mod tests {
     fn parses_plain_text_entries_and_prefixes() {
         let content = "\
 # A comment
-Deftones - Change
-1. Deftones - Change (In the House of Flies)
-02) Sade - Smooth Operator
-12 - Massive Attack - Teardrop
-- Frank Ocean - Nights
-* Kendrick Lamar - Alright
-• Tyler, The Creator - Earfquake
-21 Savage - a lot
-Beyoncé — Halo
-Bon Iver – Holocene
+Nightbus - Lantern
+1. Nightbus - Lantern (At the End of a Pier)
+02) Vela - Calm Waters
+12 - Quiet Signal - Raindrop
+- Marea Lenta - Harbours
+* Carlo Brina - Fine Then
+• Otto, The Painter - Landslide
+21 Lanterns - a lot
+Canapé — Glow
+Due Inverni – Snowfield
 
 ";
         let entries = parse_playlist_str(content, None);
@@ -327,16 +327,16 @@ Bon Iver – Holocene
         assert_eq!(
             entries,
             vec![
-                search("Deftones", "Change"),
-                search("Deftones", "Change (In the House of Flies)"),
-                search("Sade", "Smooth Operator"),
-                search("Massive Attack", "Teardrop"),
-                search("Frank Ocean", "Nights"),
-                search("Kendrick Lamar", "Alright"),
-                search("Tyler, The Creator", "Earfquake"),
-                search("21 Savage", "a lot"),
-                search("Beyoncé", "Halo"),
-                search("Bon Iver", "Holocene"),
+                search("Nightbus", "Lantern"),
+                search("Nightbus", "Lantern (At the End of a Pier)"),
+                search("Vela", "Calm Waters"),
+                search("Quiet Signal", "Raindrop"),
+                search("Marea Lenta", "Harbours"),
+                search("Carlo Brina", "Fine Then"),
+                search("Otto, The Painter", "Landslide"),
+                search("21 Lanterns", "a lot"),
+                search("Canapé", "Glow"),
+                search("Due Inverni", "Snowfield"),
             ]
         );
     }
@@ -358,7 +358,7 @@ Bon Iver – Holocene
     #[test]
     fn parses_youtube_and_soundcloud_urls() {
         let content = "\
-https://www.youtube.com/watch?v=dQw4w9WgXcQ
+https://www.youtube.com/watch?v=aB3-xY_7zQ9
 https://music.youtube.com/watch?v=abc123DEF45&list=PL123
 https://youtu.be/xyz789ABCde?si=tracking
 https://youtube.com/shorts/ABCDEFGHIJK
@@ -371,7 +371,7 @@ https://example.com/audio?id=1
         assert_eq!(
             entries,
             vec![
-                direct(TrackRef::YouTube("dQw4w9WgXcQ".to_owned())),
+                direct(TrackRef::YouTube("aB3-xY_7zQ9".to_owned())),
                 direct(TrackRef::YouTube("abc123DEF45".to_owned())),
                 direct(TrackRef::YouTube("xyz789ABCde".to_owned())),
                 direct(TrackRef::YouTube("ABCDEFGHIJK".to_owned())),
@@ -391,12 +391,12 @@ https://example.com/audio?id=1
         let base = Path::new("/music/playlists");
         let content = "\
 #EXTM3U
-#EXTINF:299,Deftones - Change
-Deftones - Change.flac
-#EXTINF:180,Sade - Smooth Operator
+#EXTINF:299,Nightbus - Lantern
+Nightbus - Lantern.flac
+#EXTINF:180,Vela - Calm Waters
 /music/library/sade.mp3
-#EXTINF:210,Frank Ocean - Nights
-https://www.youtube.com/watch?v=dQw4w9WgXcQ
+#EXTINF:210,Marea Lenta - Harbours
+https://www.youtube.com/watch?v=aB3-xY_7zQ9
 #EXT-X-VERSION:3
 https://soundcloud.com/artist/track?si=abc
 ";
@@ -406,16 +406,16 @@ https://soundcloud.com/artist/track?si=abc
             entries,
             vec![
                 PlaylistEntry::LocalPath {
-                    path: base.join("Deftones - Change.flac"),
-                    title_hint: Some("Deftones - Change".to_owned()),
+                    path: base.join("Nightbus - Lantern.flac"),
+                    title_hint: Some("Nightbus - Lantern".to_owned()),
                 },
                 PlaylistEntry::LocalPath {
                     path: PathBuf::from("/music/library/sade.mp3"),
-                    title_hint: Some("Sade - Smooth Operator".to_owned()),
+                    title_hint: Some("Vela - Calm Waters".to_owned()),
                 },
                 PlaylistEntry::DirectRef {
-                    track_ref: TrackRef::YouTube("dQw4w9WgXcQ".to_owned()),
-                    title_hint: Some("Frank Ocean - Nights".to_owned()),
+                    track_ref: TrackRef::YouTube("aB3-xY_7zQ9".to_owned()),
+                    title_hint: Some("Marea Lenta - Harbours".to_owned()),
                 },
                 direct(TrackRef::SoundCloud(
                     "https://soundcloud.com/artist/track".to_owned()
@@ -427,13 +427,13 @@ https://soundcloud.com/artist/track?si=abc
     #[test]
     fn handles_bom_and_crlf() {
         let content =
-            "\u{feff}#EXTM3U\r\n#EXTINF:123,Artist - Title\r\nhttps://youtu.be/dQw4w9WgXcQ\r\n";
+            "\u{feff}#EXTM3U\r\n#EXTINF:123,Artist - Title\r\nhttps://youtu.be/aB3-xY_7zQ9\r\n";
         let entries = parse_playlist_str(content, None);
 
         assert_eq!(
             entries,
             vec![PlaylistEntry::DirectRef {
-                track_ref: TrackRef::YouTube("dQw4w9WgXcQ".to_owned()),
+                track_ref: TrackRef::YouTube("aB3-xY_7zQ9".to_owned()),
                 title_hint: Some("Artist - Title".to_owned()),
             }]
         );
@@ -534,7 +534,7 @@ https://soundcloud.com/artist/track?si=abc
             decode_text(b"Perch\xe9 Don\x92t.mp3".to_vec()),
             "Perch\u{e9} Don\u{2019}t.mp3"
         );
-        let text = "Mùm — Green\r\n";
+        let text = "Lùna — Verde\r\n";
         assert_eq!(decode_text(text.into()), text);
         for (mark, to_bytes) in [
             ([0xff, 0xfe], u16::to_le_bytes as fn(u16) -> [u8; 2]),

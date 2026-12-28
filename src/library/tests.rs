@@ -28,16 +28,16 @@ fn titles(tracks: &[LibraryTrack]) -> Vec<&str> {
 #[test]
 fn sparser_metadata_does_not_erase_known_fields() {
     let library = Library::open_in_memory().expect("open library");
-    let reference = TrackRef::YouTube("hzRltUL5M3k".to_string());
-    let mut full = TrackInfo::new(reference.clone(), "Change (In the House of Flies)");
-    full.artist = Some("Deftones".to_string());
-    full.album = Some("White Pony".to_string());
+    let reference = TrackRef::YouTube("lantern0001".to_string());
+    let mut full = TrackInfo::new(reference.clone(), "Lantern (At the End of a Pier)");
+    full.artist = Some("Nightbus".to_string());
+    full.album = Some("Slow Ferry".to_string());
     full.track_number = Some(3);
     full.cover = Some("https://i.ytimg.com/cover.jpg".to_string());
     library.upsert_track(&full).expect("insert from album view");
 
     // The same track seen again from a search result without album data.
-    let sparse = TrackInfo::new(reference.clone(), "Change (In The House Of Flies)");
+    let sparse = TrackInfo::new(reference.clone(), "Lantern (At The End Of A Pier)");
     library.upsert_track(&sparse).expect("upsert from search");
 
     let stored = library
@@ -46,11 +46,11 @@ fn sparser_metadata_does_not_erase_known_fields() {
         .expect("exists")
         .info;
     assert_eq!(
-        stored.title, "Change (In The House Of Flies)",
+        stored.title, "Lantern (At The End Of A Pier)",
         "title follows the latest source"
     );
-    assert_eq!(stored.artist.as_deref(), Some("Deftones"));
-    assert_eq!(stored.album.as_deref(), Some("White Pony"));
+    assert_eq!(stored.artist.as_deref(), Some("Nightbus"));
+    assert_eq!(stored.album.as_deref(), Some("Slow Ferry"));
     assert_eq!(stored.track_number, Some(3));
     assert_eq!(
         stored.cover.as_deref(),
@@ -89,7 +89,7 @@ fn track_round_trip_for_all_sources_preserves_personal_state() {
     let library = Library::open_in_memory().expect("open library");
     let references = [
         TrackRef::Local(PathBuf::from("/music/artist/album/01.flac")),
-        youtube("dQw4w9WgXcQ"),
+        youtube("aB3-xY_7zQ9"),
         TrackRef::SoundCloud("https://soundcloud.com/artist/track".to_owned()),
         TrackRef::Http("https://example.com/audio.ogg".to_owned()),
     ];
@@ -465,39 +465,39 @@ fn playlists_support_crud_duplicates_and_cascade() {
 #[test]
 fn search_matches_title_artist_and_album_case_insensitively() {
     let library = Library::open_in_memory().expect("open library");
-    let mut digital = track(youtube("digital"), "Digital Bath");
-    digital.artist = Some("Deftones".to_owned());
-    digital.album = Some("White Pony".to_owned());
-    let mut change = track(youtube("change"), "Change (In the House of Flies)");
-    change.artist = Some("Deftones".to_owned());
-    change.album = Some("Around the Fur".to_owned());
+    let mut digital = track(youtube("digital"), "Salt Window");
+    digital.artist = Some("Nightbus".to_owned());
+    digital.album = Some("Slow Ferry".to_owned());
+    let mut change = track(youtube("change"), "Lantern (At the End of a Pier)");
+    change.artist = Some("Nightbus".to_owned());
+    change.album = Some("Under the Rain".to_owned());
     let mut something = track(youtube("something"), "Something");
     something.artist = Some("Other Artist".to_owned());
-    something.album = Some("White Pony".to_owned());
+    something.album = Some("Slow Ferry".to_owned());
 
     for info in [&digital, &change, &something] {
         library.toggle_favorite(info).expect("add track");
     }
 
     assert_eq!(
-        titles(&library.search_tracks("digital", 10).expect("search title")),
-        ["Digital Bath"]
+        titles(&library.search_tracks("salt", 10).expect("search title")),
+        ["Salt Window"]
     );
     assert_eq!(
         titles(
             &library
-                .search_tracks("DEFTONES", 10)
+                .search_tracks("NIGHTBUS", 10)
                 .expect("search artist")
         ),
-        ["Change (In the House of Flies)", "Digital Bath"]
+        ["Lantern (At the End of a Pier)", "Salt Window"]
     );
     assert_eq!(
         titles(
             &library
-                .search_tracks("white pony", 10)
+                .search_tracks("slow ferry", 10)
                 .expect("search album")
         ),
-        ["Digital Bath", "Something"]
+        ["Salt Window", "Something"]
     );
     assert!(
         library
@@ -506,7 +506,7 @@ fn search_matches_title_artist_and_album_case_insensitively() {
             .is_empty()
     );
     assert_eq!(
-        library.search_tracks("deftones", 1).expect("limited").len(),
+        library.search_tracks("nightbus", 1).expect("limited").len(),
         1
     );
 }
@@ -581,7 +581,7 @@ fn migrates_v1_database_to_v2_and_tracks_downloaded_origins() {
                 UNIQUE (source_kind, ref_value)
             );
             INSERT INTO tracks (source_kind, ref_value, title, created_at, updated_at)
-            VALUES ('youtube', 'hzRltUL5M3k', 'Change', 1, 1);
+            VALUES ('youtube', 'lantern0001', 'Lantern', 1, 1);
             PRAGMA user_version = 1;",
         )
         .expect("seed v1 schema");
@@ -589,33 +589,33 @@ fn migrates_v1_database_to_v2_and_tracks_downloaded_origins() {
 
     let library = Library::open(&db_path).expect("migrate v1 -> v2");
     let existing = library
-        .get_track(&youtube("hzRltUL5M3k"))
+        .get_track(&youtube("lantern0001"))
         .expect("query")
         .expect("v1 row must survive migration");
-    assert_eq!(existing.info.title, "Change");
+    assert_eq!(existing.info.title, "Lantern");
 
-    let audio_file = dir.join("Deftones - Change [hzRltUL5].webm");
+    let audio_file = dir.join("Nightbus - Lantern [lantern0].webm");
     fs::write(&audio_file, b"audio").expect("write audio file");
 
-    let mut local_info = track(TrackRef::Local(audio_file.clone()), "Change");
-    local_info.artist = Some("Deftones".to_string());
+    let mut local_info = track(TrackRef::Local(audio_file.clone()), "Lantern");
+    local_info.artist = Some("Nightbus".to_string());
     library
-        .upsert_downloaded_track(&local_info, &youtube("hzRltUL5M3k"))
+        .upsert_downloaded_track(&local_info, &youtube("lantern0001"))
         .expect("upsert downloaded");
 
     assert_eq!(
         library
-            .find_downloaded_path(&youtube("hzRltUL5M3k"))
+            .find_downloaded_path(&youtube("lantern0001"))
             .expect("find"),
         Some(audio_file.clone())
     );
     let refs = library.downloaded_refs().expect("downloaded_refs");
-    assert_eq!(refs.get(&youtube("hzRltUL5M3k")), Some(&audio_file));
+    assert_eq!(refs.get(&youtube("lantern0001")), Some(&audio_file));
 
     // Rescanning an untagged WebM must not clobber the clean DB title.
     let fallback = track(
         TrackRef::Local(audio_file.clone()),
-        "Deftones - Change [hzRltUL5]",
+        "Nightbus - Lantern [lantern0]",
     );
     library
         .record_scan(
@@ -627,14 +627,14 @@ fn migrates_v1_database_to_v2_and_tracks_downloaded_origins() {
         .get_track(&TrackRef::Local(audio_file.clone()))
         .expect("read")
         .expect("exists");
-    assert_eq!(after_scan.info.title, "Change");
-    assert_eq!(after_scan.info.artist.as_deref(), Some("Deftones"));
+    assert_eq!(after_scan.info.title, "Lantern");
+    assert_eq!(after_scan.info.artist.as_deref(), Some("Nightbus"));
 
     // Deleting the file from disk invalidates downloaded_refs and prune clears origin.
     fs::remove_file(&audio_file).expect("delete file");
     assert_eq!(
         library
-            .find_downloaded_path(&youtube("hzRltUL5M3k"))
+            .find_downloaded_path(&youtube("lantern0001"))
             .expect("find after delete"),
         None
     );
@@ -694,32 +694,32 @@ fn move_playlist_position_shifts_both_directions_and_checks_duplicates() {
 fn lists_recently_and_most_played_and_library_artists_and_saved_album_search() {
     let library = Library::open_in_memory().expect("open library");
 
-    let mut tr1 = track(youtube("t1000000000"), "Change");
-    tr1.artist = Some("Deftones".into());
-    tr1.album = Some("White Pony".into());
-    tr1.cover = Some("https://img/wp".into());
+    let mut tr1 = track(youtube("t1000000000"), "Lantern");
+    tr1.artist = Some("Nightbus".into());
+    tr1.album = Some("Slow Ferry".into());
+    tr1.cover = Some("https://img/sf".into());
 
-    let mut tr2 = track(youtube("t2000000000"), "Digital Bath");
-    tr2.artist = Some("deftones".into());
-    tr2.album = Some("White Pony".into());
+    let mut tr2 = track(youtube("t2000000000"), "Salt Window");
+    tr2.artist = Some("nightbus".into());
+    tr2.album = Some("Slow Ferry".into());
 
     let mut tr3 = track(
         TrackRef::Local(PathBuf::from("/music/a.flac")),
-        "Karma Police",
+        "Paper Boats",
     );
-    tr3.artist = Some("Radiohead".into());
-    tr3.album = Some("OK Computer".into());
+    tr3.artist = Some("Tin Orchestra".into());
+    tr3.album = Some("Night Shift".into());
 
     library.toggle_favorite(&tr1).expect("fav1");
     library.toggle_favorite(&tr2).expect("fav2");
     library.upsert_track(&tr3).expect("local3");
 
     let album = AlbumInfo {
-        id: "ytm:MPREb_wp".into(),
-        title: "White Pony".into(),
-        artist: Some("Deftones".into()),
+        id: "ytm:MPREb_sf".into(),
+        title: "Slow Ferry".into(),
+        artist: Some("Nightbus".into()),
         year: Some(2000),
-        cover: Some("https://img/wp".into()),
+        cover: Some("https://img/sf".into()),
         saved: true,
     };
     library.upsert_album(&album, &[tr1.clone()]).expect("album");
@@ -731,38 +731,38 @@ fn lists_recently_and_most_played_and_library_artists_and_saved_album_search() {
     library.record_play(&tr3.track_ref).expect("play 3");
 
     let recent = library.list_recently_played(10).expect("recent");
-    assert_eq!(titles(&recent), ["Karma Police", "Change"]);
+    assert_eq!(titles(&recent), ["Paper Boats", "Lantern"]);
 
     let most = library.list_most_played(10).expect("most");
-    assert_eq!(titles(&most), ["Change", "Karma Police"]);
+    assert_eq!(titles(&most), ["Lantern", "Paper Boats"]);
 
-    let found_albums = library.search_albums("pony", 10).expect("search albums");
+    let found_albums = library.search_albums("ferry", 10).expect("search albums");
     assert_eq!(found_albums.len(), 1);
-    assert_eq!(found_albums[0].title, "White Pony");
+    assert_eq!(found_albums[0].title, "Slow Ferry");
 
     let artists = library.list_library_artists().expect("artists");
     assert_eq!(artists.len(), 2);
-    assert_eq!(artists[0].name.to_lowercase(), "deftones");
+    assert_eq!(artists[0].name.to_lowercase(), "nightbus");
     assert_eq!(artists[0].track_count, 2);
     assert_eq!(artists[0].album_count, 1);
-    assert_eq!(artists[1].name, "Radiohead");
+    assert_eq!(artists[1].name, "Tin Orchestra");
     assert_eq!(artists[1].track_count, 1);
     assert_eq!(artists[1].album_count, 0);
 
-    let deftones_tracks = library
-        .list_tracks_by_artist("DEFTONES")
+    let nightbus_tracks = library
+        .list_tracks_by_artist("NIGHTBUS")
         .expect("by artist");
-    assert_eq!(deftones_tracks.len(), 2);
-    let deftones_albums = library
-        .list_albums_by_artist("deftones")
+    assert_eq!(nightbus_tracks.len(), 2);
+    let nightbus_albums = library
+        .list_albums_by_artist("nightbus")
         .expect("albums by artist");
-    assert_eq!(deftones_albums.len(), 1);
+    assert_eq!(nightbus_albums.len(), 1);
 }
 
 #[test]
 fn a_placeholder_title_never_replaces_a_real_one() {
     let library = Library::open_in_memory().expect("open");
-    let track_ref = TrackRef::YouTube("dQw4w9WgXcQ".into());
+    let track_ref = TrackRef::YouTube("aB3-xY_7zQ9".into());
     library
         .upsert_track(&TrackInfo::new(track_ref.clone(), "Real title"))
         .expect("upsert");
@@ -770,7 +770,7 @@ fn a_placeholder_title_never_replaces_a_real_one() {
     library
         .add_track_to_playlist(
             id,
-            &TrackInfo::new(track_ref.clone(), "YouTube dQw4w9WgXcQ"),
+            &TrackInfo::new(track_ref.clone(), "YouTube aB3-xY_7zQ9"),
         )
         .expect("add");
     let stored = library.get_track(&track_ref).expect("get").expect("track");
@@ -784,8 +784,8 @@ fn deleted_files_leave_the_library_until_they_come_back() {
     let file = dir.join("song.flac");
     fs::write(&file, b"audio").unwrap();
     let mut song = track(TrackRef::Local(file.clone()), "Song");
-    song.artist = Some("Mùm".into());
-    let origin = youtube("hzRltUL5M3k");
+    song.artist = Some("Lùna".into());
+    let origin = youtube("lantern0001");
     library.upsert_downloaded_track(&song, &origin).unwrap();
     let visible = || {
         (
@@ -846,12 +846,12 @@ fn search_leaves_out_tracks_that_were_only_seen() {
 #[test]
 fn artists_match_in_any_case_also_with_accents() {
     let library = Library::open_in_memory().unwrap();
-    for (id, artist) in [("a", "BJÖRK"), ("b", "Björk "), ("c", "Bjork")] {
+    for (id, artist) in [("a", "SÖREN"), ("b", "Sören "), ("c", "Soren")] {
         let mut song = track(youtube(id), id);
         song.artist = Some(artist.into());
         library.toggle_favorite(&song).unwrap();
     }
-    assert_eq!(library.list_tracks_by_artist("björk").unwrap().len(), 2);
+    assert_eq!(library.list_tracks_by_artist("sören").unwrap().len(), 2);
 }
 
 #[test]

@@ -57,14 +57,14 @@ fn parses_play_subcommand() {
 #[test]
 fn parses_download_subcommand() {
     let dl = match parse(&[
-        "musicah", "download", "--dir", "/tmp/out", "Deftones", "Change",
+        "musicah", "download", "--dir", "/tmp/out", "Nightbus", "Lantern",
     ])
     .expect("download args should parse")
     {
         Action::Download(d) => d,
         other => panic!("expected Download, got {other:?}"),
     };
-    assert_eq!(dl.target, OsString::from("Deftones Change"));
+    assert_eq!(dl.target, OsString::from("Nightbus Lantern"));
     assert_eq!(dl.dir, Some(PathBuf::from("/tmp/out")));
 
     assert_eq!(
@@ -113,16 +113,16 @@ fn classifies_targets() {
     use Target::*;
     let yt = |id: &str| Online(TrackRef::YouTube(id.to_string()));
     assert_eq!(
-        classify_str("https://www.youtube.com/watch?v=hzRltUL5M3k&list=x", false),
-        yt("hzRltUL5M3k")
+        classify_str("https://www.youtube.com/watch?v=lantern0001&list=x", false),
+        yt("lantern0001")
     );
     assert_eq!(
-        classify_str("https://music.youtube.com/watch?v=hzRltUL5M3k", false),
-        yt("hzRltUL5M3k")
+        classify_str("https://music.youtube.com/watch?v=lantern0001", false),
+        yt("lantern0001")
     );
     assert_eq!(
-        classify_str("https://youtu.be/hzRltUL5M3k?si=abc", false),
-        yt("hzRltUL5M3k")
+        classify_str("https://youtu.be/lantern0001?si=abc", false),
+        yt("lantern0001")
     );
     assert_eq!(
         classify_str(
@@ -144,8 +144,8 @@ fn classifies_targets() {
     );
     // Hosts are matched exactly, not by substring.
     assert_eq!(
-        classify_str("https://notyoutube.com/watch?v=hzRltUL5M3k", false),
-        Url("https://notyoutube.com/watch?v=hzRltUL5M3k".to_string())
+        classify_str("https://notyoutube.com/watch?v=lantern0001", false),
+        Url("https://notyoutube.com/watch?v=lantern0001".to_string())
     );
     assert_eq!(
         classify_str("song.flac", false),
@@ -160,24 +160,24 @@ fn classifies_targets() {
         File(PathBuf::from("Music/track"))
     );
     assert_eq!(
-        classify_str("AC/DC Thunderstruck", false),
-        Query("AC/DC Thunderstruck".to_string())
+        classify_str("ON/OFF Nightfall", false),
+        Query("ON/OFF Nightfall".to_string())
     );
     assert_eq!(
-        classify_str("Change", true),
-        File(PathBuf::from("Change")),
+        classify_str("Lantern", true),
+        File(PathBuf::from("Lantern")),
         "existing file without extension"
     );
     assert_eq!(
-        classify_str("Deftones Change", false),
-        Query("Deftones Change".to_string())
+        classify_str("Nightbus Lantern", false),
+        Query("Nightbus Lantern".to_string())
     );
 }
 
 #[test]
 fn several_words_form_one_query() {
-    let play = play_args(&["musicah", "play", "Deftones", "Change", "--no-norm"]);
-    assert_eq!(play.target, OsString::from("Deftones Change"));
+    let play = play_args(&["musicah", "play", "Nightbus", "Lantern", "--no-norm"]);
+    assert_eq!(play.target, OsString::from("Nightbus Lantern"));
     assert!(!play.normalize);
 }
 
@@ -300,6 +300,6 @@ fn status_handles_unknown_duration() {
 #[test]
 fn titles_do_not_control_the_terminal() {
     let title = "\u{1b}]0;owned\u{7}\u{1b}[31mSong\nname";
-    let info = TrackInfo::new(TrackRef::YouTube("dQw4w9WgXcQ".into()), title);
+    let info = TrackInfo::new(TrackRef::YouTube("aB3-xY_7zQ9".into()), title);
     assert_eq!(format_track(&info), "♪ ]0;owned[31mSong name");
 }

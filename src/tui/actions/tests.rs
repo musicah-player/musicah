@@ -161,13 +161,13 @@ fn saving_an_album_updates_view_and_library() {
     let (mut state, library) = setup();
     let album = AlbumInfo {
         id: "ytm:MPREb_test".into(),
-        title: "White Pony".into(),
-        artist: Some("Deftones".into()),
+        title: "Slow Ferry".into(),
+        artist: Some("Nightbus".into()),
         year: Some(2000),
         cover: None,
         saved: false,
     };
-    state.enter_album(album.clone(), vec![yt("hzRltUL5M3k", "Change")]);
+    state.enter_album(album.clone(), vec![yt("lantern0001", "Lantern")]);
     toggle_saved(&mut state, &library);
 
     assert!(matches!(

@@ -522,7 +522,7 @@ mod tests {
         let cover_file = cache.dir.join("folder.png");
         fs::write(&cover_file, sample_png(40, 32)).unwrap();
 
-        let mut track = TrackInfo::new(TrackRef::YouTube("hzRltUL5M3k".into()), "Change");
+        let mut track = TrackInfo::new(TrackRef::YouTube("lantern0001".into()), "Lantern");
         track.cover = Some(cover_file.to_string_lossy().into_owned());
 
         let img = cache.load_for_track(&track).unwrap().unwrap();

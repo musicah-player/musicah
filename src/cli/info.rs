@@ -571,7 +571,7 @@ mod tests {
                 favorites: 1,
                 plays: 408,
                 listened: Duration::from_secs(82_000),
-                top_artist: Some(("Tony Boy".into(), 80)),
+                top_artist: Some(("Onda Corta".into(), 80)),
                 ..LibraryStats::default()
             }),
             update,
@@ -594,7 +594,7 @@ mod tests {
             "○ TV\n",
             "1 preferito · 0 playlist · 0 album\n",
             "408 · circa 23 h\n",
-            "Tony Boy · 80 ascolti\n",
+            "Onda Corta · 80 ascolti\n",
             "↑ Aggiornamento disponibile: 0.2.0\n",
         ] {
             assert!(text.contains(expected), "{expected:?} not in\n{text}");

@@ -482,10 +482,10 @@ mod tests {
     #[test]
     fn builds_valid_mpris_metadata_and_object_path() {
         let track = TrackInfo {
-            track_ref: TrackRef::YouTube("hzRltUL5M3k".into()),
-            title: "Change (In the House of Flies)".into(),
-            artist: Some("Deftones".into()),
-            album: Some("White Pony".into()),
+            track_ref: TrackRef::YouTube("lantern0001".into()),
+            title: "Lantern (At the End of a Pier)".into(),
+            artist: Some("Nightbus".into()),
+            album: Some("Slow Ferry".into()),
             track_number: Some(11),
             duration: Some(Duration::from_secs(300)),
             cover: Some("https://lh3.googleusercontent.com/art".into()),

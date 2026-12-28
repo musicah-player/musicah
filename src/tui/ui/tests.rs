@@ -21,10 +21,10 @@ fn sample_status() -> Status {
     Status {
         state: PlaybackState::Playing,
         track: Some(TrackInfo {
-            track_ref: TrackRef::YouTube("hzRltUL5M3k".into()),
-            title: "Change (In the House of Flies)".into(),
-            artist: Some("Deftones".into()),
-            album: Some("White Pony".into()),
+            track_ref: TrackRef::YouTube("lantern0001".into()),
+            title: "Lantern (At the End of a Pier)".into(),
+            artist: Some("Nightbus".into()),
+            album: Some("Slow Ferry".into()),
             track_number: Some(11),
             duration: Some(Duration::from_secs(300)),
             cover: None,
@@ -114,16 +114,16 @@ fn sample_artist_page() -> crate::catalog::ArtistPage {
     use crate::catalog::{ArtistMoreRef, ArtistPage, ArtistSummary};
     ArtistPage {
         artist: ArtistSummary {
-            id: "ytm:UCdeftones".into(),
-            name: "Deftones".into(),
+            id: "ytm:UCnightbus".into(),
+            name: "Nightbus".into(),
             subtitle: Some("3.1M monthly audience".into()),
             cover: None,
         },
         top_songs: vec![sample_status().track.unwrap()],
         albums: vec![AlbumInfo {
             id: "ytm:MPREb_wp".into(),
-            title: "White Pony".into(),
-            artist: Some("Deftones".into()),
+            title: "Slow Ferry".into(),
+            artist: Some("Nightbus".into()),
             year: Some(2000),
             cover: None,
             saved: true,
@@ -159,7 +159,7 @@ fn renders_search_pills_artist_list_artist_page_and_confirm_dialog() {
     state.overlay = Overlay::None;
 
     state.show_artists(
-        "Artists — deftones",
+        "Artists — nightbus",
         crate::tui::state::ArtistListKind::Results,
         vec![sample_artist_page().artist],
     );
@@ -171,7 +171,7 @@ fn renders_search_pills_artist_list_artist_page_and_confirm_dialog() {
     assert!(text.contains("TOP SONGS"));
     assert!(text.contains("Show all"));
     assert!(text.contains("ALBUMS"));
-    assert!(text.contains("★ White Pony"));
+    assert!(text.contains("★ Slow Ferry"));
 
     state.overlay = Overlay::ConfirmDeletePlaylist {
         id: 1,
@@ -198,7 +198,7 @@ fn renders_search_pills_artist_list_artist_page_and_confirm_dialog() {
 
     for overlay in [
         Overlay::FilterList {
-            query: "deftones".into(),
+            query: "nightbus".into(),
             previous: String::new(),
         },
         Overlay::RenamePlaylist {

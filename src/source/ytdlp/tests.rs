@@ -10,18 +10,18 @@ use crate::types::{GainInfo, HttpStream, MediaInput, SourceKind, TrackRef};
 
 const YOUTUBE_WITH_OPUS: &str = r#"
     {
-      "id": "dQw4w9WgXcQ",
-      "title": "Never Gonna Give You Up",
-      "track": "Never Gonna Give You Up",
-      "artist": "Rick Astley",
-      "album": "Whenever You Need Somebody",
+      "id": "aB3-xY_7zQ9",
+      "title": "Evening Glass",
+      "track": "Evening Glass",
+      "artist": "Vetro",
+      "album": "Glass Weather",
       "duration": 213,
-      "thumbnail": "https://i.ytimg.com/vi/dQw4w9WgXcQ/maxresdefault.jpg",
+      "thumbnail": "https://i.ytimg.com/vi/aB3-xY_7zQ9/maxresdefault.jpg",
       "thumbnails": [
-        {"url": "https://i.ytimg.com/vi/dQw4w9WgXcQ/default.jpg", "width": 120, "height": 90},
-        {"url": "https://i.ytimg.com/vi/dQw4w9WgXcQ/maxresdefault.jpg", "width": 1280, "height": 720}
+        {"url": "https://i.ytimg.com/vi/aB3-xY_7zQ9/default.jpg", "width": 120, "height": 90},
+        {"url": "https://i.ytimg.com/vi/aB3-xY_7zQ9/maxresdefault.jpg", "width": 1280, "height": 720}
       ],
-      "webpage_url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+      "webpage_url": "https://www.youtube.com/watch?v=aB3-xY_7zQ9",
       "formats": [
         {
           "format_id": "251",
@@ -150,12 +150,12 @@ const YOUTUBE_SEARCH: &str = r#"
       "entries": [
         {
           "_type": "url",
-          "id": "dQw4w9WgXcQ",
+          "id": "aB3-xY_7zQ9",
           "title": "First Result",
           "duration": 213,
           "uploader": "Artist A",
           "thumbnails": [
-            {"url": "https://i.ytimg.com/vi/dQw4w9WgXcQ/default.jpg", "width": 120, "height": 90}
+            {"url": "https://i.ytimg.com/vi/aB3-xY_7zQ9/default.jpg", "width": 120, "height": 90}
           ]
         },
         {
@@ -216,18 +216,15 @@ fn resolves_youtube_preferring_opus_251() {
 
     assert_eq!(
         resolved.info.track_ref,
-        TrackRef::YouTube("dQw4w9WgXcQ".to_string())
+        TrackRef::YouTube("aB3-xY_7zQ9".to_string())
     );
-    assert_eq!(resolved.info.title, "Never Gonna Give You Up");
-    assert_eq!(resolved.info.artist.as_deref(), Some("Rick Astley"));
-    assert_eq!(
-        resolved.info.album.as_deref(),
-        Some("Whenever You Need Somebody")
-    );
+    assert_eq!(resolved.info.title, "Evening Glass");
+    assert_eq!(resolved.info.artist.as_deref(), Some("Vetro"));
+    assert_eq!(resolved.info.album.as_deref(), Some("Glass Weather"));
     assert_eq!(resolved.info.duration, Some(Duration::from_secs(213)));
     assert_eq!(
         resolved.info.cover.as_deref(),
-        Some("https://i.ytimg.com/vi/dQw4w9WgXcQ/maxresdefault.jpg")
+        Some("https://i.ytimg.com/vi/aB3-xY_7zQ9/maxresdefault.jpg")
     );
     assert_eq!(resolved.info.gain, GainInfo::default());
 
@@ -288,11 +285,11 @@ fn hls_only_streams_resolve_to_hls_input() {
 /// Real `yt-dlp -J` output for a SoundCloud track,
 /// reduced to the relevant fields, with tokens removed.
 const SOUNDCLOUD_REAL_HLS: &str = r#"{
-  "id": "1411170535",
-  "title": "Resonance - Home Bladerunner ( Bladerunner 2049 )",
-  "uploader": "Haunuva",
+  "id": "1000000001",
+  "title": "Night Drive ( Slowed )",
+  "uploader": "Some Artist",
   "duration": 261.247,
-  "webpage_url": "https://soundcloud.com/haunu/home-resonance-slowed-blade-runner-2049-song",
+  "webpage_url": "https://soundcloud.com/some-artist/night-drive-slowed",
   "extractor": "soundcloud",
   "extractor_key": "Soundcloud",
   "format_id": "hls_aac_96k",
@@ -301,7 +298,7 @@ const SOUNDCLOUD_REAL_HLS: &str = r#"{
   "acodec": "mp4a.40.2",
   "vcodec": "none",
   "abr": 96,
-  "url": "https://playback.example/TOKEN/aac_96k/98bbb36b-0fa0-4f58-9040-af90b7b09b40/playlist.m3u8?expires=1&Policy=REDACTED",
+  "url": "https://playback.example/TOKEN/aac_96k/00000000-0000-4000-8000-000000000001/playlist.m3u8?expires=1&Policy=REDACTED",
   "http_headers": {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/153.0.0.0 Safari/537.36",
     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -316,7 +313,7 @@ const SOUNDCLOUD_REAL_HLS: &str = r#"{
       "acodec": "mp4a.40.2",
       "vcodec": "none",
       "abr": 96,
-      "url": "https://playback.example/TOKEN/aac_96k/98bbb36b-0fa0-4f58-9040-af90b7b09b40/playlist.m3u8?expires=1&Policy=REDACTED"
+      "url": "https://playback.example/TOKEN/aac_96k/00000000-0000-4000-8000-000000000001/playlist.m3u8?expires=1&Policy=REDACTED"
     }
   ]
 }"#;
@@ -326,11 +323,9 @@ fn real_soundcloud_track_resolves_to_hls() {
     let resolved = parse_resolved_json(SOUNDCLOUD_REAL_HLS).unwrap();
     assert_eq!(
         resolved.info.track_ref,
-        TrackRef::SoundCloud(
-            "https://soundcloud.com/haunu/home-resonance-slowed-blade-runner-2049-song".into()
-        )
+        TrackRef::SoundCloud("https://soundcloud.com/some-artist/night-drive-slowed".into())
     );
-    assert_eq!(resolved.info.artist.as_deref(), Some("Haunuva"));
+    assert_eq!(resolved.info.artist.as_deref(), Some("Some Artist"));
     let MediaInput::Hls(stream) = &resolved.input else {
         panic!("expected HLS: {:?}", resolved.input)
     };
@@ -351,7 +346,7 @@ fn parses_youtube_search_without_stream_urls() {
     assert_eq!(tracks.len(), 2);
     assert_eq!(
         tracks[0].track_ref,
-        TrackRef::YouTube("dQw4w9WgXcQ".to_string())
+        TrackRef::YouTube("aB3-xY_7zQ9".to_string())
     );
     assert_eq!(tracks[0].title, "First Result");
     assert_eq!(tracks[0].duration, Some(Duration::from_secs(213)));
@@ -437,7 +432,7 @@ fn a_missing_ytdlp_is_reported() {
         ..YtDlp::default()
     };
 
-    let result = ytdlp.resolve_with_fallback(&TrackRef::YouTube("dQw4w9WgXcQ".to_string()), false);
+    let result = ytdlp.resolve_with_fallback(&TrackRef::YouTube("aB3-xY_7zQ9".to_string()), false);
     assert!(matches!(result, Err(Error::NoYtDlp(_))));
 }
 
@@ -456,7 +451,7 @@ fn retry_policy_backoff_fallback_and_classification() {
     assert!(use_fallback_format_for_attempt(5, 5));
     assert!(!use_fallback_format_for_attempt(1, 1));
 
-    let yt = TrackRef::YouTube("dQw4w9WgXcQ".into());
+    let yt = TrackRef::YouTube("aB3-xY_7zQ9".into());
     assert_eq!(
         target_url_and_format_with_fallback(&yt, false).unwrap().1,
         YOUTUBE_FORMAT
@@ -553,7 +548,7 @@ echo "$out" > "$report"
 fn downloads_only_time_out_when_they_stall() {
     let dir = TempDir::new();
     let template = dir.join("track.%(ext)s").to_string_lossy().into_owned();
-    let track = TrackRef::YouTube("dQw4w9WgXcQ".into());
+    let track = TrackRef::YouTube("aB3-xY_7zQ9".into());
 
     let slow = slow_ytdlp(&dir, 6).download(&track, &template, false, false, None);
     assert_eq!(slow.unwrap().path, dir.join("track.webm"));

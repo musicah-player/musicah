@@ -108,7 +108,7 @@ pub fn download_track(
 }
 
 /// Deterministic, sanitized flat filename with extension, e.g.
-/// `Deftones - Change (In the House of Flies) [hzRltUL5].webm`.
+/// `Nightbus - Lantern (At the End of a Pier) [lantern0].webm`.
 pub fn build_filename(info: &TrackInfo, ext: &str) -> String {
     let ext = sanitize_extension(ext);
     let stem = build_filename_stem(info);
@@ -250,13 +250,13 @@ mod tests {
     #[test]
     fn filename_formats_artist_and_title_with_youtube_id_prefix() {
         let mut info = TrackInfo::new(
-            TrackRef::YouTube("hzRltUL5M3k".to_string()),
-            "Change (In the House of Flies)",
+            TrackRef::YouTube("lantern0001".to_string()),
+            "Lantern (At the End of a Pier)",
         );
-        info.artist = Some("Deftones".to_string());
+        info.artist = Some("Nightbus".to_string());
         assert_eq!(
             build_filename(&info, "webm"),
-            "Deftones - Change (In the House of Flies) [hzRltUL5].webm"
+            "Nightbus - Lantern (At the End of a Pier) [lantern0].webm"
         );
     }
 
@@ -264,9 +264,9 @@ mod tests {
     fn filename_avoids_duplicate_artist_prefix_and_sanitizes_forbidden_chars() {
         let mut info = TrackInfo::new(
             TrackRef::YouTube("abcDEF12345".to_string()),
-            "AC/DC: Back *In* Black? \"Live\"",
+            "ON/OFF: Back *At* Dawn? \"Live\"",
         );
-        info.artist = Some("AC/DC".to_string());
+        info.artist = Some("ON/OFF".to_string());
         let name = build_filename(&info, ".M4A");
         assert!(!name.contains('/'));
         assert!(!name.contains(':'));
@@ -277,12 +277,12 @@ mod tests {
 
         let mut dup = TrackInfo::new(
             TrackRef::YouTube("abcDEF12345".to_string()),
-            "Deftones - Digital Bath",
+            "Nightbus - Salt Window",
         );
-        dup.artist = Some("Deftones".to_string());
+        dup.artist = Some("Nightbus".to_string());
         assert_eq!(
             build_filename(&dup, "webm"),
-            "Deftones - Digital Bath [abcDEF12].webm"
+            "Nightbus - Salt Window [abcDEF12].webm"
         );
     }
 
@@ -301,13 +301,13 @@ mod tests {
             "SoundCloud filename must be deterministic"
         );
 
-        let empty = TrackInfo::new(TrackRef::YouTube("dQw4w9WgXcQ".to_string()), "///...   ");
-        assert_eq!(build_filename(&empty, "webm"), "track [dQw4w9Wg].webm");
+        let empty = TrackInfo::new(TrackRef::YouTube("aB3-xY_7zQ9".to_string()), "///...   ");
+        assert_eq!(build_filename(&empty, "webm"), "track [aB3-xY_7].webm");
 
         let long_title = "à".repeat(250);
-        let long = TrackInfo::new(TrackRef::YouTube("dQw4w9WgXcQ".to_string()), long_title);
+        let long = TrackInfo::new(TrackRef::YouTube("aB3-xY_7zQ9".to_string()), long_title);
         let stem = build_filename_stem(&long);
-        assert!(stem.ends_with(" [dQw4w9Wg]"));
+        assert!(stem.ends_with(" [aB3-xY_7]"));
         assert!(stem.chars().count() <= MAX_BASE_CHARS + 11);
     }
 
@@ -330,12 +330,12 @@ mod tests {
     fn long_names_fit_the_file_system_in_every_script() {
         for letter in ['a', '\u{e8}', '\u{97f3}', '\u{1f3b5}'] {
             let info = TrackInfo::new(
-                TrackRef::YouTube("dQw4w9WgXcQ".into()),
+                TrackRef::YouTube("aB3-xY_7zQ9".into()),
                 letter.to_string().repeat(300),
             );
             let name = build_filename(&info, "webm");
             assert!(name.len() <= 255, "{letter}: {} bytes", name.len());
-            assert!(name.ends_with(" [dQw4w9Wg].webm"), "{name}");
+            assert!(name.ends_with(" [aB3-xY_7].webm"), "{name}");
         }
     }
 }

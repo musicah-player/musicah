@@ -183,7 +183,7 @@ fn fixed_column_duration(item: &Value) -> Option<Duration> {
         .find_map(|run| parse_mmss(run.get("text")?.as_str()?.trim()))
 }
 
-/// Artist and year from a line like "Album • Deftones • 2000".
+/// Artist and year from a line like "Album • Nightbus • 2000".
 pub(super) fn parse_album_subtitle(subtitle: &str) -> (Option<String>, Option<u32>) {
     let mut artist = None;
     let mut year = None;

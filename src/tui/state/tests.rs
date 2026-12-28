@@ -43,16 +43,16 @@ fn album_drill_down_and_leave_restores_selection() {
     let mut state = AppState::new(SearchSource::YouTubeMusic, Language::En);
     let a1 = AlbumInfo {
         id: "ytm:A1".into(),
-        title: "Around the Fur".into(),
-        artist: Some("Deftones".into()),
+        title: "Under the Rain".into(),
+        artist: Some("Nightbus".into()),
         year: Some(1997),
         cover: None,
         saved: false,
     };
     let a2 = AlbumInfo {
         id: "ytm:A2".into(),
-        title: "White Pony".into(),
-        artist: Some("Deftones".into()),
+        title: "Slow Ferry".into(),
+        artist: Some("Nightbus".into()),
         year: Some(2000),
         cover: None,
         saved: false,
@@ -62,7 +62,7 @@ fn album_drill_down_and_leave_restores_selection() {
     state.move_selection(1);
     assert_eq!(state.main_selected, 1);
 
-    state.enter_album(a2, vec![track("hzRltUL5M3k", "Change")]);
+    state.enter_album(a2, vec![track("lantern0001", "Lantern")]);
     assert!(matches!(
         state.main_view,
         MainView::TrackList {
@@ -70,7 +70,7 @@ fn album_drill_down_and_leave_restores_selection() {
             ..
         }
     ));
-    assert_eq!(state.selected_track().unwrap().title, "Change");
+    assert_eq!(state.selected_track().unwrap().title, "Lantern");
     assert!(state.can_go_back());
 
     assert!(state.pop_view());
@@ -214,11 +214,11 @@ fn search_modes_cycle_both_ways_and_have_pills() {
 #[test]
 fn search_history_dedups_and_browses_with_arrows() {
     let mut state = AppState::new(SearchSource::YouTubeMusic, Language::En);
-    state.remember_search("deftones");
-    state.remember_search("tool");
-    state.remember_search("deftones");
+    state.remember_search("nightbus");
+    state.remember_search("vetro");
+    state.remember_search("nightbus");
     state.remember_search("   ");
-    assert_eq!(state.search_history, ["tool", "deftones"]);
+    assert_eq!(state.search_history, ["vetro", "nightbus"]);
 
     state.open_search();
     let query = |s: &AppState| match &s.overlay {
@@ -228,13 +228,13 @@ fn search_history_dedups_and_browses_with_arrows() {
     // The modal always opens on the default source.
     assert_eq!(query(&state).1, state.default_search_mode);
     state.browse_search_history(true);
-    assert_eq!(query(&state).0, "deftones");
+    assert_eq!(query(&state).0, "nightbus");
     state.browse_search_history(true);
-    assert_eq!(query(&state).0, "tool");
+    assert_eq!(query(&state).0, "vetro");
     state.browse_search_history(true);
-    assert_eq!(query(&state).0, "tool", "stops at the oldest entry");
+    assert_eq!(query(&state).0, "vetro", "stops at the oldest entry");
     state.browse_search_history(false);
-    assert_eq!(query(&state).0, "deftones");
+    assert_eq!(query(&state).0, "nightbus");
     state.browse_search_history(false);
     assert_eq!(
         query(&state).0,
@@ -258,7 +258,7 @@ fn page() -> ArtistPage {
     let album = |id: &str| AlbumInfo {
         id: id.into(),
         title: id.into(),
-        artist: Some("Deftones".into()),
+        artist: Some("Nightbus".into()),
         year: None,
         cover: None,
         saved: false,
@@ -266,12 +266,12 @@ fn page() -> ArtistPage {
     ArtistPage {
         artist: ArtistSummary {
             id: "ytm:UC1".into(),
-            name: "Deftones".into(),
+            name: "Nightbus".into(),
             subtitle: None,
             cover: None,
         },
         top_songs: vec![
-            track("aaaaaaaaaaa", "Change"),
+            track("aaaaaaaaaaa", "Lantern"),
             track("bbbbbbbbbbb", "Be Quiet"),
         ],
         albums: vec![album("ytm:A1")],
@@ -312,18 +312,18 @@ fn artist_page_selection_queue_and_expansion() {
     let mut state = AppState::new(SearchSource::YouTubeMusic, Language::En);
     state.pane = Pane::Main;
     state.push_view(MainView::artist(page()));
-    assert_eq!(state.selected_track().unwrap().title, "Change");
+    assert_eq!(state.selected_track().unwrap().title, "Lantern");
     assert_eq!(state.current_track_infos().len(), 2);
 
     state.main_selected = 2; // "Show all" row
     expand(&mut state);
     assert!(state.selected_track().is_none());
     state.update_artist_page("ytm:UC1", ArtistSection::TopSongs, |p| {
-        p.top_songs.push(track("ccccccccccc", "Digital Bath"));
+        p.top_songs.push(track("ccccccccccc", "Salt Window"));
         p.more_songs = None;
     });
     // The row under the cursor is now the first newly revealed song.
-    assert_eq!(state.selected_track().unwrap().title, "Digital Bath");
+    assert_eq!(state.selected_track().unwrap().title, "Salt Window");
     assert_eq!(state.current_track_infos().len(), 3);
 
     // Results for another artist are ignored.
@@ -352,7 +352,7 @@ fn show_all_completes_while_another_view_is_open() {
         Vec::new(),
     ));
     state.update_artist_page("ytm:UC1", ArtistSection::TopSongs, |p| {
-        p.top_songs.push(track("ccccccccccc", "Digital Bath"));
+        p.top_songs.push(track("ccccccccccc", "Salt Window"));
     });
     assert!(state.pop_view());
     assert_eq!(state.current_track_infos().len(), 3);

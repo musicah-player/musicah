@@ -33,22 +33,19 @@ fn album(id: &str, title: &str, artist: &str) -> AlbumInfo {
 
 #[test]
 fn pick_artist_prefers_exact_name_then_first_credited_artist() {
-    let results = [artist("UC1", "Deftones Tribute"), artist("UC2", "Deftones")];
-    assert_eq!(pick_artist(&results, "deftones").unwrap().id, "ytm:UC2");
+    let results = [artist("UC1", "Nightbus Tribute"), artist("UC2", "Nightbus")];
+    assert_eq!(pick_artist(&results, "nightbus").unwrap().id, "ytm:UC2");
 
-    let results = [
-        artist("UC3", "Someone Else"),
-        artist("UC4", "Simon & Garfunkel"),
-    ];
+    let results = [artist("UC3", "Someone Else"), artist("UC4", "Anna & Bruno")];
     assert_eq!(
-        pick_artist(&results, "Simon & Garfunkel").unwrap().id,
+        pick_artist(&results, "Anna & Bruno").unwrap().id,
         "ytm:UC4",
         "names containing '&' match as a whole"
     );
 
-    let results = [artist("UC5", "Random"), artist("UC6", "Drake")];
+    let results = [artist("UC5", "Random"), artist("UC6", "Marlo")];
     assert_eq!(
-        pick_artist(&results, "Drake feat. Rihanna").unwrap().id,
+        pick_artist(&results, "Marlo feat. Selva").unwrap().id,
         "ytm:UC6"
     );
 
@@ -59,31 +56,31 @@ fn pick_artist_prefers_exact_name_then_first_credited_artist() {
 
 #[test]
 fn artist_search_queries_try_whole_credit_then_first_name() {
-    assert_eq!(artist_search_queries("Drake"), ["Drake"]);
+    assert_eq!(artist_search_queries("Marlo"), ["Marlo"]);
     assert_eq!(
-        artist_search_queries("Drake, Rihanna & Future"),
-        ["Drake, Rihanna & Future", "Drake"]
+        artist_search_queries("Marlo, Selva & Duna"),
+        ["Marlo, Selva & Duna", "Marlo"]
     );
 }
 
 #[test]
 fn pick_album_requires_title_match_and_prefers_artist() {
     let results = [
-        album("MPREb_a", "White Pony", "Tribute Band"),
-        album("MPREb_b", "White Pony (Deluxe)", "Deftones"),
-        album("MPREb_c", "White Pony", "Deftones"),
+        album("MPREb_a", "Slow Ferry", "Tribute Band"),
+        album("MPREb_b", "Slow Ferry (Deluxe)", "Nightbus"),
+        album("MPREb_c", "Slow Ferry", "Nightbus"),
     ];
     assert_eq!(
-        pick_album(&results, "white pony", Some("Deftones"))
+        pick_album(&results, "slow ferry", Some("Nightbus"))
             .unwrap()
             .id,
         "ytm:MPREb_c"
     );
     assert_eq!(
-        pick_album(&results, "White Pony", None).unwrap().id,
+        pick_album(&results, "Slow Ferry", None).unwrap().id,
         "ytm:MPREb_a"
     );
-    assert!(pick_album(&results, "Diamond Eyes", Some("Deftones")).is_none());
+    assert!(pick_album(&results, "Other Record", Some("Nightbus")).is_none());
 }
 
 fn youtube_resolved(expires_at: Option<u64>) -> ResolvedTrack {
@@ -125,7 +122,7 @@ fn cache_freshness_requires_future_explicit_expiry() {
 #[test]
 fn importing_a_playlist_keeps_titles_and_reports_failures() {
     let dir = TempDir::new();
-    let file = dir.join("Deftones - Change [hzRltUL5].webm");
+    let file = dir.join("Nightbus - Lantern [lantern0].webm");
     std::fs::write(&file, [0x1a, 0x45, 0xdf, 0xa3]).unwrap();
     let library = Library::open_in_memory().unwrap();
     let entries = [PlaylistEntry::LocalPath {
@@ -133,14 +130,14 @@ fn importing_a_playlist_keeps_titles_and_reports_failures() {
         title_hint: None,
     }];
     let found = resolve_import_entries(entries.to_vec(), |_| unreachable!()).unwrap();
-    let downloaded = TrackInfo::new(found.tracks[0].track_ref.clone(), "Change");
+    let downloaded = TrackInfo::new(found.tracks[0].track_ref.clone(), "Lantern");
     library.upsert_track(&downloaded).unwrap();
     let id = library
         .import_playlist("Mix", &found.tracks, &found.untagged)
         .unwrap();
     assert_eq!(
         library.list_playlist_tracks(id).unwrap()[0].info.title,
-        "Change"
+        "Lantern"
     );
 
     let query = |query: &str| PlaylistEntry::SearchQuery {

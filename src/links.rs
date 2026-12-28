@@ -81,20 +81,20 @@ mod tests {
     #[test]
     fn youtube_links_are_recognised() {
         for url in [
-            "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
-            "https://music.youtube.com/watch?v=dQw4w9WgXcQ&list=RDAMVM",
-            "https://m.youtube.com/watch?app=desktop&v=dQw4w9WgXcQ#t=3",
-            "https://youtu.be/dQw4w9WgXcQ?si=x",
-            "https://youtube.com/shorts/dQw4w9WgXcQ/",
-            "http://www.youtube.com/embed/dQw4w9WgXcQ?autoplay=1",
-            "https://www.youtube.com/live/dQw4w9WgXcQ",
-            "https://www.youtube.com/v/dQw4w9WgXcQ",
-            "HTTPS://WWW.YOUTUBE.COM/watch?v=dQw4w9WgXcQ",
-            "youtu.be/dQw4w9WgXcQ",
+            "https://www.youtube.com/watch?v=aB3-xY_7zQ9",
+            "https://music.youtube.com/watch?v=aB3-xY_7zQ9&list=RDAMVM",
+            "https://m.youtube.com/watch?app=desktop&v=aB3-xY_7zQ9#t=3",
+            "https://youtu.be/aB3-xY_7zQ9?si=x",
+            "https://youtube.com/shorts/aB3-xY_7zQ9/",
+            "http://www.youtube.com/embed/aB3-xY_7zQ9?autoplay=1",
+            "https://www.youtube.com/live/aB3-xY_7zQ9",
+            "https://www.youtube.com/v/aB3-xY_7zQ9",
+            "HTTPS://WWW.YOUTUBE.COM/watch?v=aB3-xY_7zQ9",
+            "youtu.be/aB3-xY_7zQ9",
         ] {
             assert_eq!(
                 track_ref(url),
-                Some(TrackRef::YouTube("dQw4w9WgXcQ".into())),
+                Some(TrackRef::YouTube("aB3-xY_7zQ9".into())),
                 "{url}"
             );
         }
@@ -114,16 +114,16 @@ mod tests {
         );
         for url in [
             "https://example.com/a.flac",
-            "https://notyoutube.com/watch?v=dQw4w9WgXcQ",
-            "https://example.com/?u=youtu.be/dQw4w9WgXcQ",
+            "https://notyoutube.com/watch?v=aB3-xY_7zQ9",
+            "https://example.com/?u=youtu.be/aB3-xY_7zQ9",
             "https://www.youtube.com/watch?v=short",
             "https://notsoundcloud.com/artist/track",
         ] {
             assert_eq!(track_ref(url), Some(TrackRef::Http(url.into())), "{url}");
         }
         for text in [
-            "Deftones - Change",
-            "dQw4w9WgXcQ",
+            "Nightbus - Lantern",
+            "aB3-xY_7zQ9",
             "file:///music/a.flac",
             "/music/a.flac",
         ] {

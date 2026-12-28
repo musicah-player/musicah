@@ -24,7 +24,7 @@ pub enum SourceKind {
 pub enum TrackRef {
     /// Absolute path of a local file.
     Local(PathBuf),
-    /// YouTube video id (11 chars), e.g. `dQw4w9WgXcQ`.
+    /// YouTube video id (11 chars), e.g. `aB3-xY_7zQ9`.
     YouTube(String),
     /// Canonical SoundCloud track URL, e.g. `https://soundcloud.com/artist/track`.
     SoundCloud(String),
