@@ -28,6 +28,8 @@ use crate::engine::Engine;
 use crate::i18n::{self, Language};
 use crate::library::Library;
 use crate::tui::downloader::Downloader;
+use crate::tui::play_control::PlayControl;
+use crate::tui::playback::start_track;
 use crate::tui::state::{
     ActivityKind, AlbumListKind, AlbumSummary, AppState, ArtistEntry, ArtistSection, MainView,
     NavItem, Pane, SearchMode, TrackListKind, TrackRow,
@@ -39,7 +41,6 @@ use crate::tui::views::{
     open_playlist_view,
 };
 use crate::tui::worker::{Job, Worker};
-use crate::tui::{PlayControl, start_track};
 
 use albums::open_album;
 

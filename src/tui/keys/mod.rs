@@ -8,11 +8,11 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::i18n::{self, Text};
 use crate::queue::RepeatMode;
+use crate::tui::playback::{seek_by, start_track, step_engine_volume, toggle_play};
 use crate::tui::sort::SortKey;
 use crate::tui::state::{ActivityKind, AppState, MainView, Overlay, Pane};
 use crate::tui::views::go_back;
 use crate::tui::worker::Job;
-use crate::tui::{seek_by, start_track, step_engine_volume, toggle_play};
 
 use super::actions::{
     KeyCtx, activate_selection, clear_queue, download_selected, enqueue_album, go_to_album,

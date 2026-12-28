@@ -2,8 +2,8 @@
 
 use crate::i18n;
 use crate::library::Library;
-use crate::tui::attach_stored_gain;
 use crate::tui::downloader::EnqueueResult;
+use crate::tui::playback::attach_stored_gain;
 use crate::tui::state::{ActivityKind, AppState};
 use crate::tui::views::refresh_favorites_view;
 use crate::tui::worker::Job;

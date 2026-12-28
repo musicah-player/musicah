@@ -2,7 +2,7 @@
 
 use crate::i18n;
 use crate::library::{AlbumInfo, Library};
-use crate::tui::start_track;
+use crate::tui::playback::start_track;
 use crate::tui::state::{
     ActivityKind, AlbumListKind, AppState, ArtistEntry, MainView, TrackListKind,
 };
