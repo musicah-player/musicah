@@ -1,4 +1,4 @@
-//! Error type of the audio core.
+//! Error type of the crate.
 
 use std::fmt;
 
@@ -14,6 +14,28 @@ pub enum Error {
     Unsupported(&'static str),
     /// The stream URL expired (HTTP 401/403/410): resolve it again.
     StreamExpired,
+    /// The network, or the server, cannot be reached.
+    Offline(String),
+    /// yt-dlp cannot be started.
+    NoYtDlp(String),
+    /// yt-dlp failed, and it may be its own fault.
+    YtDlp(String),
+    /// YouTube wants to know the age of who listens.
+    AgeRestricted,
+    /// Protected by DRM.
+    Protected,
+    /// Removed, private, or for members only.
+    Unavailable(String),
+}
+
+impl Error {
+    /// Whether a new attempt, with a new URL, may play an online track.
+    pub fn is_retryable(&self) -> bool {
+        !matches!(
+            self,
+            Error::Output(_) | Error::NoYtDlp(_) | Error::AgeRestricted | Error::Protected | Error::Unavailable(_)
+        )
+    }
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -26,6 +48,10 @@ impl fmt::Display for Error {
             Error::Output(m) => write!(f, "audio output error: {m}"),
             Error::Unsupported(m) => write!(f, "unsupported: {m}"),
             Error::StreamExpired => write!(f, "stream URL expired"),
+            Error::Offline(m) => write!(f, "network error: {m}"),
+            Error::NoYtDlp(m) | Error::YtDlp(m) | Error::Unavailable(m) => write!(f, "{m}"),
+            Error::AgeRestricted => write!(f, "YouTube asks to confirm the age"),
+            Error::Protected => write!(f, "protected by DRM"),
         }
     }
 }

@@ -168,13 +168,6 @@ fn get(agent: &Agent, url: &str, headers: &[(String, String)], limit: u64) -> st
     }
 }
 
-fn to_error(e: NetError) -> Error {
-    match e {
-        NetError::Expired => Error::StreamExpired,
-        other => Error::Media(other.to_string()),
-    }
-}
-
 /// Downloads all `urls`, [`PARALLEL`] at a time; results keep the order.
 fn fetch_all(agent: &Agent, urls: &[String], headers: &[(String, String)]) -> std::result::Result<Vec<Vec<u8>>, NetError> {
     let next = AtomicUsize::new(0);
@@ -192,7 +185,7 @@ fn fetch_all(agent: &Agent, urls: &[String], headers: &[(String, String)]) -> st
                     let Some(url) = urls.get(i) else { return };
                     let outcome = get(agent, url, headers, MAX_LEN).and_then(|bytes| {
                         if total.fetch_add(bytes.len() as u64, Ordering::Relaxed) + bytes.len() as u64 > MAX_LEN {
-                            Err(NetError::Network("HLS track too large to buffer in RAM".into()))
+                            Err(NetError::Other("HLS track too large to buffer in RAM".into()))
                         } else {
                             Ok(bytes)
                         }
@@ -219,13 +212,13 @@ fn fetch_all(agent: &Agent, urls: &[String], headers: &[(String, String)]) -> st
 /// from `#EXTINF`. An expired URL gives [`Error::StreamExpired`].
 pub fn open(stream: &HttpStream) -> Result<(Cursor<Vec<u8>>, Duration)> {
     let agent = agent();
-    let text = get(&agent, &stream.url, &stream.headers, 4 * 1024 * 1024).map_err(to_error)?;
+    let text = get(&agent, &stream.url, &stream.headers, 4 * 1024 * 1024).map_err(Error::from)?;
     let text = String::from_utf8(text).map_err(|_| Error::Media("HLS playlist is not UTF-8".into()))?;
     let playlist = parse_playlist(&text, &stream.url)?;
     let mut urls = Vec::with_capacity(playlist.segments.len() + 1);
     urls.push(playlist.init);
     urls.extend(playlist.segments);
-    let parts = fetch_all(&agent, &urls, &stream.headers).map_err(to_error)?;
+    let parts = fetch_all(&agent, &urls, &stream.headers).map_err(Error::from)?;
     let mut data = Vec::with_capacity(parts.iter().map(Vec::len).sum());
     for part in parts {
         data.extend_from_slice(&part);

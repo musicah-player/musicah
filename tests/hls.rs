@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use common::{ServerOpts, hls_fixture, serve_files};
+use musicah::Error;
 use musicah::engine::output::{NullOutput, Pace};
 use musicah::engine::{Command, Engine, Event};
 use musicah::source::hls;
@@ -50,7 +51,7 @@ fn play(engine: &Engine, events: &std::sync::mpsc::Receiver<Event>, on_expired: 
     loop {
         match events.recv_timeout(Duration::from_secs(20)).expect("engine event") {
             Event::Ended => return seen,
-            Event::Error(e) | Event::LoadFailed { message: e, .. } => panic!("{e}"),
+            ev @ (Event::Error(_) | Event::LoadFailed { .. }) => panic!("{ev:?}"),
             Event::StreamExpired { refresh, .. } => {
                 seen.push("expired".into());
                 on_expired();
@@ -140,7 +141,7 @@ fn expired_segment_fails_the_load_with_stream_expired() {
         input: MediaInput::Hls(stream(format!("{}/list.m3u8", server.url))),
     });
     match events.recv_timeout(Duration::from_secs(20)).expect("engine event") {
-        Event::LoadFailed { message: e, .. } => assert!(e.contains("expired"), "{e}"),
+        Event::LoadFailed { error, .. } => assert!(matches!(error, Error::StreamExpired), "{error}"),
         other => panic!("expected an error, got {other:?}"),
     }
 }

@@ -23,6 +23,7 @@ use ratatui_image::picker::Picker;
 
 use crate::config::{Config, SessionState, default_config_path, default_data_dir, default_tools_dir};
 use crate::covers::{CoverKey, CoverLoader, CoverSlot};
+use crate::Error;
 use crate::engine::output::CpalOutput;
 use crate::engine::{Command, Engine, Event, PlaybackState};
 use crate::i18n;
@@ -31,7 +32,7 @@ use crate::logging::{self, Level};
 use crate::mpris::{MprisAction, MprisHandle, MprisSnapshot};
 use crate::queue::{Queue, RepeatMode};
 use crate::source::ytdlp::{
-    is_retryable_stream_error, stream_retry_backoff, use_fallback_format_for_attempt,
+    stream_retry_backoff, use_fallback_format_for_attempt,
 };
 use crate::tools::{self, ToolEvent};
 use crate::types::{TrackInfo, TrackRef};
@@ -86,12 +87,12 @@ enum FailureOutcome {
         attempt: u32,
         max_attempts: u32,
         title: String,
-        reason: String,
+        error: Error,
     },
     Exhausted {
         attempts: u32,
         title: String,
-        message: String,
+        error: Error,
     },
 }
 
@@ -186,7 +187,7 @@ impl PlayControl {
     fn on_resolve_error(
         &mut self,
         generation: u64,
-        message: String,
+        error: Error,
         now: Instant,
     ) -> Option<(TrackRef, FailureOutcome)> {
         let matches = self.pending.as_ref().is_some_and(|p| {
@@ -197,7 +198,7 @@ impl PlayControl {
         if !matches {
             return None;
         }
-        Some(self.fail_pending(message, now))
+        Some(self.fail_pending(error, now))
     }
 
     /// Records an `Event::LoadFailed` from the engine. Returns `None` if it
@@ -205,14 +206,14 @@ impl PlayControl {
     fn on_load_failed(
         &mut self,
         generation: u64,
-        message: String,
+        error: Error,
         now: Instant,
     ) -> Option<(TrackRef, FailureOutcome)> {
         let matches = self
             .pending
             .as_ref()
             .is_some_and(|p| p.generation == generation && p.stage == PendingStage::Loading);
-        matches.then(|| self.fail_pending(message, now))
+        matches.then(|| self.fail_pending(error, now))
     }
 
     /// Whether the track that just ended is the last of many broken ones. With
@@ -256,10 +257,10 @@ impl PlayControl {
         }
     }
 
-    fn fail_pending(&mut self, message: String, now: Instant) -> (TrackRef, FailureOutcome) {
+    fn fail_pending(&mut self, error: Error, now: Instant) -> (TrackRef, FailureOutcome) {
         let p = self.pending.as_mut().expect("checked pending");
         let track_ref = p.track.track_ref.clone();
-        if p.attempt < p.max_attempts && is_retryable_stream_error(&message) {
+        if p.attempt < p.max_attempts && error.is_retryable() {
             p.attempt += 1;
             let delay = stream_retry_backoff(p.attempt);
             p.stage = PendingStage::WaitingRetry { until: now + delay };
@@ -267,7 +268,7 @@ impl PlayControl {
                 attempt: p.attempt,
                 max_attempts: p.max_attempts,
                 title: p.track.title.clone(),
-                reason: message,
+                error,
             };
             (track_ref, outcome)
         } else {
@@ -275,7 +276,7 @@ impl PlayControl {
             let outcome = FailureOutcome::Exhausted {
                 attempts: p.attempt,
                 title: p.track.title,
-                message,
+                error,
             };
             (track_ref, outcome)
         }
@@ -459,11 +460,11 @@ pub fn run() -> ExitCode {
                         let _ = library.update_gain(&TrackRef::Local(local_path.clone()), gain);
                     }
                 }
-                Event::PreloadFailed { track_ref, message } => {
+                Event::PreloadFailed { track_ref, error } => {
                     // Not fatal: drop any stale cached URL so the track fetches
                     // a fresh one when its turn comes.
                     worker.invalidate_cache(&track_ref);
-                    logging::warn("engine", &format!("preload failed: {message}"));
+                    logging::warn("engine", &format!("preload failed: {error}"));
                 }
                 Event::Ended => {
                     if let Some(next) = play_ctrl.after_end(&mut state.queue) {
@@ -488,8 +489,8 @@ pub fn run() -> ExitCode {
                         refresh.give_up(t.toast_refresh_failed);
                     }
                 }
-                Event::LoadFailed { id, message } => {
-                    match play_ctrl.on_load_failed(id, message, Instant::now()) {
+                Event::LoadFailed { id, error } => {
+                    match play_ctrl.on_load_failed(id, error, Instant::now()) {
                         Some((track_ref, outcome)) => {
                             worker.invalidate_cache(&track_ref);
                             apply_failure_outcome(
@@ -538,9 +539,9 @@ pub fn run() -> ExitCode {
                         });
                     }
                 }
-                JobResult::ResolveError { generation, message } => {
+                JobResult::ResolveError { generation, error } => {
                     if let Some((track_ref, outcome)) =
-                        play_ctrl.on_resolve_error(generation, message, Instant::now())
+                        play_ctrl.on_resolve_error(generation, error, Instant::now())
                     {
                         worker.invalidate_cache(&track_ref);
                         apply_failure_outcome(
@@ -1195,33 +1196,17 @@ fn display_dir(dir: &std::path::Path) -> String {
 
 /// Why a track could not be played, in words the user can act on, and whether
 /// the next one is worth trying.
-fn failure_reason<'a>(message: &'a str, t: &i18n::Text) -> (&'a str, bool) {
-    let lower = message.to_ascii_lowercase();
-    let mentions = |needles: &[&str]| needles.iter().any(|needle| lower.contains(needle));
-    if mentions(&["audio output error", "install yt-dlp"]) {
-        // Something on this computer: the message says what, skipping won't help.
-        return (message, false);
-    }
-    let reason = if mentions(&["confirm your age"]) {
-        t.fail_age
-    } else if mentions(&["drm protected"]) {
-        t.fail_protected
-    } else if mentions(&[
-        "failed to resolve",
-        "name or service not known",
-        "temporary failure in name resolution",
-        "network is unreachable",
-        "timed out",
-        "connection refused",
-    ]) {
+fn failure_reason(error: &Error, t: &i18n::Text) -> (String, bool) {
+    match error {
+        // Something on this computer: the error says what, skipping won't help.
+        Error::Output(_) | Error::NoYtDlp(_) => (error.to_string(), false),
         // The next track would fail as well.
-        return (t.fail_offline, false);
-    } else if mentions(&["unavailable", "not available", "private video", "members-only"]) {
-        t.fail_unavailable
-    } else {
-        t.fail_generic
-    };
-    (reason, true)
+        Error::Offline(_) => (t.fail_offline.into(), false),
+        Error::AgeRestricted => (t.fail_age.into(), true),
+        Error::Protected => (t.fail_protected.into(), true),
+        Error::Unavailable(_) => (t.fail_unavailable.into(), true),
+        _ => (t.fail_generic.into(), true),
+    }
 }
 
 /// Reports a failed start: announces the next attempt, or gives up on the
@@ -1240,11 +1225,11 @@ fn apply_failure_outcome(
             attempt,
             max_attempts,
             title,
-            reason,
+            error,
         } => {
             logging::warn(
                 "playback",
-                &format!("retrying \"{title}\" (attempt {attempt}/{max_attempts}) after: {reason}"),
+                &format!("retrying \"{title}\" (attempt {attempt}/{max_attempts}) after: {error}"),
             );
             state.starting_message = Some(format!(
                 "{} ({attempt}/{max_attempts}): {title}…",
@@ -1254,16 +1239,16 @@ fn apply_failure_outcome(
         FailureOutcome::Exhausted {
             attempts,
             title,
-            message,
+            error,
         } => {
             logging::error(
                 "playback",
-                &format!("failed to play \"{title}\" after {attempts} attempt(s): {message}"),
+                &format!("failed to play \"{title}\" after {attempts} attempt(s): {error}"),
             );
             state.starting_message = None;
             state.resume = play_ctrl.start_at.take();
             play_ctrl.failures += 1;
-            let (reason, skippable) = failure_reason(&message, t);
+            let (reason, skippable) = failure_reason(&error, t);
             let may_skip =
                 skippable && play_ctrl.failures < MAX_SKIPPED_FAILURES.min(state.queue.len());
             let next = if may_skip {
@@ -1417,7 +1402,7 @@ mod tests {
 
         // Attempt 1: resolve succeeds, engine fails on open ("stream URL expired").
         assert!(ctrl.on_resolved(generation));
-        let failure = ctrl.on_load_failed(generation, "stream URL expired".into(), now);
+        let failure = ctrl.on_load_failed(generation, Error::StreamExpired, now);
         assert!(matches!(
             failure,
             Some((_, FailureOutcome::ScheduledRetry { attempt: 2, max_attempts: 5, .. }))
@@ -1442,7 +1427,7 @@ mod tests {
 
         // Attempt 2: yt-dlp resolve itself fails -> schedules attempt 3.
         let (_, outcome) = ctrl
-            .on_resolve_error(generation, "yt-dlp timed out".into(), now + Duration::from_secs(1))
+            .on_resolve_error(generation, Error::Offline("yt-dlp timed out".into()), now + Duration::from_secs(1))
             .expect("matching generation");
         assert!(matches!(
             outcome,
@@ -1454,7 +1439,7 @@ mod tests {
             .take_due_retry(now + Duration::from_secs(5))
             .expect("attempt 3 due");
         assert!(ctrl.on_resolved(generation));
-        let _ = ctrl.on_load_failed(generation, "stream URL expired".into(), now + Duration::from_secs(5));
+        let _ = ctrl.on_load_failed(generation, Error::StreamExpired, now + Duration::from_secs(5));
         let (job, attempt, _, _) = ctrl
             .take_due_retry(now + Duration::from_secs(10))
             .expect("attempt 4 due");
@@ -1484,7 +1469,7 @@ mod tests {
         // Attempt 1 fails -> schedules attempt 2.
         assert!(ctrl.on_resolved(generation));
         assert!(matches!(
-            ctrl.on_load_failed(generation, "stream URL expired".into(), now),
+            ctrl.on_load_failed(generation, Error::StreamExpired, now),
             Some((_, FailureOutcome::ScheduledRetry { attempt: 2, .. }))
         ));
 
@@ -1493,7 +1478,7 @@ mod tests {
         assert!(ctrl.take_due_retry(now).is_some());
         assert!(ctrl.on_resolved(generation));
         assert!(matches!(
-            ctrl.on_load_failed(generation, "stream URL expired".into(), now),
+            ctrl.on_load_failed(generation, Error::StreamExpired, now),
             Some((_, FailureOutcome::ScheduledRetry { attempt: 3, .. }))
         ));
 
@@ -1501,11 +1486,11 @@ mod tests {
         now += Duration::from_secs(5);
         assert!(ctrl.take_due_retry(now).is_some());
         assert!(ctrl.on_resolved(generation));
-        match ctrl.on_load_failed(generation, "stream URL expired".into(), now) {
-            Some((_, FailureOutcome::Exhausted { attempts, title, message })) => {
+        match ctrl.on_load_failed(generation, Error::StreamExpired, now) {
+            Some((_, FailureOutcome::Exhausted { attempts, title, error })) => {
                 assert_eq!(attempts, 3);
                 assert_eq!(title, "Broken Song");
-                assert_eq!(message, "stream URL expired");
+                assert!(matches!(error, Error::StreamExpired));
             }
             other => panic!("expected Exhausted, got {other:?}"),
         }
@@ -1519,7 +1504,7 @@ mod tests {
         let now = Instant::now();
         let generation = ctrl.begin(local, None);
         assert!(ctrl.on_resolved(generation));
-        match ctrl.on_load_failed(generation, "I/O error: not found".into(), now) {
+        match ctrl.on_load_failed(generation, Error::Io(io::ErrorKind::NotFound.into()), now) {
             Some((_, FailureOutcome::Exhausted { attempts: 1, .. })) => {}
             other => panic!("expected immediate failure, got {other:?}"),
         }
@@ -1528,7 +1513,7 @@ mod tests {
         let yt = yt_track("vid00000003", "Online");
         let gen2 = ctrl.begin(yt, None);
         assert!(ctrl.on_resolved(gen2));
-        match ctrl.on_load_failed(gen2, "audio output error: device busy".into(), now) {
+        match ctrl.on_load_failed(gen2, Error::Output("device busy".into()), now) {
             Some((_, FailureOutcome::Exhausted { attempts: 1, .. })) => {}
             other => panic!("expected immediate failure on audio output error, got {other:?}"),
         }
@@ -1548,9 +1533,9 @@ mod tests {
         // The user chooses B before A fails: A's error changes nothing,
         // whatever stage B has reached.
         let gen_b = ctrl.begin(track_b.clone(), None);
-        assert!(ctrl.on_load_failed(gen_a, "stream URL expired".into(), now).is_none());
+        assert!(ctrl.on_load_failed(gen_a, Error::StreamExpired, now).is_none());
         assert!(ctrl.on_resolved(gen_b));
-        assert!(ctrl.on_load_failed(gen_a, "stream URL expired".into(), now).is_none());
+        assert!(ctrl.on_load_failed(gen_a, Error::StreamExpired, now).is_none());
         assert!(ctrl.pending.is_some());
 
         assert!(!ctrl.on_loaded(gen_a), "A started while B was on its way");
@@ -1631,15 +1616,15 @@ mod tests {
     #[test]
     fn failures_are_explained_and_only_track_problems_skip() {
         let t = i18n::text(i18n::Language::En);
-        for (message, reason, skip) in [
-            ("ERROR: Sign in to confirm your age", t.fail_age, true),
-            ("This track is DRM protected", t.fail_protected, true),
-            ("ERROR: Video unavailable", t.fail_unavailable, true),
-            ("HTTP Error 418", t.fail_generic, true),
-            ("Failed to resolve 'www.youtube.com'", t.fail_offline, false),
-            ("audio output error: busy", "audio output error: busy", false),
+        for (error, reason, skip) in [
+            (Error::AgeRestricted, t.fail_age, true),
+            (Error::Protected, t.fail_protected, true),
+            (Error::Unavailable("removed".into()), t.fail_unavailable, true),
+            (Error::Media("HTTP status 418".into()), t.fail_generic, true),
+            (Error::Offline("unreachable".into()), t.fail_offline, false),
+            (Error::Output("busy".into()), "audio output error: busy", false),
         ] {
-            assert_eq!(failure_reason(message, t), (reason, skip), "{message}");
+            assert_eq!(failure_reason(&error, t), (reason.to_string(), skip), "{error}");
         }
     }
 

@@ -2173,12 +2173,12 @@ mod tests {
     }
 
     #[test]
-    fn missing_binary_returns_io_error() {
+    fn a_missing_ytdlp_is_reported() {
         let binary = "definitely-nonexistent-ytdlp-bin".into();
         let catalog = Catalog::new(YtDlp { binary, ..YtDlp::default() });
         assert!(matches!(
             catalog.fetch_ytm_album_ytdlp("MPREb_tdKpHxZ4C9Z"),
-            Err(crate::Error::Io(_))
+            Err(crate::Error::NoYtDlp(_))
         ));
     }
 

@@ -58,12 +58,12 @@ pub enum Command {
 }
 
 /// Notifications from the engine.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub enum Event {
     /// The track of `Command::Load { id, .. }` plays.
     Loaded { id: u64, info: Box<TrackInfo>, format: StreamFormat, duration: Option<Duration>, gain_db: f32 },
     /// The track of `Command::Load { id, .. }` could not be started.
-    LoadFailed { id: u64, message: String },
+    LoadFailed { id: u64, error: crate::Error },
     /// Seek done; the position is the one requested (sample-accurate).
     Seeked(Duration),
     /// The track cannot be moved there. It goes on, if it still can.
@@ -78,7 +78,7 @@ pub enum Event {
     Advanced { info: Box<TrackInfo>, format: StreamFormat, duration: Option<Duration>, gain_db: f32 },
     /// The preloaded track could not be opened; it can still be loaded
     /// normally when the current one ends.
-    PreloadFailed { track_ref: TrackRef, message: String },
+    PreloadFailed { track_ref: TrackRef, error: crate::Error },
     /// Loudness measured (EBU R128) over a whole play of a track that had
     /// none: store it, so the next play is normalized accurately.
     LoudnessMeasured { track_ref: TrackRef, gain: GainInfo },
@@ -95,7 +95,7 @@ enum Msg {
     Cmd(Command),
     Opened {
         token: u64,
-        result: std::result::Result<Box<decoder::OpenedTrack>, String>,
+        result: crate::Result<Box<decoder::OpenedTrack>>,
     },
     Sought {
         token: u64,

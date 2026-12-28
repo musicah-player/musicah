@@ -28,8 +28,7 @@ use crate::source::StreamRefresh;
 use crate::source::scan;
 use crate::source::tags;
 use crate::source::ytdlp::{
-    ResolvedTrack, YtDlp, is_retryable_stream_error, stream_retry_backoff,
-    use_fallback_format_for_attempt,
+    ResolvedTrack, YtDlp,
 };
 use crate::track_details::{self, TrackDetails};
 use crate::types::{HttpStream, MediaInput, MediaRequest, TrackInfo, TrackRef};
@@ -130,9 +129,9 @@ pub enum JobResult {
     },
     ResolveError {
         generation: u64,
-        message: String,
+        error: crate::Error,
     },
-    Refreshed(Result<(), String>),
+    Refreshed(crate::Result<()>),
     /// The next queued track, ready to be preloaded by the engine.
     PreResolved {
         request: Box<MediaRequest>,
@@ -395,7 +394,7 @@ fn run_worker(
                         logging::warn("worker", &format!("resolve failed: {err}"));
                         tx.send(JobResult::ResolveError {
                             generation,
-                            message: err,
+                            error: err,
                         });
                     }
                 }
@@ -424,58 +423,12 @@ fn run_worker(
                 refresh,
                 max_attempts,
             } => {
-                let attempts = max_attempts.max(1);
-                let mut result = Err("stream refresh failed".to_string());
-                for attempt in 1..=attempts {
-                    if latest_play_generation.load(Ordering::Acquire) != generation {
-                        result = Err("cancelled".to_string());
-                        break;
-                    }
-                    if attempt > 1 {
-                        thread::sleep(stream_retry_backoff(attempt));
-                        if latest_play_generation.load(Ordering::Acquire) != generation {
-                            result = Err("cancelled".to_string());
-                            break;
-                        }
-                    }
-                    lock(&cache).remove(&track_ref);
-                    let fallback = use_fallback_format_for_attempt(attempt, attempts);
-                    match ytdlp.resolve_with_fallback(&track_ref, fallback) {
-                        Ok(resolved) => {
-                            // Only progressive HTTP streams can expire mid-track
-                            // (HLS is downloaded whole when opened).
-                            let stream = match &resolved.input {
-                                MediaInput::Http(s) => Some(s.clone()),
-                                MediaInput::Hls(_) | MediaInput::File(_) => None,
-                            };
-                            lock(&cache).insert(track_ref.clone(), resolved);
-                            if let Some(s) = stream {
-                                refresh.refresh(s);
-                                result = Ok(());
-                                break;
-                            }
-                            result = Err(
-                                "the renewed stream is not a progressive HTTP stream".into(),
-                            );
-                        }
-                        Err(err) => {
-                            let msg = err.to_string();
-                            logging::warn(
-                                "worker",
-                                &format!("refresh attempt {attempt}/{attempts} failed: {msg}"),
-                            );
-                            let retryable = is_retryable_stream_error(&msg);
-                            result = Err(msg);
-                            if !retryable {
-                                break;
-                            }
-                        }
-                    }
-                }
-                if let Err(reason) = &result {
-                    refresh.give_up(reason.as_str());
-                }
-                if latest_play_generation.load(Ordering::Acquire) == generation {
+                let wanted = || latest_play_generation.load(Ordering::Acquire) == generation;
+                lock(&cache).remove(&track_ref);
+                let result = ytdlp
+                    .renew(&track_ref, &refresh, max_attempts, wanted)
+                    .map(|resolved| drop(lock(&cache).insert(track_ref, resolved)));
+                if wanted() {
                     tx.send(JobResult::Refreshed(result));
                 }
             }
@@ -766,7 +719,7 @@ fn resolve_for_play(
     use_fallback_format: bool,
     ytdlp: &YtDlp,
     cache: &Cache,
-) -> Result<MediaRequest, String> {
+) -> crate::Result<MediaRequest> {
     if let Some(local_path) = local_override
         && local_path.is_file()
     {
@@ -820,9 +773,7 @@ fn resolve_for_play(
                 Some(resolved) => resolved,
                 None => {
                     // The lock is not held while yt-dlp runs.
-                    let fresh = ytdlp
-                        .resolve_with_fallback(&track.track_ref, use_fallback_format)
-                        .map_err(|e| e.to_string())?;
+                    let fresh = ytdlp.resolve_with_fallback(&track.track_ref, use_fallback_format)?;
                     lock(cache).insert(track.track_ref.clone(), fresh.clone());
                     fresh
                 }

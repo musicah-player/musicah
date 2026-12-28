@@ -301,25 +301,6 @@ pub fn request_check() {
     }
 }
 
-/// Whether a yt-dlp failure may be yt-dlp's fault, and not the track's or the
-/// connection's.
-pub fn blames_ytdlp(message: &str) -> bool {
-    let lower = message.to_ascii_lowercase();
-    const OTHER_CAUSES: &[&str] = &[
-        "failed to resolve",
-        "name or service not known",
-        "getaddrinfo",
-        "network is unreachable",
-        "connection refused",
-        "timed out",
-        "timeout",
-        "http error 429",
-    ];
-    (lower.contains("yt-dlp exited") || lower.contains("no supported audio format"))
-        && crate::source::ytdlp::is_retryable_stream_error(message)
-        && !OTHER_CAUSES.iter().any(|cause| lower.contains(cause))
-}
-
 impl Toolbox {
     fn open(root: PathBuf) -> Self {
         let saved: Saved = fs::read(root.join("tools.json"))
@@ -962,24 +943,6 @@ mod tests {
         assert_eq!(checksum_for(&sums, "yt-dlp_win.zip"), None);
         let powershell = format!("\nAlgorithm : SHA256\nHash      : {hash}\nPath      : C:\\a\\deno.zip\n");
         assert_eq!(checksum_for(&powershell, ""), Some(hash.to_ascii_lowercase()));
-    }
-
-    #[test]
-    fn only_suspicious_failures_blame_ytdlp() {
-        for message in [
-            "media error: yt-dlp exited with exit status: 1: ERROR: Signature extraction failed",
-            "unsupported: no supported audio format for this track",
-        ] {
-            assert!(blames_ytdlp(message), "{message}");
-        }
-        for message in [
-            "yt-dlp exited with exit status: 1: ERROR: Sign in to confirm your age",
-            "yt-dlp exited with exit status: 1: Failed to resolve 'www.youtube.com'",
-            "yt-dlp exited with exit status: 1: ERROR: Video unavailable",
-            "stream URL expired",
-        ] {
-            assert!(!blames_ytdlp(message), "{message}");
-        }
     }
 
     /// Serves `body` once over plain HTTP and returns its URL.

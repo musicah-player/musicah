@@ -26,7 +26,7 @@ fn wait_for(events: &Receiver<Event>, what: &str, pred: impl Fn(&Event) -> bool)
     loop {
         match events.recv_timeout(Duration::from_secs(10)) {
             Ok(ev) if pred(&ev) => return ev,
-            Ok(Event::Error(e) | Event::LoadFailed { message: e, .. }) => panic!("engine error while waiting for {what}: {e}"),
+            Ok(ev @ (Event::Error(_) | Event::LoadFailed { .. })) => panic!("{ev:?} while waiting for {what}"),
             Ok(_) => {}
             Err(e) => panic!("timeout waiting for {what}: {e}"),
         }

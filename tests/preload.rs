@@ -29,7 +29,7 @@ fn until_ended(events: &Receiver<Event>) -> Vec<Event> {
     let mut seen = Vec::new();
     loop {
         match events.recv_timeout(Duration::from_secs(10)).expect("engine event") {
-            Event::Error(e) | Event::LoadFailed { message: e, .. } => panic!("engine error: {e}"),
+            ev @ (Event::Error(_) | Event::LoadFailed { .. }) => panic!("{ev:?}"),
             Event::Ended => return seen,
             ev => seen.push(ev),
         }
@@ -104,7 +104,7 @@ fn status_follows_the_gapless_switch() {
                 assert_eq!(info.title, "B");
                 break;
             }
-            Event::Error(e) | Event::LoadFailed { message: e, .. } | Event::PreloadFailed { message: e, .. } => panic!("{e}"),
+            ev @ (Event::Error(_) | Event::LoadFailed { .. } | Event::PreloadFailed { .. }) => panic!("{ev:?}"),
             Event::Ended => panic!("ended instead of advancing"),
             _ => {}
         }

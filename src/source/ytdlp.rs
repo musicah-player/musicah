@@ -12,6 +12,7 @@ use serde_json::Value;
 
 use crate::links;
 use crate::logging;
+use crate::source::StreamRefresh;
 use crate::tools;
 use crate::types::{HttpStream, MediaInput, SourceKind, TrackInfo, TrackRef};
 
@@ -149,18 +150,7 @@ impl YtDlp {
 
         let output = output?;
         if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            let message = stderr.trim();
-            if message.contains("Requested format is not available") {
-                return Err(crate::Error::Unsupported(
-                    "no supported audio format for this track",
-                ));
-            }
-            return Err(crate::Error::Media(if message.is_empty() {
-                format!("yt-dlp download exited with {}", output.status)
-            } else {
-                format!("yt-dlp download exited with {}: {message}", output.status)
-            }));
+            return Err(failure(&output));
         }
 
         let path = path_text
@@ -192,7 +182,7 @@ impl YtDlp {
 
         let args = ["--no-playlist", "--no-warnings", "-J", "--format", format, &url];
         let error = match self.run_json(&args).and_then(|json| parse_resolved_json(&json)) {
-            Err(err) if self.binary == tools::YTDLP && tools::blames_ytdlp(&err.to_string()) => err,
+            Err(err @ crate::Error::YtDlp(_)) if self.binary == tools::YTDLP => err,
             result => return result,
         };
         // It may be this yt-dlp: another copy, if there is one, tells.
@@ -208,6 +198,44 @@ impl YtDlp {
             }
         }
         tools::request_check();
+        Err(error)
+    }
+
+    /// Finds a new URL for a stream that expired while it plays, trying up to
+    /// `attempts` times as long as it is `wanted`.
+    pub fn renew(
+        &self,
+        track_ref: &TrackRef,
+        refresh: &StreamRefresh,
+        attempts: u32,
+        wanted: impl Fn() -> bool,
+    ) -> crate::Result<ResolvedTrack> {
+        let attempts = attempts.max(1);
+        let mut attempt = 1;
+        let error = loop {
+            if !wanted() {
+                break crate::Error::Io(io::Error::new(io::ErrorKind::Interrupted, "no longer wanted"));
+            }
+            let fallback = use_fallback_format_for_attempt(attempt, attempts);
+            let error = match self.resolve_with_fallback(track_ref, fallback) {
+                Ok(resolved) => {
+                    if let MediaInput::Http(stream) = &resolved.input {
+                        refresh.refresh(stream.clone());
+                        return Ok(resolved);
+                    }
+                    // HLS is downloaded whole when it is opened: it cannot expire.
+                    crate::Error::Unsupported("the renewed stream has another format")
+                }
+                Err(err) => err,
+            };
+            logging::warn("yt-dlp", &format!("renewal {attempt}/{attempts} failed: {error}"));
+            if attempt == attempts || !error.is_retryable() {
+                break error;
+            }
+            attempt += 1;
+            thread::sleep(stream_retry_backoff(attempt));
+        };
+        refresh.give_up(error.to_string());
         Err(error)
     }
 
@@ -338,10 +366,8 @@ impl YtDlp {
                         // JS runtime) may still hold the pipes open. They end
                         // on their own when the last writer closes.
                         drop((stdout_reader, stderr_reader));
-                        return Err(crate::Error::Io(io::Error::new(
-                            io::ErrorKind::TimedOut,
-                            format!("yt-dlp timed out after {:?}", self.timeout),
-                        )));
+                        let message = format!("yt-dlp timed out after {:?}", self.timeout);
+                        return Err(crate::Error::Offline(message));
                     }
                     thread::sleep(Duration::from_millis(20));
                 }
@@ -438,26 +464,6 @@ pub fn use_fallback_format_for_attempt(attempt: u32, max_attempts: u32) -> bool 
     }
 }
 
-/// Returns `true` if a stream resolve/open error for an online track is worth
-/// retrying by re-fetching a fresh stream URL.
-pub fn is_retryable_stream_error(message: &str) -> bool {
-    let lower = message.to_ascii_lowercase();
-    // Local audio output errors, missing yt-dlp binary, and permanent upstream
-    // restrictions (age-gate, DRM, private/unavailable video) will not be fixed
-    // by re-fetching the URL.
-    const NON_RETRYABLE: &[&str] = &[
-        "audio output error",
-        "install yt-dlp",
-        "sign in to confirm your age",
-        "drm protected",
-        "video unavailable",
-        "private video",
-        "this video is not available",
-        "members-only",
-    ];
-    !NON_RETRYABLE.iter().any(|needle| lower.contains(needle))
-}
-
 fn parse_download_metadata_line(json: &str, fallback_ref: &TrackRef) -> Option<TrackInfo> {
     let root = serde_json::from_str::<Value>(json).ok()?;
     let resolved_ref = track_ref(&root).unwrap_or_else(|_| fallback_ref.clone());
@@ -482,18 +488,51 @@ struct ProcessOutput {
 /// Standard output of a successful run, or what went wrong.
 fn json_output(output: ProcessOutput) -> crate::Result<String> {
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let message = stderr.trim();
-        if message.contains("Requested format is not available") {
-            return Err(crate::Error::Unsupported("no supported audio format for this track"));
-        }
-        return Err(crate::Error::Media(if message.is_empty() {
-            format!("yt-dlp exited with {}", output.status)
-        } else {
-            format!("yt-dlp exited with {}: {message}", output.status)
-        }));
+        return Err(failure(&output));
     }
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+fn failure(output: &ProcessOutput) -> crate::Error {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    classify_failure(&format!("yt-dlp exited with {}: {}", output.status, stderr.trim()))
+}
+
+/// yt-dlp only explains itself in words.
+fn classify_failure(message: &str) -> crate::Error {
+    let lower = message.to_ascii_lowercase();
+    let mentions = |needles: &[&str]| needles.iter().any(|needle| lower.contains(needle));
+    if mentions(&["requested format is not available"]) {
+        crate::Error::YtDlp("no supported audio format for this track".into())
+    } else if mentions(&["confirm your age"]) {
+        crate::Error::AgeRestricted
+    } else if mentions(&["drm protected"]) {
+        crate::Error::Protected
+    } else if mentions(&[
+        "failed to resolve",
+        "name or service not known",
+        "temporary failure in name resolution",
+        "getaddrinfo",
+        "network is unreachable",
+        "connection refused",
+        "timed out",
+        "timeout",
+    ]) {
+        crate::Error::Offline(message.into())
+    } else if mentions(&[
+        "video unavailable",
+        "video is unavailable",
+        "private video",
+        "this video is not available",
+        "members-only",
+    ]) {
+        crate::Error::Unavailable(message.into())
+    } else if mentions(&["http error 429"]) {
+        // Too many requests: a different yt-dlp would be refused as well.
+        crate::Error::Media(message.into())
+    } else {
+        crate::Error::YtDlp(message.into())
+    }
 }
 
 fn spawn_reader<R>(mut reader: R) -> thread::JoinHandle<Vec<u8>>
@@ -515,7 +554,7 @@ fn spawn_error(binary: &str, error: io::Error) -> crate::Error {
     } else {
         format!("failed to run yt-dlp binary '{binary}': {error}")
     };
-    crate::Error::Io(io::Error::new(error.kind(), message))
+    crate::Error::NoYtDlp(message)
 }
 
 /// Parses the JSON emitted by `yt-dlp -J` for one track.
@@ -1324,14 +1363,14 @@ mod tests {
     }
 
     #[test]
-    fn missing_ytdlp_binary_is_an_io_error() {
+    fn a_missing_ytdlp_is_reported() {
         let ytdlp = YtDlp {
             binary: "definitely-nonexistent-ytdlp-bin".to_string(),
             ..YtDlp::default()
         };
 
         let result = ytdlp.resolve_with_fallback(&TrackRef::YouTube("dQw4w9WgXcQ".to_string()), false);
-        assert!(matches!(result, Err(Error::Io(_))));
+        assert!(matches!(result, Err(Error::NoYtDlp(_))));
     }
 
     #[test]
@@ -1359,19 +1398,27 @@ mod tests {
             YOUTUBE_FALLBACK_FORMAT
         );
 
-        assert!(is_retryable_stream_error("stream URL expired"));
-        assert!(is_retryable_stream_error("media error: HTTP status 503"));
-        assert!(is_retryable_stream_error("I/O error: yt-dlp timed out"));
-        assert!(!is_retryable_stream_error("audio output error: PipeWire disconnected"));
-        assert!(!is_retryable_stream_error(
-            "I/O error: yt-dlp binary 'yt-dlp' not found (install yt-dlp and make sure it is in PATH)"
-        ));
-        assert!(!is_retryable_stream_error(
-            "media error: yt-dlp exited with exit status: 1: ERROR: [youtube] id: Sign in to confirm your age."
-        ));
-        assert!(!is_retryable_stream_error(
-            "media error: yt-dlp exited with exit status: 1: ERROR: [soundcloud] 123: This video is DRM protected"
-        ));
+    }
+
+    #[test]
+    fn failures_have_a_kind() {
+        use crate::Error;
+        type Kind = fn(&Error) -> bool;
+        let cases: &[(&str, Kind, bool)] = &[
+            ("ERROR: Signature extraction failed", |e| matches!(e, Error::YtDlp(_)), true),
+            ("ERROR: Requested format is not available", |e| matches!(e, Error::YtDlp(_)), true),
+            ("ERROR: Sign in to confirm your age", |e| matches!(e, Error::AgeRestricted), false),
+            ("ERROR: This track is DRM protected", |e| matches!(e, Error::Protected), false),
+            ("Failed to resolve 'www.youtube.com'", |e| matches!(e, Error::Offline(_)), true),
+            ("ERROR: Video unavailable", |e| matches!(e, Error::Unavailable(_)), false),
+            ("ERROR: This video is unavailable", |e| matches!(e, Error::Unavailable(_)), false),
+            ("ERROR: HTTP Error 429: Too Many Requests", |e| matches!(e, Error::Media(_)), true),
+        ];
+        for (message, kind, retryable) in cases {
+            let error = classify_failure(message);
+            assert!(kind(&error), "{message}: {error:?}");
+            assert_eq!(error.is_retryable(), *retryable, "{message}");
+        }
     }
 
     /// Stands in for yt-dlp: writes the file of `-o` a little at a time.

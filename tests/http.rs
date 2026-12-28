@@ -118,7 +118,7 @@ fn engine_plays_and_seeks_over_http() {
     loop {
         match events.recv_timeout(Duration::from_secs(10)).expect("engine event") {
             Event::Ended => break,
-            Event::Error(e) | Event::LoadFailed { message: e, .. } => panic!("{e}"),
+            ev @ (Event::Error(_) | Event::LoadFailed { .. }) => panic!("{ev:?}"),
             _ => {}
         }
     }
@@ -198,7 +198,7 @@ fn engine_reports_expiry_and_resumes_after_refresh() {
                 refresh.refresh(fresh);
             }
             Event::Ended => break,
-            Event::Error(e) | Event::LoadFailed { message: e, .. } => panic!("{e}"),
+            ev @ (Event::Error(_) | Event::LoadFailed { .. }) => panic!("{ev:?}"),
             _ => {}
         }
     }

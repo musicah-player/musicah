@@ -31,7 +31,7 @@ use crate::source::StreamRefresh;
 use crate::source::scan::is_supported_audio;
 use crate::source::tags;
 use crate::source::ytdlp::{
-    ResolvedTrack, YtDlp, is_retryable_stream_error, stream_retry_backoff,
+    ResolvedTrack, YtDlp, stream_retry_backoff,
     use_fallback_format_for_attempt,
 };
 use crate::types::{HttpStream, MediaInput, MediaRequest, StreamFormat, TrackInfo, TrackRef};
@@ -147,7 +147,7 @@ fn resolve_online_with_retries(
     start_attempt: u32,
     max_attempts: u32,
     interactive: bool,
-) -> Result<(ResolvedTrack, u32), (String, u32)> {
+) -> Result<(ResolvedTrack, u32), (crate::Error, u32)> {
     let max_attempts = max_attempts.max(1);
     let mut attempt = start_attempt.max(1);
     loop {
@@ -158,14 +158,13 @@ fn resolve_online_with_retries(
         match ytdlp.resolve_with_fallback(track_ref, fallback) {
             Ok(resolved) => return Ok((resolved, attempt)),
             Err(err) => {
-                let msg = err.to_string();
-                if attempt >= max_attempts || !is_retryable_stream_error(&msg) {
-                    return Err((msg, attempt));
+                if attempt >= max_attempts || !err.is_retryable() {
+                    return Err((err, attempt));
                 }
                 let next = attempt + 1;
                 write_line(
                     interactive,
-                    &format!("resolve failed ({msg}); retrying ({next}/{max_attempts})…"),
+                    &format!("resolve failed ({err}); retrying ({next}/{max_attempts})…"),
                 );
                 attempt = next;
             }
@@ -194,10 +193,10 @@ fn prepare(target: Target, config: &Config, ytdlp: &YtDlp) -> Result<Prepared, S
                     attempts_used,
                 })
             }
-            Err((msg, attempts)) if attempts > 1 => {
-                Err(format!("could not resolve track after {attempts} attempts: {msg}"))
+            Err((err, attempts)) if attempts > 1 => {
+                Err(format!("could not resolve track after {attempts} attempts: {err}"))
             }
-            Err((msg, _)) => Err(msg),
+            Err((err, _)) => Err(err.to_string()),
         }
     };
     match target {
@@ -553,7 +552,7 @@ fn play(args: PlayArgs) -> ExitCode {
     engine.send(Command::SetNormalization(normalization));
     engine.send(Command::Load { id: 0, request: Box::new(prepared.request), paused: args.paused });
     // Results of background stream renewals.
-    let (renewals_tx, renewals) = mpsc::channel::<Result<(), String>>();
+    let (renewals_tx, renewals) = mpsc::channel::<crate::Result<()>>();
 
     let interactive = io::stdin().is_terminal() && io::stderr().is_terminal();
     let mut raw = if interactive {
@@ -614,16 +613,16 @@ fn play(args: PlayArgs) -> ExitCode {
                 print_error(&message);
                 return ExitCode::FAILURE;
             }
-            Ok(Event::LoadFailed { message, .. }) => {
+            Ok(Event::LoadFailed { error, .. }) => {
                 if let Some(track_ref) = &prepared.online
                     && attempts_used < max_attempts
-                    && is_retryable_stream_error(&message)
+                    && error.is_retryable()
                 {
                     let next_attempt = attempts_used + 1;
                     write_line(
                         interactive,
                         &format!(
-                            "load failed ({message}); retrying ({next_attempt}/{max_attempts})…"
+                            "load failed ({error}); retrying ({next_attempt}/{max_attempts})…"
                         ),
                     );
                     std::thread::sleep(stream_retry_backoff(next_attempt));
@@ -652,9 +651,9 @@ fn play(args: PlayArgs) -> ExitCode {
                 }
                 restore_raw(&mut raw, interactive);
                 if attempts_used > 1 {
-                    print_error(&format!("could not play track after {attempts_used} attempts: {message}"));
+                    print_error(&format!("could not play track after {attempts_used} attempts: {error}"));
                 } else {
-                    print_error(&message);
+                    print_error(&error);
                 }
                 return ExitCode::FAILURE;
             }
@@ -684,47 +683,17 @@ fn play(args: PlayArgs) -> ExitCode {
     }
 }
 
-/// Resolves `track_ref` again (yt-dlp, seconds) off the UI loop and hands the
-/// new URL to the engine. HLS inputs are downloaded whole when opened, so only
-/// progressive HTTP streams can expire mid-track.
+/// Renews the stream on its own thread: yt-dlp takes seconds.
 fn renew_in_background(
     ytdlp: YtDlp,
     track_ref: TrackRef,
     refresh: StreamRefresh,
     max_attempts: u32,
-    done: Sender<Result<(), String>>,
+    done: Sender<crate::Result<()>>,
 ) {
     std::thread::spawn(move || {
-        let attempts = max_attempts.max(1);
-        let mut outcome = Err("stream refresh failed".to_string());
-        for attempt in 1..=attempts {
-            if attempt > 1 {
-                std::thread::sleep(stream_retry_backoff(attempt));
-            }
-            let fallback = use_fallback_format_for_attempt(attempt, attempts);
-            match ytdlp.resolve_with_fallback(&track_ref, fallback) {
-                Ok(ResolvedTrack { input: MediaInput::Http(stream), .. }) => {
-                    refresh.refresh(stream);
-                    outcome = Ok(());
-                    break;
-                }
-                Ok(_) => {
-                    outcome = Err("the renewed stream is not a progressive HTTP stream".to_string());
-                }
-                Err(err) => {
-                    let msg = err.to_string();
-                    let retryable = is_retryable_stream_error(&msg);
-                    outcome = Err(msg);
-                    if !retryable {
-                        break;
-                    }
-                }
-            }
-        }
-        if let Err(reason) = &outcome {
-            refresh.give_up(reason.as_str());
-        }
-        let _ = done.send(outcome);
+        let renewed = ytdlp.renew(&track_ref, &refresh, max_attempts, || true);
+        let _ = done.send(renewed.map(drop));
     });
 }
 

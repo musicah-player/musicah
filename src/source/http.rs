@@ -64,6 +64,8 @@ pub enum NetError {
     RangeUnsupported,
     /// Transport error that persisted after the retries.
     Network(String),
+    /// The server contradicts itself, or nobody could renew the URL.
+    Other(String),
 }
 
 impl std::fmt::Display for NetError {
@@ -73,6 +75,7 @@ impl std::fmt::Display for NetError {
             NetError::Status(s) => write!(f, "HTTP status {s}"),
             NetError::RangeUnsupported => write!(f, "server does not support range requests"),
             NetError::Network(m) => write!(f, "network error: {m}"),
+            NetError::Other(m) => write!(f, "{m}"),
         }
     }
 }
@@ -85,6 +88,16 @@ impl NetError {
             _ => io::ErrorKind::Other,
         };
         io::Error::new(kind, self.to_string())
+    }
+}
+
+impl From<NetError> for Error {
+    fn from(error: NetError) -> Self {
+        match error {
+            NetError::Expired => Error::StreamExpired,
+            NetError::Network(message) => Error::Offline(message),
+            other => Error::Media(other.to_string()),
+        }
     }
 }
 
@@ -247,7 +260,7 @@ impl NetBuffer {
     fn wait_refresh(&self) -> Option<HttpStream> {
         let mut s = self.lock();
         if s.renewals >= MAX_REFUSED_RENEWALS {
-            s.error = Some(NetError::Network("every new address is refused".into()));
+            s.error = Some(NetError::Other("every new address is refused".into()));
             self.cond.notify_all();
             return None;
         }
@@ -411,7 +424,7 @@ impl super::NetSource for NetBuffer {
     fn give_up(&self, reason: String) {
         let mut s = self.lock();
         if s.error == Some(NetError::Expired) {
-            s.error = Some(NetError::Network(reason));
+            s.error = Some(NetError::Other(reason));
         }
         drop(s);
         self.cond.notify_all();
@@ -453,7 +466,7 @@ enum Fetch {
     /// whole resource (200) instead.
     Ok { body: Body, start: u64, end: u64, total: Option<u64>, ranged: bool },
     /// Worth retrying (network, 5xx, 429).
-    Retry(String),
+    Retry(NetError),
     /// HTTP 403: may be a cold-start CDN rejection on a freshly minted URL or
     /// a genuinely expired URL.
     Forbidden,
@@ -469,20 +482,20 @@ fn request(agent: &Agent, stream: &HttpStream, start: u64, end: u64) -> Fetch {
     req = req.header("Range", format!("bytes={start}-{}", end - 1));
     let resp: Response<Body> = match req.call() {
         Ok(r) => r,
-        Err(e) => return Fetch::Retry(e.to_string()),
+        Err(e) => return Fetch::Retry(NetError::Network(e.to_string())),
     };
     let status = resp.status().as_u16();
     let header = |name: &str| resp.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_owned);
     match status {
         206 => {
             let Some((r_start, r_end, total)) = header("content-range").and_then(|v| parse_content_range(&v)) else {
-                return Fetch::Fatal(NetError::Network("206 without a valid Content-Range".into()));
+                return Fetch::Fatal(NetError::Other("206 without a valid Content-Range".into()));
             };
             if r_start != start {
-                return Fetch::Fatal(NetError::Network(format!("asked bytes {start}.., got {r_start}..")));
+                return Fetch::Fatal(NetError::Other(format!("asked bytes {start}.., got {r_start}..")));
             }
             if r_end < start || total.is_some_and(|total| r_end >= total) {
-                return Fetch::Fatal(NetError::Network(format!("invalid range {r_start}-{r_end}")));
+                return Fetch::Fatal(NetError::Other(format!("invalid range {r_start}-{r_end}")));
             }
             Fetch::Ok { body: resp.into_body(), start, end: r_end + 1, total, ranged: true }
         }
@@ -496,7 +509,7 @@ fn request(agent: &Agent, stream: &HttpStream, start: u64, end: u64) -> Fetch {
         }
         401 | 410 => Fetch::Fatal(NetError::Expired),
         403 => Fetch::Forbidden,
-        429 | 500..=599 => Fetch::Retry(format!("HTTP status {status}")),
+        429 | 500..=599 => Fetch::Retry(NetError::Status(status)),
         other => Fetch::Fatal(NetError::Status(other)),
     }
 }
@@ -529,9 +542,8 @@ pub fn open(stream: &HttpStream) -> Result<(HttpSource, Arc<NetBuffer>)> {
                 forbidden_retries += 1;
                 thread::sleep(forbidden_backoff(forbidden_retries));
             }
-            Fetch::Fatal(NetError::Expired) => return Err(Error::StreamExpired),
-            Fetch::Fatal(e) => return Err(Error::Media(e.to_string())),
-            Fetch::Retry(msg) if attempt >= MAX_RETRIES => return Err(Error::Media(format!("network error: {msg}"))),
+            Fetch::Fatal(e) => return Err(e.into()),
+            Fetch::Retry(e) if attempt >= MAX_RETRIES => return Err(e.into()),
             Fetch::Retry(_) => {
                 attempt += 1;
                 thread::sleep(backoff(attempt));
@@ -603,7 +615,7 @@ fn fetcher(agent: Agent, mut stream: HttpStream, buf: Arc<NetBuffer>, first: Opt
                     // A ranged reply never exceeds the request; an unranged
                     // one (start 0) carries the whole resource.
                     Fetch::Ok { total: Some(total), .. } if total != buf.len => {
-                        return buf.fail(NetError::Network(format!("length changed: {} -> {total}", buf.len)));
+                        return buf.fail(NetError::Other(format!("length changed: {} -> {total}", buf.len)));
                     }
                     Fetch::Ok { body, start, end, ranged, .. } => {
                         forbidden_retries = 0;
@@ -627,10 +639,10 @@ fn fetcher(agent: Agent, mut stream: HttpStream, buf: Arc<NetBuffer>, first: Opt
                         None => return,
                     },
                     Fetch::Fatal(e) => return buf.fail(e),
-                    Fetch::Retry(msg) => {
+                    Fetch::Retry(e) => {
                         retries += 1;
                         if retries > MAX_RETRIES && buf.starving() {
-                            return buf.fail(NetError::Network(msg));
+                            return buf.fail(e);
                         }
                         thread::sleep(backoff(retries));
                         continue;

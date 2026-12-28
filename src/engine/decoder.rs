@@ -477,17 +477,16 @@ impl Player {
             // that cannot be played, not the end of the music.
             let result = catch_unwind(AssertUnwindSafe(|| open_track(request)))
                 .unwrap_or_else(|_| Err(Error::Media("malformed audio file".into())))
-                .map(Box::new)
-                .map_err(|e| e.to_string());
+                .map(Box::new);
             let _ = inbox.send(Msg::Opened { token, result });
         });
         if let Err(e) = spawned {
-            let _ = self.inbox.send(Msg::Opened { token, result: Err(e.to_string()) });
+            let _ = self.inbox.send(Msg::Opened { token, result: Err(e.into()) });
         }
         token
     }
 
-    fn opened(&mut self, token: u64, result: std::result::Result<Box<OpenedTrack>, String>) {
+    fn opened(&mut self, token: u64, result: Result<Box<OpenedTrack>>) {
         if let Some(loading) = self.loading.take_if(|l| l.token == token) {
             match result {
                 Ok(mut opened) => {
@@ -497,13 +496,13 @@ impl Player {
                         self.seek(position);
                     }
                 }
-                Err(message) => self.load_failed(loading.id, message),
+                Err(error) => self.load_failed(loading.id, error),
             }
         } else if let Some(preloading) = self.preloading.take_if(|p| p.token == token) {
             match result {
                 Ok(opened) => self.preloaded = Some(*opened),
-                Err(message) => {
-                    self.emit(Event::PreloadFailed { track_ref: preloading.track_ref, message });
+                Err(error) => {
+                    self.emit(Event::PreloadFailed { track_ref: preloading.track_ref, error });
                 }
             }
         }
@@ -513,13 +512,13 @@ impl Player {
         self.output_failures = 0;
         self.drop_track();
         if let Err(e) = self.start_track(opened, paused, Some(id)) {
-            self.load_failed(id, e.to_string());
+            self.load_failed(id, e);
         }
     }
 
-    fn load_failed(&mut self, id: u64, message: String) {
+    fn load_failed(&mut self, id: u64, error: Error) {
         self.stop(false);
-        self.emit(Event::LoadFailed { id, message });
+        self.emit(Event::LoadFailed { id, error });
     }
 
     /// Forgets any preload; a result still on its way will be ignored.
