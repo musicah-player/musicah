@@ -19,21 +19,20 @@ use crossterm::terminal;
 
 use crate::catalog::Catalog;
 use crate::config::{Config, default_config_path, default_data_dir, default_tools_dir};
-use crate::tools;
 use crate::download;
 use crate::engine::output::CpalOutput;
 use crate::engine::{Command, Engine, Event, PlaybackState, Status};
-use crate::library::Library;
-use crate::logo::{self, Logo};
 use crate::import::is_explicit;
+use crate::library::Library;
 use crate::links;
+use crate::logo::{self, Logo};
 use crate::source::StreamRefresh;
 use crate::source::scan::is_supported_audio;
 use crate::source::tags;
 use crate::source::ytdlp::{
-    ResolvedTrack, YtDlp, stream_retry_backoff,
-    use_fallback_format_for_attempt,
+    ResolvedTrack, YtDlp, stream_retry_backoff, use_fallback_format_for_attempt,
 };
+use crate::tools;
 use crate::types::{HttpStream, MediaInput, MediaRequest, StreamFormat, TrackInfo, TrackRef};
 
 /// Status refresh period in interactive mode (~8 times per second).
@@ -193,9 +192,9 @@ fn prepare(target: Target, config: &Config, ytdlp: &YtDlp) -> Result<Prepared, S
                     attempts_used,
                 })
             }
-            Err((err, attempts)) if attempts > 1 => {
-                Err(format!("could not resolve track after {attempts} attempts: {err}"))
-            }
+            Err((err, attempts)) if attempts > 1 => Err(format!(
+                "could not resolve track after {attempts} attempts: {err}"
+            )),
             Err((err, _)) => Err(err.to_string()),
         }
     };
@@ -203,11 +202,17 @@ fn prepare(target: Target, config: &Config, ytdlp: &YtDlp) -> Result<Prepared, S
         Target::File(path) => {
             let info = tags::read_local(&path).unwrap_or_else(|_| {
                 // Unreadable tags: the engine reports a missing/invalid file itself.
-                let title = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
+                let title = path.file_name().map_or_else(
+                    || path.display().to_string(),
+                    |n| n.to_string_lossy().into_owned(),
+                );
                 TrackInfo::new(TrackRef::Local(path.clone()), title)
             });
             Ok(Prepared {
-                request: MediaRequest { info, input: MediaInput::File(path) },
+                request: MediaRequest {
+                    info,
+                    input: MediaInput::File(path),
+                },
                 online: None,
                 attempts_used: 1,
             })
@@ -237,7 +242,10 @@ fn prepare(target: Target, config: &Config, ytdlp: &YtDlp) -> Result<Prepared, S
             let results = catalog
                 .search_songs(config.default_source, &query, 1)
                 .map_err(|e| e.to_string())?;
-            let first = results.into_iter().next().ok_or_else(|| format!("no results for \"{query}\""))?;
+            let first = results
+                .into_iter()
+                .next()
+                .ok_or_else(|| format!("no results for \"{query}\""))?;
             eprintln!("found: {}", format_track(&first));
             resolve(&first.track_ref)
         }
@@ -256,15 +264,25 @@ enum CliError {
 impl std::fmt::Display for CliError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            CliError::MissingTarget => write!(f, "missing target: expected `musicah play <file | URL | search words>`"),
+            CliError::MissingTarget => write!(
+                f,
+                "missing target: expected `musicah play <file | URL | search words>`"
+            ),
             CliError::UnknownOption(option) => write!(f, "unknown option `{option}`"),
             CliError::MissingValue(option) => write!(f, "option `{option}` needs a value"),
             CliError::UnknownLogo(name) => {
                 let names: Vec<&str> = logo::names().collect();
-                write!(f, "unknown logo `{name}`: choose one of {}", names.join(", "))
+                write!(
+                    f,
+                    "unknown logo `{name}`: choose one of {}",
+                    names.join(", ")
+                )
             }
             CliError::InvalidVolume(value) => {
-                write!(f, "invalid volume `{value}`: expected an integer from 0 to 100")
+                write!(
+                    f,
+                    "invalid volume `{value}`: expected an integer from 0 to 100"
+                )
             }
         }
     }
@@ -325,7 +343,9 @@ fn parse_info(args: &[OsString]) -> Result<Action, CliError> {
             "-h" | "--help" => return Ok(Action::Help),
             "--logo" => {
                 let name = args.next().ok_or(CliError::MissingValue("--logo"))?;
-                chosen = Some(logo::find(&name).ok_or_else(|| CliError::UnknownLogo(name.into_owned()))?);
+                chosen = Some(
+                    logo::find(&name).ok_or_else(|| CliError::UnknownLogo(name.into_owned()))?,
+                );
             }
             other => return Err(CliError::UnknownOption(other.to_owned())),
         }
@@ -349,7 +369,9 @@ fn parse_play(args: &[OsString]) -> Result<Action, CliError> {
                 let Some(value) = args.get(i) else {
                     return Err(CliError::MissingValue("--volume"));
                 };
-                let text = value.to_str().ok_or_else(|| CliError::InvalidVolume(value.to_string_lossy().into_owned()))?;
+                let text = value
+                    .to_str()
+                    .ok_or_else(|| CliError::InvalidVolume(value.to_string_lossy().into_owned()))?;
                 let percent = text
                     .parse::<u32>()
                     .map_err(|_| CliError::InvalidVolume(text.to_owned()))?;
@@ -374,7 +396,12 @@ fn parse_play(args: &[OsString]) -> Result<Action, CliError> {
         i += 1;
     }
     let target = target.ok_or(CliError::MissingTarget)?;
-    Ok(Action::Play(PlayArgs { target, volume, normalize, paused }))
+    Ok(Action::Play(PlayArgs {
+        target,
+        volume,
+        normalize,
+        paused,
+    }))
 }
 
 fn parse_download(args: &[OsString]) -> Result<Action, CliError> {
@@ -445,7 +472,9 @@ fn run_download(args: DownloadArgs) -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Target::Url(_) => {
-            eprintln!("error: only YouTube / YouTube Music and SoundCloud tracks can be downloaded");
+            eprintln!(
+                "error: only YouTube / YouTube Music and SoundCloud tracks can be downloaded"
+            );
             return ExitCode::FAILURE;
         }
         Target::Online(track_ref) => {
@@ -545,12 +574,18 @@ fn play(args: PlayArgs) -> ExitCode {
     let max_attempts = config.stream_resolve_attempts.max(1);
     let mut attempts_used = prepared.attempts_used;
 
-    let (engine, events) = Engine::spawn(Box::new(CpalOutput::on_device(config.audio_device.as_deref())));
+    let (engine, events) = Engine::spawn(Box::new(CpalOutput::on_device(
+        config.audio_device.as_deref(),
+    )));
     engine.send(Command::SetVolume(args.volume.unwrap_or(config.volume)));
     let mut normalization = config.normalization;
     normalization.enabled &= args.normalize;
     engine.send(Command::SetNormalization(normalization));
-    engine.send(Command::Load { id: 0, request: Box::new(prepared.request), paused: args.paused });
+    engine.send(Command::Load {
+        id: 0,
+        request: Box::new(prepared.request),
+        paused: args.paused,
+    });
     // Results of background stream renewals.
     let (renewals_tx, renewals) = mpsc::channel::<crate::Result<()>>();
 
@@ -567,8 +602,16 @@ fn play(args: PlayArgs) -> ExitCode {
         None
     };
 
-    let status_interval = if interactive { STATUS_INTERVAL } else { PLAIN_STATUS_INTERVAL };
-    let wait = if interactive { EVENT_WAIT } else { PLAIN_STATUS_INTERVAL };
+    let status_interval = if interactive {
+        STATUS_INTERVAL
+    } else {
+        PLAIN_STATUS_INTERVAL
+    };
+    let wait = if interactive {
+        EVENT_WAIT
+    } else {
+        PLAIN_STATUS_INTERVAL
+    };
     let mut last_status = Instant::now() - status_interval;
 
     loop {
@@ -644,14 +687,18 @@ fn play(args: PlayArgs) -> ExitCode {
                         }
                         Err((err, used)) => {
                             restore_raw(&mut raw, interactive);
-                            print_error(&format!("could not play track after {used} attempts: {err}"));
+                            print_error(&format!(
+                                "could not play track after {used} attempts: {err}"
+                            ));
                             return ExitCode::FAILURE;
                         }
                     }
                 }
                 restore_raw(&mut raw, interactive);
                 if attempts_used > 1 {
-                    print_error(&format!("could not play track after {attempts_used} attempts: {error}"));
+                    print_error(&format!(
+                        "could not play track after {attempts_used} attempts: {error}"
+                    ));
                 } else {
                     print_error(&error);
                 }
@@ -661,7 +708,12 @@ fn play(args: PlayArgs) -> ExitCode {
                 write_line(interactive, &format!("cannot move there: {message}"));
             }
             // The CLI plays one track and never preloads.
-            Ok(Event::Seeked(_) | Event::Advanced { .. } | Event::PreloadFailed { .. } | Event::LoudnessMeasured { .. })
+            Ok(
+                Event::Seeked(_)
+                | Event::Advanced { .. }
+                | Event::PreloadFailed { .. }
+                | Event::LoudnessMeasured { .. },
+            )
             | Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => {
                 restore_raw(&mut raw, interactive);
@@ -735,7 +787,11 @@ fn handle_key(engine: &Engine, key: KeyEvent) -> bool {
 
 fn seek(engine: &Engine, seconds: i64) {
     let status = engine.status();
-    engine.send(Command::Seek(seek_target(status.position, seconds, status.duration)));
+    engine.send(Command::Seek(seek_target(
+        status.position,
+        seconds,
+        status.duration,
+    )));
 }
 
 fn change_volume(engine: &Engine, delta: i32) {
@@ -750,7 +806,9 @@ fn seek_target(position: Duration, delta_seconds: i64, duration: Option<Duration
     } else {
         position.saturating_sub(Duration::from_secs(delta_seconds.unsigned_abs()))
     };
-    duration.map_or(target, |total| target.min(total.saturating_sub(Duration::from_secs(1))))
+    duration.map_or(target, |total| {
+        target.min(total.saturating_sub(Duration::from_secs(1)))
+    })
 }
 
 /// Volume step through integer percentages so 100% is exactly `1.0f32`.
@@ -803,13 +861,19 @@ fn format_status_line(status: &Status) -> String {
             )
         },
     );
-    let duration = status.duration.map_or_else(|| "--:--".to_string(), format_duration);
+    let duration = status
+        .duration
+        .map_or_else(|| "--:--".to_string(), format_duration);
     let volume = (status.volume * 100.0).round().clamp(0.0, 100.0) as u32;
     // Only an exact unity volume and unity gain skip sample multiplication.
     let gain = if status.volume == 1.0 && status.gain_db == 0.0 {
         "bit-transparent".to_string()
     } else {
-        let gain_db = if status.gain_db == 0.0 { 0.0 } else { status.gain_db };
+        let gain_db = if status.gain_db == 0.0 {
+            0.0
+        } else {
+            status.gain_db
+        };
         format!("gain {gain_db:+.1} dB")
     };
     let mut line = format!(
@@ -839,7 +903,9 @@ fn print_status(status: &Status, interactive: bool) {
 
 /// Titles and messages from outside must not control the terminal.
 fn printable(text: &str) -> String {
-    text.chars().filter(|c| !c.is_control() || *c == '\n').collect()
+    text.chars()
+        .filter(|c| !c.is_control() || *c == '\n')
+        .collect()
 }
 
 fn print_error(error: &impl std::fmt::Display) {
@@ -942,12 +1008,7 @@ mod tests {
     #[test]
     fn parses_download_subcommand() {
         let dl = match parse(&[
-            "musicah",
-            "download",
-            "--dir",
-            "/tmp/out",
-            "Deftones",
-            "Change",
+            "musicah", "download", "--dir", "/tmp/out", "Deftones", "Change",
         ])
         .expect("download args should parse")
         {
@@ -957,15 +1018,15 @@ mod tests {
         assert_eq!(dl.target, OsString::from("Deftones Change"));
         assert_eq!(dl.dir, Some(PathBuf::from("/tmp/out")));
 
-        assert_eq!(parse(&["musicah", "download"]), Err(CliError::MissingTarget));
+        assert_eq!(
+            parse(&["musicah", "download"]),
+            Err(CliError::MissingTarget)
+        );
         assert_eq!(
             parse(&["musicah", "download", "--dir"]),
             Err(CliError::MissingValue("--dir"))
         );
-        assert_eq!(
-            parse(&["musicah", "download", "--help"]),
-            Ok(Action::Help)
-        );
+        assert_eq!(parse(&["musicah", "download", "--help"]), Ok(Action::Help));
     }
 
     #[test]
@@ -979,7 +1040,15 @@ mod tests {
 
     #[test]
     fn parses_flags() {
-        let play = play_args(&["musicah", "play", "--volume", "75", "--no-norm", "--paused", "song.flac"]);
+        let play = play_args(&[
+            "musicah",
+            "play",
+            "--volume",
+            "75",
+            "--no-norm",
+            "--paused",
+            "song.flac",
+        ]);
         assert_eq!(play.target, OsString::from("song.flac"));
         assert_eq!(play.volume, Some(0.75));
         assert!(!play.normalize);
@@ -994,24 +1063,66 @@ mod tests {
     fn classifies_targets() {
         use Target::*;
         let yt = |id: &str| Online(TrackRef::YouTube(id.to_string()));
-        assert_eq!(classify_str("https://www.youtube.com/watch?v=hzRltUL5M3k&list=x", false), yt("hzRltUL5M3k"));
-        assert_eq!(classify_str("https://music.youtube.com/watch?v=hzRltUL5M3k", false), yt("hzRltUL5M3k"));
-        assert_eq!(classify_str("https://youtu.be/hzRltUL5M3k?si=abc", false), yt("hzRltUL5M3k"));
         assert_eq!(
-            classify_str("https://soundcloud.com/artist/track/?si=abc&utm_source=x", false),
-            Online(TrackRef::SoundCloud("https://soundcloud.com/artist/track".to_string()))
+            classify_str("https://www.youtube.com/watch?v=hzRltUL5M3k&list=x", false),
+            yt("hzRltUL5M3k")
         );
-        assert_eq!(classify_str("https://example.com/a.opus", false), Url("https://example.com/a.opus".to_string()));
+        assert_eq!(
+            classify_str("https://music.youtube.com/watch?v=hzRltUL5M3k", false),
+            yt("hzRltUL5M3k")
+        );
+        assert_eq!(
+            classify_str("https://youtu.be/hzRltUL5M3k?si=abc", false),
+            yt("hzRltUL5M3k")
+        );
+        assert_eq!(
+            classify_str(
+                "https://soundcloud.com/artist/track/?si=abc&utm_source=x",
+                false
+            ),
+            Online(TrackRef::SoundCloud(
+                "https://soundcloud.com/artist/track".to_string()
+            ))
+        );
+        assert_eq!(
+            classify_str("https://example.com/a.opus", false),
+            Url("https://example.com/a.opus".to_string())
+        );
         // A YouTube URL without a video id (e.g. a channel) is a plain URL.
-        assert_eq!(classify_str("https://www.youtube.com/@band", false), Url("https://www.youtube.com/@band".to_string()));
+        assert_eq!(
+            classify_str("https://www.youtube.com/@band", false),
+            Url("https://www.youtube.com/@band".to_string())
+        );
         // Hosts are matched exactly, not by substring.
-        assert_eq!(classify_str("https://notyoutube.com/watch?v=hzRltUL5M3k", false), Url("https://notyoutube.com/watch?v=hzRltUL5M3k".to_string()));
-        assert_eq!(classify_str("song.flac", false), File(PathBuf::from("song.flac")));
-        assert_eq!(classify_str("./track", false), File(PathBuf::from("./track")));
-        assert_eq!(classify_str("Music/track", true), File(PathBuf::from("Music/track")));
-        assert_eq!(classify_str("AC/DC Thunderstruck", false), Query("AC/DC Thunderstruck".to_string()));
-        assert_eq!(classify_str("Change", true), File(PathBuf::from("Change")), "existing file without extension");
-        assert_eq!(classify_str("Deftones Change", false), Query("Deftones Change".to_string()));
+        assert_eq!(
+            classify_str("https://notyoutube.com/watch?v=hzRltUL5M3k", false),
+            Url("https://notyoutube.com/watch?v=hzRltUL5M3k".to_string())
+        );
+        assert_eq!(
+            classify_str("song.flac", false),
+            File(PathBuf::from("song.flac"))
+        );
+        assert_eq!(
+            classify_str("./track", false),
+            File(PathBuf::from("./track"))
+        );
+        assert_eq!(
+            classify_str("Music/track", true),
+            File(PathBuf::from("Music/track"))
+        );
+        assert_eq!(
+            classify_str("AC/DC Thunderstruck", false),
+            Query("AC/DC Thunderstruck".to_string())
+        );
+        assert_eq!(
+            classify_str("Change", true),
+            File(PathBuf::from("Change")),
+            "existing file without extension"
+        );
+        assert_eq!(
+            classify_str("Deftones Change", false),
+            Query("Deftones Change".to_string())
+        );
     }
 
     #[test]
@@ -1024,10 +1135,22 @@ mod tests {
     #[test]
     fn info_takes_a_logo() {
         assert_eq!(parse(&["musicah", "--info"]), Ok(Action::Info(None)));
-        assert_eq!(parse(&["musicah", "--info", "--logo", "soft"]), Ok(Action::Info(logo::find("soft"))));
-        assert_eq!(parse(&["musicah", "--info", "--logo"]), Err(CliError::MissingValue("--logo")));
-        assert_eq!(parse(&["musicah", "--info", "--logo", "x"]), Err(CliError::UnknownLogo("x".into())));
-        assert_eq!(parse(&["musicah", "--info", "x"]), Err(CliError::UnknownOption("x".into())));
+        assert_eq!(
+            parse(&["musicah", "--info", "--logo", "soft"]),
+            Ok(Action::Info(logo::find("soft")))
+        );
+        assert_eq!(
+            parse(&["musicah", "--info", "--logo"]),
+            Err(CliError::MissingValue("--logo"))
+        );
+        assert_eq!(
+            parse(&["musicah", "--info", "--logo", "x"]),
+            Err(CliError::UnknownLogo("x".into()))
+        );
+        assert_eq!(
+            parse(&["musicah", "--info", "x"]),
+            Err(CliError::UnknownOption("x".into()))
+        );
     }
 
     #[test]
@@ -1037,7 +1160,10 @@ mod tests {
         assert_eq!(parse(&["musicah", "play", "--help"]), Ok(Action::Help));
         assert_eq!(parse(&["musicah", "--version"]), Ok(Action::Version));
         assert_eq!(parse(&["musicah", "-V"]), Ok(Action::Version));
-        assert_eq!(parse(&["musicah", "play", "--version"]), Ok(Action::Version));
+        assert_eq!(
+            parse(&["musicah", "play", "--version"]),
+            Ok(Action::Version)
+        );
         assert_eq!(parse(&["musicah"]), Ok(Action::Tui));
         assert_eq!(parse(&["musicah", "tui"]), Ok(Action::Tui));
     }
@@ -1078,7 +1204,10 @@ mod tests {
     #[test]
     fn formats_the_status_line() {
         let line = format_status_line(&status(PlaybackState::Playing, 83, Some(299), 0.85, -3.2));
-        assert_eq!(line, "▶ 01:23 / 04:59 · opus 48.0 kHz 2ch · vol 85% · gain -3.2 dB · 0 underrun");
+        assert_eq!(
+            line,
+            "▶ 01:23 / 04:59 · opus 48.0 kHz 2ch · vol 85% · gain -3.2 dB · 0 underrun"
+        );
     }
 
     #[test]
@@ -1087,7 +1216,8 @@ mod tests {
         assert!(line.contains("bit-transparent"));
         assert!(!line.contains("gain +0.0 dB"));
 
-        let attenuated = format_status_line(&status(PlaybackState::Playing, 0, Some(299), 1.0, -3.2));
+        let attenuated =
+            format_status_line(&status(PlaybackState::Playing, 0, Some(299), 1.0, -3.2));
         assert!(!attenuated.contains("bit-transparent"));
         assert!(attenuated.contains("gain -3.2 dB"));
 
@@ -1096,8 +1226,13 @@ mod tests {
         assert!(!volume_below_unity.contains("bit-transparent"));
         assert!(volume_below_unity.contains("gain +0.0 dB"));
 
-        let nearly_unity =
-            format_status_line(&status(PlaybackState::Playing, 0, Some(299), 0.999_999_94, 0.0));
+        let nearly_unity = format_status_line(&status(
+            PlaybackState::Playing,
+            0,
+            Some(299),
+            0.999_999_94,
+            0.0,
+        ));
         assert!(!nearly_unity.contains("bit-transparent"));
     }
 
@@ -1124,10 +1259,22 @@ mod tests {
     #[test]
     fn seeks_are_clamped() {
         let duration = Some(Duration::from_secs(60));
-        assert_eq!(seek_target(Duration::from_secs(10), -30, duration), Duration::ZERO);
-        assert_eq!(seek_target(Duration::from_secs(50), 30, duration), Duration::from_secs(59));
-        assert_eq!(seek_target(Duration::from_secs(10), 5, duration), Duration::from_secs(15));
-        assert_eq!(seek_target(Duration::from_secs(50), 30, None), Duration::from_secs(80));
+        assert_eq!(
+            seek_target(Duration::from_secs(10), -30, duration),
+            Duration::ZERO
+        );
+        assert_eq!(
+            seek_target(Duration::from_secs(50), 30, duration),
+            Duration::from_secs(59)
+        );
+        assert_eq!(
+            seek_target(Duration::from_secs(10), 5, duration),
+            Duration::from_secs(15)
+        );
+        assert_eq!(
+            seek_target(Duration::from_secs(50), 30, None),
+            Duration::from_secs(80)
+        );
     }
 
     #[test]

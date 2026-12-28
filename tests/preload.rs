@@ -11,16 +11,26 @@ use common::{RATE, ServerOpts, frame_of, ramp_wav_bytes_custom, ramp_wav_custom,
 use musicah::dsp::gain::Normalization;
 use musicah::engine::output::{NullOutput, Pace};
 use musicah::engine::{Command, Engine, Event, PlaybackState};
-use musicah::types::{GainInfo, GainOrigin, HttpStream, MediaInput, MediaRequest, TrackInfo, TrackRef};
+use musicah::types::{
+    GainInfo, GainOrigin, HttpStream, MediaInput, MediaRequest, TrackInfo, TrackRef,
+};
 
 fn local(path: PathBuf, title: &str) -> MediaRequest {
-    MediaRequest { info: TrackInfo::new(TrackRef::Local(path.clone()), title), input: MediaInput::File(path) }
+    MediaRequest {
+        info: TrackInfo::new(TrackRef::Local(path.clone()), title),
+        input: MediaInput::File(path),
+    }
 }
 
 fn engine() -> (Engine, Receiver<Event>, Arc<Mutex<Vec<f32>>>) {
     let capture = Arc::new(Mutex::new(Vec::new()));
-    let (engine, events) = Engine::spawn(Box::new(NullOutput::new(Pace::Fast).capturing(capture.clone())));
-    engine.send(Command::SetNormalization(Normalization { enabled: false, ..Default::default() }));
+    let (engine, events) = Engine::spawn(Box::new(
+        NullOutput::new(Pace::Fast).capturing(capture.clone()),
+    ));
+    engine.send(Command::SetNormalization(Normalization {
+        enabled: false,
+        ..Default::default()
+    }));
     (engine, events, capture)
 }
 
@@ -28,7 +38,10 @@ fn engine() -> (Engine, Receiver<Event>, Arc<Mutex<Vec<f32>>>) {
 fn until_ended(events: &Receiver<Event>) -> Vec<Event> {
     let mut seen = Vec::new();
     loop {
-        match events.recv_timeout(Duration::from_secs(10)).expect("engine event") {
+        match events
+            .recv_timeout(Duration::from_secs(10))
+            .expect("engine event")
+        {
             ev @ (Event::Error(_) | Event::LoadFailed { .. }) => panic!("{ev:?}"),
             Event::Ended => return seen,
             ev => seen.push(ev),
@@ -56,8 +69,14 @@ fn same_format_tracks_play_gapless() {
     engine.load(local(a, "A"));
     engine.send(Command::Preload(Box::new(local(b, "B"))));
     let seen = names(&until_ended(&events));
-    assert!(seen.contains(&"loaded A".to_string()) && seen.contains(&"advanced B".to_string()), "{seen:?}");
-    assert!(!seen.iter().any(|e| e.contains("Ended")), "no Ended between A and B: {seen:?}");
+    assert!(
+        seen.contains(&"loaded A".to_string()) && seen.contains(&"advanced B".to_string()),
+        "{seen:?}"
+    );
+    assert!(
+        !seen.iter().any(|e| e.contains("Ended")),
+        "no Ended between A and B: {seen:?}"
+    );
 
     let out = capture.lock().unwrap();
     let frames = out.as_chunks::<2>().0;
@@ -65,7 +84,11 @@ fn same_format_tracks_play_gapless() {
     // Bit-exact across the boundary: no gap, no fade, no repeated frame.
     let fade = RATE as usize / 100 + 1;
     for (i, f) in frames.iter().enumerate().skip(fade) {
-        let expected = if i < RATE as usize / 2 { i as u32 } else { 20_000 + (i as u32 - RATE / 2) };
+        let expected = if i < RATE as usize / 2 {
+            i as u32
+        } else {
+            20_000 + (i as u32 - RATE / 2)
+        };
         assert_eq!(frame_of(f[0]), expected % 30_000, "frame {i}");
     }
     assert_eq!(engine.status().underruns, 0);
@@ -84,7 +107,10 @@ fn different_rate_advances_after_reopening() {
         _ => None,
     });
     assert_eq!(advanced, Some(("B".to_string(), 44_100)));
-    assert_eq!(capture.lock().unwrap().len() / 2, (RATE / 4 + 44_100 / 4) as usize);
+    assert_eq!(
+        capture.lock().unwrap().len() / 2,
+        (RATE / 4 + 44_100 / 4) as usize
+    );
     let status = engine.status();
     assert_eq!(status.state, PlaybackState::Stopped);
 }
@@ -95,7 +121,8 @@ fn status_follows_the_gapless_switch() {
     let b = ramp_wav_custom("status-b.wav", RATE, 0, 2 * RATE);
     let capture = Arc::new(Mutex::new(Vec::new()));
     // Real-time pace, so the switch can be observed while B plays.
-    let (engine, events) = Engine::spawn(Box::new(NullOutput::new(Pace::Realtime).capturing(capture)));
+    let (engine, events) =
+        Engine::spawn(Box::new(NullOutput::new(Pace::Realtime).capturing(capture)));
     engine.load(local(a, "A"));
     engine.send(Command::Preload(Box::new(local(b, "B"))));
     loop {
@@ -104,20 +131,32 @@ fn status_follows_the_gapless_switch() {
                 assert_eq!(info.title, "B");
                 break;
             }
-            ev @ (Event::Error(_) | Event::LoadFailed { .. } | Event::PreloadFailed { .. }) => panic!("{ev:?}"),
+            ev @ (Event::Error(_) | Event::LoadFailed { .. } | Event::PreloadFailed { .. }) => {
+                panic!("{ev:?}")
+            }
             Event::Ended => panic!("ended instead of advancing"),
             _ => {}
         }
     }
     let status = engine.status();
     assert_eq!(status.track.map(|t| t.title).as_deref(), Some("B"));
-    assert!(status.position < Duration::from_millis(300), "position restarts with B: {:?}", status.position);
+    assert!(
+        status.position < Duration::from_millis(300),
+        "position restarts with B: {:?}",
+        status.position
+    );
     assert_eq!(status.duration, Some(Duration::from_secs(2)));
 }
 
 #[test]
 fn loading_the_preloaded_track_reuses_it() {
-    let server = serve(ramp_wav_bytes_custom(RATE, 0, RATE / 2), ServerOpts { ranges: true, ..Default::default() });
+    let server = serve(
+        ramp_wav_bytes_custom(RATE, 0, RATE / 2),
+        ServerOpts {
+            ranges: true,
+            ..Default::default()
+        },
+    );
     let http = MediaRequest {
         info: TrackInfo::new(TrackRef::Http(server.url.clone()), "over http"),
         input: MediaInput::Http(HttpStream {
@@ -133,7 +172,10 @@ fn loading_the_preloaded_track_reuses_it() {
     // Wait until the preload opened the stream (one request), then load it.
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while server.ranges.lock().unwrap().is_empty() {
-        assert!(std::time::Instant::now() < deadline, "preload never opened the stream");
+        assert!(
+            std::time::Instant::now() < deadline,
+            "preload never opened the stream"
+        );
         std::thread::sleep(Duration::from_millis(5));
     }
     std::thread::sleep(Duration::from_millis(100));
@@ -164,15 +206,31 @@ fn loudness_is_measured_for_tracks_without_gain() {
 
     // Known gain: nothing to measure.
     let mut known = local(path.clone(), "tagged");
-    known.info.gain = GainInfo { track_lufs: Some(-10.0), track_peak: None, origin: GainOrigin::ReplayGain };
+    known.info.gain = GainInfo {
+        track_lufs: Some(-10.0),
+        track_peak: None,
+        origin: GainOrigin::ReplayGain,
+    };
     engine.load(known);
-    assert!(!until_ended(&events).iter().any(|e| matches!(e, Event::LoudnessMeasured { .. })));
+    assert!(
+        !until_ended(&events)
+            .iter()
+            .any(|e| matches!(e, Event::LoudnessMeasured { .. }))
+    );
 
     // A seek makes the measurement partial: it is dropped.
-    engine.send(Command::Load { id: 0, request: Box::new(local(path, "seeked")), paused: true });
+    engine.send(Command::Load {
+        id: 0,
+        request: Box::new(local(path, "seeked")),
+        paused: true,
+    });
     engine.send(Command::Seek(Duration::from_secs(1)));
     engine.send(Command::Play);
-    assert!(!until_ended(&events).iter().any(|e| matches!(e, Event::LoudnessMeasured { .. })));
+    assert!(
+        !until_ended(&events)
+            .iter()
+            .any(|e| matches!(e, Event::LoudnessMeasured { .. }))
+    );
 }
 
 #[test]

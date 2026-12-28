@@ -25,7 +25,11 @@ pub struct Normalization {
 
 impl Default for Normalization {
     fn default() -> Self {
-        Normalization { enabled: true, target_lufs: -14.0, max_boost_db: 6.0 }
+        Normalization {
+            enabled: true,
+            target_lufs: -14.0,
+            max_boost_db: 6.0,
+        }
     }
 }
 
@@ -50,7 +54,11 @@ pub fn lufs_from_r128_q78(gain_q78: i16) -> f32 {
 /// Parses a ReplayGain tag value such as `-6.54 dB`, `+1.2 dB` or `-6.54`.
 pub fn parse_replaygain_db(value: &str) -> Option<f32> {
     let v = value.trim();
-    let v = v.strip_suffix("dB").or_else(|| v.strip_suffix("db")).unwrap_or(v).trim();
+    let v = v
+        .strip_suffix("dB")
+        .or_else(|| v.strip_suffix("db"))
+        .unwrap_or(v)
+        .trim();
     let v = v.strip_prefix('+').unwrap_or(v);
     v.parse::<f32>().ok().filter(|g| g.is_finite())
 }
@@ -89,7 +97,11 @@ mod tests {
     use crate::types::GainOrigin;
 
     fn info(lufs: f32, peak: Option<f32>) -> GainInfo {
-        GainInfo { track_lufs: Some(lufs), track_peak: peak, origin: GainOrigin::ReplayGain }
+        GainInfo {
+            track_lufs: Some(lufs),
+            track_peak: peak,
+            origin: GainOrigin::ReplayGain,
+        }
     }
 
     #[test]
@@ -122,8 +134,14 @@ mod tests {
 
     #[test]
     fn disabled_or_unknown_is_exact_unity() {
-        let off = Normalization { enabled: false, ..Normalization::default() };
+        let off = Normalization {
+            enabled: false,
+            ..Normalization::default()
+        };
         assert_eq!(track_gain(&info(-8.0, None), &off), 1.0);
-        assert_eq!(track_gain(&GainInfo::default(), &Normalization::default()), 1.0);
+        assert_eq!(
+            track_gain(&GainInfo::default(), &Normalization::default()),
+            1.0
+        );
     }
 }

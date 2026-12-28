@@ -45,7 +45,14 @@ pub fn download_track(
     if matches!(info.track_ref, TrackRef::Local(_)) {
         return Err(Error::Unsupported("track is already a local file"));
     }
-    download_inner(ytdlp, &info.track_ref, Some(info), dest_dir, cancel, show_progress)
+    download_inner(
+        ytdlp,
+        &info.track_ref,
+        Some(info),
+        dest_dir,
+        cancel,
+        show_progress,
+    )
 }
 
 /// Downloads a YouTube or SoundCloud track directly from its [`TrackRef`],
@@ -112,7 +119,10 @@ fn download_inner(
             cleanup_temp_files(dest_dir, &temp_prefix);
             return Err(Error::Io(io::Error::new(
                 err.kind(),
-                format!("cannot verify downloaded file {}: {err}", tmp_path.display()),
+                format!(
+                    "cannot verify downloaded file {}: {err}",
+                    tmp_path.display()
+                ),
             )));
         }
     }
@@ -239,10 +249,7 @@ pub fn build_filename_stem(info: &TrackInfo) -> String {
     let base = match (artist, title.is_empty()) {
         (Some(a), false) => {
             let prefix = format!("{a} - ");
-            if title
-                .to_lowercase()
-                .starts_with(&prefix.to_lowercase())
-            {
+            if title.to_lowercase().starts_with(&prefix.to_lowercase()) {
                 title
             } else {
                 format!("{a} - {title}")

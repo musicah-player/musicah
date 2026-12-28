@@ -19,14 +19,19 @@ use common::{RATE, frame_of, ramp_wav};
 fn request(path: PathBuf, gain: GainInfo) -> MediaRequest {
     let mut info = TrackInfo::new(TrackRef::Local(path.clone()), "ramp");
     info.gain = gain;
-    MediaRequest { info, input: MediaInput::File(path) }
+    MediaRequest {
+        info,
+        input: MediaInput::File(path),
+    }
 }
 
 fn wait_for(events: &Receiver<Event>, what: &str, pred: impl Fn(&Event) -> bool) -> Event {
     loop {
         match events.recv_timeout(Duration::from_secs(10)) {
             Ok(ev) if pred(&ev) => return ev,
-            Ok(ev @ (Event::Error(_) | Event::LoadFailed { .. })) => panic!("{ev:?} while waiting for {what}"),
+            Ok(ev @ (Event::Error(_) | Event::LoadFailed { .. })) => {
+                panic!("{ev:?} while waiting for {what}")
+            }
             Ok(_) => {}
             Err(e) => panic!("timeout waiting for {what}: {e}"),
         }
@@ -38,10 +43,12 @@ fn engine_with_capture() -> (Engine, Receiver<Event>, Arc<Mutex<Vec<f32>>>) {
     let out = NullOutput::new(Pace::Fast).capturing(capture.clone());
     let (engine, events) = Engine::spawn(Box::new(out));
     // Unity volume and no normalization: the output must equal the source.
-    engine.send(Command::SetNormalization(musicah::dsp::gain::Normalization {
-        enabled: false,
-        ..Default::default()
-    }));
+    engine.send(Command::SetNormalization(
+        musicah::dsp::gain::Normalization {
+            enabled: false,
+            ..Default::default()
+        },
+    ));
     (engine, events, capture)
 }
 
@@ -53,7 +60,13 @@ fn plays_a_file_bit_exact_to_the_end() {
     engine.load(request(path, GainInfo::default()));
 
     let loaded = wait_for(&events, "Loaded", |e| matches!(e, Event::Loaded { .. }));
-    if let Event::Loaded { format, duration, gain_db, .. } = loaded {
+    if let Event::Loaded {
+        format,
+        duration,
+        gain_db,
+        ..
+    } = loaded
+    {
         assert_eq!(format.codec, "pcm_s16le");
         assert_eq!((format.sample_rate, format.channels), (RATE, 2));
         assert_eq!(duration, Some(Duration::from_secs(1)));
@@ -78,7 +91,11 @@ fn seek_while_paused_is_sample_accurate() {
     let frames = 2 * RATE;
     let path = ramp_wav("seek.wav", frames);
     let (engine, events, capture) = engine_with_capture();
-    engine.send(Command::Load { id: 0, request: Box::new(request(path, GainInfo::default())), paused: true });
+    engine.send(Command::Load {
+        id: 0,
+        request: Box::new(request(path, GainInfo::default())),
+        paused: true,
+    });
     wait_for(&events, "Loaded", |e| matches!(e, Event::Loaded { .. }));
 
     let target = Duration::from_millis(1250); // frame 60_000
@@ -89,7 +106,11 @@ fn seek_while_paused_is_sample_accurate() {
     // Position reflects the seek even before playback resumes.
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while engine.status().position != target {
-        assert!(std::time::Instant::now() < deadline, "position stuck at {:?}", engine.status().position);
+        assert!(
+            std::time::Instant::now() < deadline,
+            "position stuck at {:?}",
+            engine.status().position
+        );
         std::thread::sleep(Duration::from_millis(5));
     }
 
@@ -111,10 +132,16 @@ fn normalization_attenuates_loud_tracks() {
     let path = ramp_wav("gain.wav", RATE / 10);
     let (engine, events, _capture) = engine_with_capture();
     engine.send(Command::SetNormalization(Default::default())); // -14 LUFS target
-    let gain = GainInfo { track_lufs: Some(-8.0), track_peak: None, origin: GainOrigin::ReplayGain };
+    let gain = GainInfo {
+        track_lufs: Some(-8.0),
+        track_peak: None,
+        origin: GainOrigin::ReplayGain,
+    };
     engine.load(request(path, gain));
     let loaded = wait_for(&events, "Loaded", |e| matches!(e, Event::Loaded { .. }));
-    let Event::Loaded { gain_db, .. } = loaded else { unreachable!() };
+    let Event::Loaded { gain_db, .. } = loaded else {
+        unreachable!()
+    };
     assert!((gain_db + 6.0).abs() < 1e-3, "gain {gain_db}");
     wait_for(&events, "Ended", |e| matches!(e, Event::Ended));
 }
@@ -122,7 +149,10 @@ fn normalization_attenuates_loud_tracks() {
 #[test]
 fn missing_file_reports_an_error() {
     let (engine, events, _capture) = engine_with_capture();
-    engine.load(request(PathBuf::from("/nonexistent/musicah.flac"), GainInfo::default()));
+    engine.load(request(
+        PathBuf::from("/nonexistent/musicah.flac"),
+        GainInfo::default(),
+    ));
     let ev = events.recv_timeout(Duration::from_secs(5)).unwrap();
     assert!(matches!(ev, Event::LoadFailed { .. }), "{ev:?}");
     assert_eq!(engine.status().state, PlaybackState::Stopped);
@@ -161,13 +191,19 @@ fn a_seek_in_the_last_instants_does_not_move_the_next_track() {
     let first = ramp_wav("switch-a.wav", RATE / 20); // fits in the ring
     let second = ramp_wav("switch-b.wav", RATE);
     engine.load(request(first, GainInfo::default()));
-    engine.send(Command::Preload(Box::new(request(second.clone(), GainInfo::default()))));
+    engine.send(Command::Preload(Box::new(request(
+        second.clone(),
+        GainInfo::default(),
+    ))));
     wait_for(&events, "Loaded", |e| matches!(e, Event::Loaded { .. }));
     // Both tracks are in the ring now, and nothing was played.
     let ring = output.streams.lock().unwrap()[0].1.clone();
     let deadline = Instant::now() + Duration::from_secs(5);
     while ring.written_total() <= u64::from(RATE / 20) * 2 {
-        assert!(Instant::now() < deadline, "the second track was not appended");
+        assert!(
+            Instant::now() < deadline,
+            "the second track was not appended"
+        );
         std::thread::sleep(Duration::from_millis(5));
     }
     engine.send(Command::Seek(Duration::from_millis(500)));
@@ -176,7 +212,11 @@ fn a_seek_in_the_last_instants_does_not_move_the_next_track() {
     wait_for(&events, "Advanced", |e| matches!(e, Event::Advanced { .. }));
     let status = engine.status();
     assert_eq!(status.track.unwrap().track_ref, TrackRef::Local(second));
-    assert!(status.position < Duration::from_millis(100), "{:?}", status.position);
+    assert!(
+        status.position < Duration::from_millis(100),
+        "{:?}",
+        status.position
+    );
 }
 
 #[test]
@@ -220,10 +260,15 @@ impl OutputBackend for DeadOutput {
 #[test]
 fn an_output_that_dies_at_once_is_given_up() {
     let opened = Arc::new(AtomicUsize::new(0));
-    let (engine, events) = Engine::spawn(Box::new(DeadOutput { opened: opened.clone() }));
+    let (engine, events) = Engine::spawn(Box::new(DeadOutput {
+        opened: opened.clone(),
+    }));
     engine.load(request(ramp_wav("dead.wav", 2 * RATE), GainInfo::default()));
     wait_for(&events, "Error", |e| matches!(e, Event::Error(_)));
-    assert!(opened.load(Ordering::SeqCst) < 10, "opened {opened:?} times");
+    assert!(
+        opened.load(Ordering::SeqCst) < 10,
+        "opened {opened:?} times"
+    );
     assert_eq!(engine.status().state, PlaybackState::Stopped);
 }
 
@@ -231,7 +276,10 @@ fn an_output_that_dies_at_once_is_given_up() {
 fn a_seek_without_an_output_is_remembered() {
     let output = ManualOutput::default();
     let (engine, events) = Engine::spawn(Box::new(output.clone()));
-    engine.load(request(ramp_wav("lost-seek.wav", 3 * RATE), GainInfo::default()));
+    engine.load(request(
+        ramp_wav("lost-seek.wav", 3 * RATE),
+        GainInfo::default(),
+    ));
     wait_for(&events, "Loaded", |e| matches!(e, Event::Loaded { .. }));
     // Lost right after opening: the next attempt waits a moment.
     output.streams.lock().unwrap()[0].1.set_output_lost();
@@ -249,7 +297,9 @@ fn absurd_formats_are_refused() {
     std::fs::write(&path, wav).unwrap();
     let (engine, events, _capture) = engine_with_capture();
     engine.load(request(path, GainInfo::default()));
-    wait_for(&events, "LoadFailed", |e| matches!(e, Event::LoadFailed { .. }));
+    wait_for(&events, "LoadFailed", |e| {
+        matches!(e, Event::LoadFailed { .. })
+    });
 }
 
 #[test]

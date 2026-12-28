@@ -37,7 +37,11 @@ impl TrackRef {
     /// identifies the track.
     pub fn soundcloud(url: &str) -> Self {
         let url = url.trim();
-        let page = url.split(['?', '#']).next().unwrap_or_default().trim_end_matches('/');
+        let page = url
+            .split(['?', '#'])
+            .next()
+            .unwrap_or_default()
+            .trim_end_matches('/');
         let rest = page.split_once("://").map_or(page, |(_, rest)| rest);
         let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
         TrackRef::SoundCloud(match host.to_ascii_lowercase().as_str() {

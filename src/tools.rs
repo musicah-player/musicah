@@ -136,7 +136,12 @@ impl State {
         let mut copies: Vec<&Copy> = self.system.iter().chain(&self.managed).collect();
         // Stable sort: with equal versions the system copy wins.
         copies.sort_by(|a, b| {
-            let key = |copy: &Copy| (Some(&copy.version) != rejected.as_ref(), copy.version.clone());
+            let key = |copy: &Copy| {
+                (
+                    Some(&copy.version) != rejected.as_ref(),
+                    copy.version.clone(),
+                )
+            };
             key(b).cmp(&key(a))
         });
         copies
@@ -146,7 +151,10 @@ impl State {
     /// copy, two without it, so that there is always a spare.
     fn obsolete(&self) -> Vec<Copy> {
         let keep = if self.system.is_some() { 1 } else { 2 };
-        let managed = self.ranked().into_iter().filter(|copy| Some(*copy) != self.system.as_ref());
+        let managed = self
+            .ranked()
+            .into_iter()
+            .filter(|copy| Some(*copy) != self.system.as_ref());
         managed.skip(keep).cloned().collect()
     }
 }
@@ -224,7 +232,9 @@ pub fn installed(root: PathBuf) -> [Installed; 2] {
     [
         Installed {
             name: "yt-dlp",
-            managed: ytdlp.as_ref().is_some_and(|copy| copy.program.starts_with(&toolbox.root)),
+            managed: ytdlp
+                .as_ref()
+                .is_some_and(|copy| copy.program.starts_with(&toolbox.root)),
             version: ytdlp.map(|copy| copy.version.to_string()),
         },
         Installed {
@@ -275,7 +285,10 @@ pub fn command(binary: &str) -> Command {
 pub fn spare_command() -> Option<(Command, String)> {
     let toolbox = TOOLBOX.get()?;
     let mut state = toolbox.lock();
-    if state.last_spare_use.is_some_and(|at| at.elapsed() < SPARE_GAP) {
+    if state
+        .last_spare_use
+        .is_some_and(|at| at.elapsed() < SPARE_GAP)
+    {
         return None;
     }
     let ranked = state.ranked();
@@ -283,7 +296,10 @@ pub fn spare_command() -> Option<(Command, String)> {
     state.suspect = Some(best);
     state.last_spare_use = Some(Instant::now());
     drop(state);
-    Some((toolbox.command_for(&spare.program), spare.version.to_string()))
+    Some((
+        toolbox.command_for(&spare.program),
+        spare.version.to_string(),
+    ))
 }
 
 /// The spare copy worked where the best one did not: use it from now on.
@@ -392,7 +408,9 @@ impl Toolbox {
     fn save(&self, state: &State) {
         let write = || -> io::Result<()> {
             fs::create_dir_all(&self.root)?;
-            let partial = self.root.join(format!(".tools.json.{}", std::process::id()));
+            let partial = self
+                .root
+                .join(format!(".tools.json.{}", std::process::id()));
             fs::write(&partial, serde_json::to_vec(&state.saved)?)?;
             fs::rename(partial, self.root.join("tools.json"))
         };
@@ -418,7 +436,9 @@ impl Toolbox {
                         logging::warn("tools", &format!("cannot update yt-dlp: {err}"));
                         let mut state = self.lock();
                         if state.ranked().is_empty() {
-                            state.events.push_back(ToolEvent::InstallFailed(err.to_string()));
+                            state
+                                .events
+                                .push_back(ToolEvent::InstallFailed(err.to_string()));
                         }
                     }
                 }
@@ -449,12 +469,23 @@ impl Toolbox {
         let mut state = self.lock();
         let requested = std::mem::take(&mut state.check_requested);
         let missing = state.ranked().is_empty();
-        let gap = if missing { MISSING_CHECK_GAP } else { MIN_CHECK_GAP };
-        if state.last_check_attempt.is_some_and(|at| at.elapsed() < gap) {
+        let gap = if missing {
+            MISSING_CHECK_GAP
+        } else {
+            MIN_CHECK_GAP
+        };
+        if state
+            .last_check_attempt
+            .is_some_and(|at| at.elapsed() < gap)
+        {
             return false;
         }
         let age = Duration::from_secs(now().saturating_sub(state.saved.checked_at));
-        let interval = if requested { MIN_CHECK_GAP } else { CHECK_INTERVAL };
+        let interval = if requested {
+            MIN_CHECK_GAP
+        } else {
+            CHECK_INTERVAL
+        };
         missing || age >= interval
     }
 
@@ -492,7 +523,11 @@ impl Toolbox {
         }
         // Leftovers of interrupted downloads.
         for tool in ["yt-dlp", "deno"] {
-            for entry in fs::read_dir(self.root.join(tool)).into_iter().flatten().flatten() {
+            for entry in fs::read_dir(self.root.join(tool))
+                .into_iter()
+                .flatten()
+                .flatten()
+            {
                 let old = entry
                     .metadata()
                     .and_then(|meta| meta.modified())
@@ -515,7 +550,8 @@ impl Toolbox {
         let newest = {
             let state = self.lock();
             let known = |saved: &Option<String>| saved.as_deref() == Some(&*latest.to_string());
-            if known(&state.saved.broken) && !self.is_older(state.saved.checked_at, CHECK_INTERVAL) {
+            if known(&state.saved.broken) && !self.is_older(state.saved.checked_at, CHECK_INTERVAL)
+            {
                 return Err(does_not_start(&tag));
             }
             if known(&state.saved.rejected) && !state.ranked().is_empty() {
@@ -538,7 +574,10 @@ impl Toolbox {
                 .ok_or_else(|| failed(format!("no checksum for {asset}")))?;
             let dir = self.install("yt-dlp", &latest, &format!("{base}/{asset}"), &sum)?;
             let copy = managed_program(&dir)
-                .map(|program| Copy { version: latest.clone(), program })
+                .map(|program| Copy {
+                    version: latest.clone(),
+                    program,
+                })
                 .filter(|copy| program_version(&copy.program).as_ref() == Some(&copy.version));
             let Some(copy) = copy else {
                 let _ = fs::remove_dir_all(&dir);
@@ -628,7 +667,13 @@ impl Toolbox {
     }
 
     /// Downloads, verifies and unpacks an archive into `<tool>/<version>`.
-    fn install(&self, tool: &str, version: &Version, url: &str, sum: &str) -> crate::Result<PathBuf> {
+    fn install(
+        &self,
+        tool: &str,
+        version: &Version,
+        url: &str,
+        sum: &str,
+    ) -> crate::Result<PathBuf> {
         let parent = self.root.join(tool);
         fs::create_dir_all(&parent)?;
         let id = std::process::id();
@@ -654,7 +699,11 @@ impl Toolbox {
 
     /// Saves `url` to `path` and returns its SHA-256 in hexadecimal.
     fn download(&self, url: &str, path: &Path) -> crate::Result<String> {
-        let mut body = get(url)?.into_body().into_with_config().limit(MAX_DOWNLOAD).reader();
+        let mut body = get(url)?
+            .into_body()
+            .into_with_config()
+            .limit(MAX_DOWNLOAD)
+            .reader();
         let mut file = fs::File::create(path)?;
         let mut hasher = Sha256::new();
         let mut buffer = vec![0; 64 * 1024];
@@ -670,7 +719,11 @@ impl Toolbox {
             file.write_all(&buffer[..read])?;
         }
         file.sync_all()?;
-        Ok(hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect())
+        Ok(hasher
+            .finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect())
     }
 }
 
@@ -743,7 +796,9 @@ fn ytdlp_asset() -> Option<&'static str> {
 
 fn deno_asset() -> Option<&'static str> {
     match (std::env::consts::OS, std::env::consts::ARCH) {
-        ("linux", "x86_64") if cfg!(target_env = "gnu") => Some("deno-x86_64-unknown-linux-gnu.zip"),
+        ("linux", "x86_64") if cfg!(target_env = "gnu") => {
+            Some("deno-x86_64-unknown-linux-gnu.zip")
+        }
         ("linux", "aarch64") if cfg!(target_env = "gnu") => {
             Some("deno-aarch64-unknown-linux-gnu.zip")
         }
@@ -777,9 +832,7 @@ fn scan_dirs(dir: &Path) -> Vec<(Version, PathBuf)> {
 fn scan_copies(dir: &Path) -> Vec<Copy> {
     scan_dirs(dir)
         .into_iter()
-        .filter_map(|(version, dir)| {
-            managed_program(&dir).map(|program| Copy { version, program })
-        })
+        .filter_map(|(version, dir)| managed_program(&dir).map(|program| Copy { version, program }))
         .collect()
 }
 
@@ -799,7 +852,10 @@ fn managed_program(dir: &Path) -> Option<PathBuf> {
 
 /// `2026.12.12` (yt-dlp) or `deno 2.9.10 (stable, …)` and more lines (Deno).
 fn parse_version_output(text: &str) -> Option<Version> {
-    text.lines().next()?.split_whitespace().find_map(Version::parse)
+    text.lines()
+        .next()?
+        .split_whitespace()
+        .find_map(Version::parse)
 }
 
 fn program_version(program: &Path) -> Option<Version> {
@@ -876,7 +932,11 @@ mod tests {
     #[test]
     fn pruning_keeps_the_copies_that_work() {
         let obsolete = |state: &State| -> Vec<String> {
-            state.obsolete().iter().map(|copy| copy.version.to_string()).collect()
+            state
+                .obsolete()
+                .iter()
+                .map(|copy| copy.version.to_string())
+                .collect()
         };
         let mut state = State {
             system: Some(copy("2026.11.23")),
@@ -892,7 +952,10 @@ mod tests {
         state.managed = vec![copy("2026.12.12")];
         assert!(obsolete(&state).is_empty());
         state.saved.rejected = None;
-        assert!(obsolete(&state).is_empty(), "the system caught up, but a spare stays");
+        assert!(
+            obsolete(&state).is_empty(),
+            "the system caught up, but a spare stays"
+        );
 
         state.system = None;
         state.managed = vec![copy("2026.10.1"), copy("2026.12.12"), copy("2026.11.23")];
@@ -901,7 +964,8 @@ mod tests {
 
     #[test]
     fn an_update_that_arrives_in_the_meantime_is_not_rejected() {
-        let root = std::env::temp_dir().join(format!("musicah-test-suspect-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("musicah-test-suspect-{}", std::process::id()));
         let toolbox = Toolbox::open(root);
         {
             let mut state = toolbox.lock();
@@ -941,8 +1005,12 @@ mod tests {
             Some(hash.to_ascii_lowercase())
         );
         assert_eq!(checksum_for(&sums, "yt-dlp_win.zip"), None);
-        let powershell = format!("\nAlgorithm : SHA256\nHash      : {hash}\nPath      : C:\\a\\deno.zip\n");
-        assert_eq!(checksum_for(&powershell, ""), Some(hash.to_ascii_lowercase()));
+        let powershell =
+            format!("\nAlgorithm : SHA256\nHash      : {hash}\nPath      : C:\\a\\deno.zip\n");
+        assert_eq!(
+            checksum_for(&powershell, ""),
+            Some(hash.to_ascii_lowercase())
+        );
     }
 
     /// Serves `body` once over plain HTTP and returns its URL.
@@ -953,22 +1021,31 @@ mod tests {
             let (mut stream, _) = listener.accept().unwrap();
             let mut request = [0; 2048];
             let _ = stream.read(&mut request);
-            let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
-            let _ = stream.write_all(head.as_bytes()).and_then(|()| stream.write_all(&body));
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream
+                .write_all(head.as_bytes())
+                .and_then(|()| stream.write_all(&body));
         });
         url
     }
 
     #[test]
     fn altered_downloads_are_never_installed() {
-        let root = std::env::temp_dir().join(format!("musicah-test-install-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("musicah-test-install-{}", std::process::id()));
         let toolbox = Toolbox::open(root.clone());
         let mut zip = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
         let options = zip::write::SimpleFileOptions::default().unix_permissions(0o755);
         zip.start_file("yt-dlp_linux", options).unwrap();
         zip.write_all(b"#!/bin/sh\necho 2026.12.12\n").unwrap();
         let archive = zip.finish().unwrap().into_inner();
-        let sum: String = Sha256::digest(&archive).iter().map(|byte| format!("{byte:02x}")).collect();
+        let sum: String = Sha256::digest(&archive)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
         let latest = version("2026.12.12");
 
         let url = serve_once([archive.as_slice(), b"x"].concat());
@@ -995,7 +1072,10 @@ mod tests {
         let toolbox = Toolbox::open(root);
         assert!(toolbox.needs_deno());
         toolbox.lock().saved.deno_checked_at = now();
-        assert!(toolbox.needs_deno(), "the last download may have been interrupted");
+        assert!(
+            toolbox.needs_deno(),
+            "the last download may have been interrupted"
+        );
         toolbox.lock().saved.broken_deno = Some("2.9.10".into());
         assert!(!toolbox.needs_deno());
         toolbox.lock().saved.deno_checked_at = now() - CHECK_INTERVAL.as_secs();

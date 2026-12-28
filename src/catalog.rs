@@ -96,7 +96,9 @@ impl Catalog {
                 self.search_ytm_songs_ytdlp(query, limit)
             }
             DefaultSearchSource::YouTube => self.ytdlp.search(SourceKind::YouTube, query, limit),
-            DefaultSearchSource::SoundCloud => self.ytdlp.search(SourceKind::SoundCloud, query, limit),
+            DefaultSearchSource::SoundCloud => {
+                self.ytdlp.search(SourceKind::SoundCloud, query, limit)
+            }
         }
     }
 
@@ -113,10 +115,14 @@ impl Catalog {
         let local_matches = filter_local_tracks(query, local_tracks);
 
         let (ytm_res, sc_res) = thread::scope(|scope| {
-            let ytm_handle = scope.spawn(|| self.search_songs(DefaultSearchSource::YouTubeMusic, query, 15));
+            let ytm_handle =
+                scope.spawn(|| self.search_songs(DefaultSearchSource::YouTubeMusic, query, 15));
             let sc_handle = scope.spawn(|| {
-                YtDlp { timeout: SOUNDCLOUD_MIX_TIMEOUT, ..self.ytdlp.clone() }
-                    .search(SourceKind::SoundCloud, query, 6)
+                YtDlp {
+                    timeout: SOUNDCLOUD_MIX_TIMEOUT,
+                    ..self.ytdlp.clone()
+                }
+                .search(SourceKind::SoundCloud, query, 6)
             });
             let crashed = |_| Err(crate::Error::Media("the search crashed".into()));
             (
@@ -219,7 +225,9 @@ impl Catalog {
 
     fn fetch_ytm_album_ytdlp(&self, browse_id_or_url: &str) -> crate::Result<AlbumWithTracks> {
         let (browse_id, url) = normalize_album_target(browse_id_or_url);
-        let json = self.ytdlp.run_json(&["--flat-playlist", "--no-warnings", "-J", &url])?;
+        let json = self
+            .ytdlp
+            .run_json(&["--flat-playlist", "--no-warnings", "-J", &url])?;
         parse_ytm_album_json(&browse_id, &json)
     }
 
@@ -254,20 +262,23 @@ impl Catalog {
 
         let worker_count = ids.len().min(4);
         let next = std::sync::atomic::AtomicUsize::new(0);
-        let results: Vec<std::sync::Mutex<Option<AlbumWithTracks>>> =
-            (0..ids.len()).map(|_| std::sync::Mutex::new(None)).collect();
+        let results: Vec<std::sync::Mutex<Option<AlbumWithTracks>>> = (0..ids.len())
+            .map(|_| std::sync::Mutex::new(None))
+            .collect();
 
         thread::scope(|scope| {
             for _ in 0..worker_count {
-                scope.spawn(|| loop {
-                    let idx = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    let Some(id) = ids.get(idx) else {
-                        break;
-                    };
-                    if let Ok(album) = self.fetch_ytm_album(id)
-                        && let Ok(mut slot) = results[idx].lock()
-                    {
-                        *slot = Some(album);
+                scope.spawn(|| {
+                    loop {
+                        let idx = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(id) = ids.get(idx) else {
+                            break;
+                        };
+                        if let Ok(album) = self.fetch_ytm_album(id)
+                            && let Ok(mut slot) = results[idx].lock()
+                        {
+                            *slot = Some(album);
+                        }
                     }
                 });
             }
@@ -333,7 +344,11 @@ fn post_innertube_browse(browse_id: &str, params: Option<&str>) -> crate::Result
         obj.insert("params".to_string(), Value::String(p.to_string()));
     }
 
-    post_innertube_json(INNERTUBE_BROWSE_URL, payload.to_string(), "innertube browse")
+    post_innertube_json(
+        INNERTUBE_BROWSE_URL,
+        payload.to_string(),
+        "innertube browse",
+    )
 }
 
 fn innertube_agent() -> &'static ureq::Agent {
@@ -636,10 +651,7 @@ pub fn parse_innertube_album_browse_json(
 /// Parses a YouTube Music InnerTube `browse` response for an artist (`UC...`),
 /// extracting profile metadata, top songs, albums, singles & EPs, and lazy
 /// "show all" endpoints.
-pub fn parse_innertube_artist_page_json(
-    browse_id: &str,
-    json: &str,
-) -> crate::Result<ArtistPage> {
+pub fn parse_innertube_artist_page_json(browse_id: &str, json: &str) -> crate::Result<ArtistPage> {
     let root = parse_json(json)?;
     let canonical_id = browse_id.strip_prefix("ytm:").unwrap_or(browse_id);
 
@@ -707,13 +719,12 @@ pub fn parse_innertube_artist_page_json(
             .unwrap_or_default()
             .to_lowercase();
 
-        let more_ref = basic_hdr
-            .and_then(|h| {
-                extract_browse_ref(
-                    h.pointer("/moreContentButton/buttonRenderer/navigationEndpoint/browseEndpoint"),
-                )
-                .or_else(|| extract_title_browse_ref(h.get("title")))
-            });
+        let more_ref = basic_hdr.and_then(|h| {
+            extract_browse_ref(
+                h.pointer("/moreContentButton/buttonRenderer/navigationEndpoint/browseEndpoint"),
+            )
+            .or_else(|| extract_title_browse_ref(h.get("title")))
+        });
 
         if section_title == "albums" {
             if albums.is_empty() {
@@ -950,9 +961,7 @@ fn parse_flex_metadata_columns(
                 continue;
             };
             let text = raw.trim();
-            if text.is_empty()
-                || matches!(text, "•" | "&" | "," | "·")
-                || is_play_count_token(text)
+            if text.is_empty() || matches!(text, "•" | "&" | "," | "·") || is_play_count_token(text)
             {
                 continue;
             }
@@ -1155,9 +1164,7 @@ fn innertube_cover(item: &Value) -> Option<String> {
     let thumbs = item
         .pointer("/thumbnail/musicThumbnailRenderer/thumbnail/thumbnails")
         .or_else(|| item.pointer("/thumbnailRenderer/musicThumbnailRenderer/thumbnail/thumbnails"))
-        .or_else(|| {
-            item.pointer("/thumbnail/croppedSquareThumbnailRenderer/thumbnail/thumbnails")
-        })
+        .or_else(|| item.pointer("/thumbnail/croppedSquareThumbnailRenderer/thumbnail/thumbnails"))
         .and_then(Value::as_array)?;
     let mut best: Option<(String, u64)> = None;
     for thumb in thumbs {
@@ -1167,7 +1174,10 @@ fn innertube_cover(item: &Value) -> Option<String> {
         let w = thumb.get("width").and_then(Value::as_u64).unwrap_or(0);
         let h = thumb.get("height").and_then(Value::as_u64).unwrap_or(0);
         let area = w.saturating_mul(h);
-        if best.as_ref().is_none_or(|(_, best_area)| area >= *best_area) {
+        if best
+            .as_ref()
+            .is_none_or(|(_, best_area)| area >= *best_area)
+        {
             best = Some((url, area));
         }
     }
@@ -1260,7 +1270,10 @@ fn found_or_logged<T>(result: crate::Result<Vec<T>>) -> Vec<T> {
 }
 
 fn log_fallback(err: &crate::Error) {
-    logging::warn("catalog", &format!("YouTube Music failed, trying yt-dlp: {err}"));
+    logging::warn(
+        "catalog",
+        &format!("YouTube Music failed, trying yt-dlp: {err}"),
+    );
 }
 
 /// Merges what each source found. A source that fails is only an error when
@@ -1383,7 +1396,10 @@ fn relevance_score(tokens: &[String], track: &TrackInfo) -> usize {
         track.artist.as_deref().unwrap_or_default().to_lowercase(),
         track.album.as_deref().unwrap_or_default().to_lowercase()
     );
-    let matched = tokens.iter().filter(|tok| hay.contains(tok.as_str())).count();
+    let matched = tokens
+        .iter()
+        .filter(|tok| hay.contains(tok.as_str()))
+        .count();
     if matched == tokens.len() {
         // A track with every word comes before any other.
         tokens.len() + 10
@@ -1601,7 +1617,9 @@ fn entry_artist(value: &Value) -> Option<String> {
     if let Some(Value::Array(artists)) = value.get("artists") {
         for item in artists {
             let name = match item {
-                Value::String(s) => Some(s.trim()).filter(|s| !s.is_empty()).map(ToOwned::to_owned),
+                Value::String(s) => Some(s.trim())
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned),
                 Value::Object(obj) => obj
                     .get("name")
                     .and_then(Value::as_str)
@@ -1639,7 +1657,10 @@ fn best_cover(value: &Value) -> Option<String> {
         let w = thumb.get("width").and_then(Value::as_u64).unwrap_or(0);
         let h = thumb.get("height").and_then(Value::as_u64).unwrap_or(0);
         let area = w.saturating_mul(h);
-        if best.as_ref().is_none_or(|(_, best_area)| area >= *best_area) {
+        if best
+            .as_ref()
+            .is_none_or(|(_, best_area)| area >= *best_area)
+        {
             best = Some((url, area));
         }
     }
@@ -1647,11 +1668,13 @@ fn best_cover(value: &Value) -> Option<String> {
 }
 
 fn youtube_id(entry: &Value) -> Option<String> {
-    text(entry, "id").filter(|id| is_youtube_id(id)).or_else(|| {
-        ["webpage_url", "url"]
-            .iter()
-            .find_map(|key| links::youtube_id(&text(entry, key)?))
-    })
+    text(entry, "id")
+        .filter(|id| is_youtube_id(id))
+        .or_else(|| {
+            ["webpage_url", "url"]
+                .iter()
+                .find_map(|key| links::youtube_id(&text(entry, key)?))
+        })
 }
 
 #[cfg(test)]
@@ -1766,12 +1789,18 @@ mod tests {
     #[test]
     fn innertube_agent_uses_the_shared_tls_settings() {
         let cfg = innertube_agent_config();
-        assert_eq!(cfg.tls_config().provider(), crate::source::http::tls_config().provider());
+        assert_eq!(
+            cfg.tls_config().provider(),
+            crate::source::http::tls_config().provider()
+        );
     }
 
     #[test]
     fn encodes_query_components() {
-        assert_eq!(encode_query_component("Deftones White Pony"), "Deftones+White+Pony");
+        assert_eq!(
+            encode_query_component("Deftones White Pony"),
+            "Deftones+White+Pony"
+        );
         assert_eq!(encode_query_component("A+B&C#1"), "A%2BB%26C%231");
         assert_eq!(encode_query_component("perché"), "perch%C3%A9");
     }
@@ -1877,7 +1906,10 @@ mod tests {
         assert!(!parsed.album.saved);
 
         assert_eq!(parsed.tracks.len(), 2);
-        assert_eq!(parsed.tracks[0].track_ref, TrackRef::YouTube("vFvUnAi8aUM".into()));
+        assert_eq!(
+            parsed.tracks[0].track_ref,
+            TrackRef::YouTube("vFvUnAi8aUM".into())
+        );
         assert_eq!(parsed.tracks[0].track_number, Some(1));
         assert_eq!(parsed.tracks[0].album.as_deref(), Some("White Pony"));
         assert_eq!(parsed.tracks[0].artist.as_deref(), Some("Deftones"));
@@ -2175,7 +2207,10 @@ mod tests {
     #[test]
     fn a_missing_ytdlp_is_reported() {
         let binary = "definitely-nonexistent-ytdlp-bin".into();
-        let catalog = Catalog::new(YtDlp { binary, ..YtDlp::default() });
+        let catalog = Catalog::new(YtDlp {
+            binary,
+            ..YtDlp::default()
+        });
         assert!(matches!(
             catalog.fetch_ytm_album_ytdlp("MPREb_tdKpHxZ4C9Z"),
             Err(crate::Error::NoYtDlp(_))

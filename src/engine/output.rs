@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::ErrorKind;
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 pub use cpal::{DeviceType, InterfaceType};
 
 use super::render::Renderer;
@@ -28,7 +28,12 @@ pub struct StreamSpec {
 pub trait OutputBackend: Send {
     /// Opens a stream that pulls audio from `renderer`. Dropping the returned
     /// handle stops the stream. `shared` receives output error counts.
-    fn open(&mut self, spec: StreamSpec, renderer: Renderer, shared: Arc<RingShared>) -> Result<Box<dyn OutputStream>>;
+    fn open(
+        &mut self,
+        spec: StreamSpec,
+        renderer: Renderer,
+        shared: Arc<RingShared>,
+    ) -> Result<Box<dyn OutputStream>>;
 
     /// Human-readable description (host and device).
     fn describe(&self) -> String;
@@ -51,7 +56,8 @@ pub struct CpalOutput {
 impl CpalOutput {
     pub fn new() -> Self {
         #[cfg(target_os = "linux")]
-        let host = cpal::host_from_id(cpal::HostId::PipeWire).unwrap_or_else(|_| cpal::default_host());
+        let host =
+            cpal::host_from_id(cpal::HostId::PipeWire).unwrap_or_else(|_| cpal::default_host());
         #[cfg(not(target_os = "linux"))]
         let host = cpal::default_host();
         CpalOutput { host, device: None }
@@ -60,21 +66,35 @@ impl CpalOutput {
     /// Plays on the device whose name contains `name`, in any case, as long as
     /// there is one; otherwise on the system's choice.
     pub fn on_device(name: Option<&str>) -> Self {
-        let device = name.map(str::trim).filter(|name| !name.is_empty()).map(str::to_lowercase);
-        CpalOutput { device, ..Self::new() }
+        let device = name
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_lowercase);
+        CpalOutput {
+            device,
+            ..Self::new()
+        }
     }
 
     fn find_device(&self) -> Option<cpal::Device> {
         if let Some(wanted) = &self.device {
-            let found = self.host.output_devices().into_iter().flatten().find(|device| {
-                device
-                    .description()
-                    .is_ok_and(|description| description.name().to_lowercase().contains(wanted))
-            });
+            let found = self
+                .host
+                .output_devices()
+                .into_iter()
+                .flatten()
+                .find(|device| {
+                    device
+                        .description()
+                        .is_ok_and(|description| description.name().to_lowercase().contains(wanted))
+                });
             if found.is_some() {
                 return found;
             }
-            logging::warn("output", &format!("no output called \"{wanted}\", using the default one"));
+            logging::warn(
+                "output",
+                &format!("no output called \"{wanted}\", using the default one"),
+            );
         }
         self.host.default_output_device()
     }
@@ -93,7 +113,12 @@ struct CpalStream {
 impl OutputStream for CpalStream {}
 
 impl OutputBackend for CpalOutput {
-    fn open(&mut self, spec: StreamSpec, mut renderer: Renderer, shared: Arc<RingShared>) -> Result<Box<dyn OutputStream>> {
+    fn open(
+        &mut self,
+        spec: StreamSpec,
+        mut renderer: Renderer,
+        shared: Arc<RingShared>,
+    ) -> Result<Box<dyn OutputStream>> {
         let device = self
             .find_device()
             .ok_or_else(|| Error::Output("no default output device".into()))?;
@@ -153,7 +178,9 @@ pub fn list_outputs() -> Vec<OutputDevice> {
 
 fn cpal_outputs() -> Vec<OutputDevice> {
     let host = CpalOutput::new().host;
-    let default = host.default_output_device().and_then(|device| device.id().ok());
+    let default = host
+        .default_output_device()
+        .and_then(|device| device.id().ok());
     let mut outputs: Vec<OutputDevice> = host
         .output_devices()
         .into_iter()
@@ -169,10 +196,13 @@ fn cpal_outputs() -> Vec<OutputDevice> {
                 name: description.name().to_string(),
                 kind: description.device_type(),
                 connection: description.interface_type(),
-                format: device.default_output_config().ok().map(|config| StreamSpec {
-                    sample_rate: config.sample_rate(),
-                    channels: config.channels(),
-                }),
+                format: device
+                    .default_output_config()
+                    .ok()
+                    .map(|config| StreamSpec {
+                        sample_rate: config.sample_rate(),
+                        channels: config.channels(),
+                    }),
                 in_use: default.as_ref() == Some(&id),
             })
         })
@@ -196,7 +226,10 @@ fn pulse_outputs() -> Option<Vec<OutputDevice>> {
             .stdin(std::process::Stdio::null())
             .output()
             .ok()?;
-        output.status.success().then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+        output
+            .status
+            .success()
+            .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
     };
     let default = pactl(&["get-default-sink"])?;
     parse_pulse_sinks(&pactl(&["--format=json", "list", "sinks"])?, default.trim())
@@ -206,7 +239,8 @@ fn parse_pulse_sinks(json: &str, default: &str) -> Option<Vec<OutputDevice>> {
     let sinks: serde_json::Value = serde_json::from_str(json).ok()?;
     let sinks = sinks.as_array().filter(|sinks| !sinks.is_empty())?;
     let output = |sink: &serde_json::Value| {
-        let text = |value: &serde_json::Value| value.as_str().unwrap_or_default().to_ascii_lowercase();
+        let text =
+            |value: &serde_json::Value| value.as_str().unwrap_or_default().to_ascii_lowercase();
         let id = sink["name"].as_str()?;
         let port = sink["ports"]
             .as_array()
@@ -232,12 +266,18 @@ fn parse_pulse_sinks(json: &str, default: &str) -> Option<Vec<OutputDevice>> {
             _ => InterfaceType::Unknown,
         };
         // "s32le 2ch 48000Hz"
-        let mut words = sink["sample_specification"].as_str().unwrap_or_default().split(' ').skip(1);
+        let mut words = sink["sample_specification"]
+            .as_str()
+            .unwrap_or_default()
+            .split(' ')
+            .skip(1);
         let mut number = |unit| words.next()?.strip_suffix(unit)?.parse::<u32>().ok();
-        let format = number("ch").zip(number("Hz")).map(|(channels, sample_rate)| StreamSpec {
-            sample_rate,
-            channels: channels as u16,
-        });
+        let format = number("ch")
+            .zip(number("Hz"))
+            .map(|(channels, sample_rate)| StreamSpec {
+                sample_rate,
+                channels: channels as u16,
+            });
         Some(OutputDevice {
             name: sink["description"].as_str().unwrap_or(id).to_string(),
             kind,
@@ -270,7 +310,11 @@ pub struct NullOutput {
 
 impl NullOutput {
     pub fn new(pace: Pace) -> Self {
-        NullOutput { pace, capture: None, block_frames: 512 }
+        NullOutput {
+            pace,
+            capture: None,
+            block_frames: 512,
+        }
     }
 
     /// Records every sample taken from the ring into `buffer`.
@@ -297,7 +341,12 @@ impl Drop for NullStream {
 }
 
 impl OutputBackend for NullOutput {
-    fn open(&mut self, spec: StreamSpec, mut renderer: Renderer, _shared: Arc<RingShared>) -> Result<Box<dyn OutputStream>> {
+    fn open(
+        &mut self,
+        spec: StreamSpec,
+        mut renderer: Renderer,
+        _shared: Arc<RingShared>,
+    ) -> Result<Box<dyn OutputStream>> {
         let stop = Arc::new(AtomicBool::new(false));
         let thread_stop = stop.clone();
         let capture = self.capture.clone();
@@ -315,7 +364,9 @@ impl OutputBackend for NullOutput {
                     }
                     let got = renderer.render(&mut buf);
                     if let Some(c) = &capture {
-                        c.lock().unwrap().extend_from_slice(&buf[..got * usize::from(spec.channels)]);
+                        c.lock()
+                            .unwrap()
+                            .extend_from_slice(&buf[..got * usize::from(spec.channels)]);
                     }
                     match pace {
                         Pace::Realtime => thread::sleep(block),
@@ -325,7 +376,10 @@ impl OutputBackend for NullOutput {
                 }
             })
             .map_err(Error::Io)?;
-        Ok(Box::new(NullStream { stop, thread: Some(thread) }))
+        Ok(Box::new(NullStream {
+            stop,
+            thread: Some(thread),
+        }))
     }
 
     fn describe(&self) -> String {
@@ -350,16 +404,35 @@ mod tests {
             {"name": "null", "active_port": null, "properties": {}, "ports": []}
         ]"#;
         let outputs = parse_pulse_sinks(json, "bt").expect("sinks");
-        let summary: Vec<_> = outputs.iter().map(|o| (o.name.as_str(), o.kind, o.connection, o.in_use)).collect();
+        let summary: Vec<_> = outputs
+            .iter()
+            .map(|o| (o.name.as_str(), o.kind, o.connection, o.in_use))
+            .collect();
         assert_eq!(
             summary,
             [
-                ("Ryzen Analog Stereo", DeviceType::Speaker, InterfaceType::BuiltIn, false),
-                ("Buds", DeviceType::Headphones, InterfaceType::Bluetooth, true),
+                (
+                    "Ryzen Analog Stereo",
+                    DeviceType::Speaker,
+                    InterfaceType::BuiltIn,
+                    false
+                ),
+                (
+                    "Buds",
+                    DeviceType::Headphones,
+                    InterfaceType::Bluetooth,
+                    true
+                ),
                 ("null", DeviceType::Unknown, InterfaceType::Unknown, false),
             ]
         );
-        assert_eq!(outputs[1].format, Some(StreamSpec { sample_rate: 44100, channels: 2 }));
+        assert_eq!(
+            outputs[1].format,
+            Some(StreamSpec {
+                sample_rate: 44100,
+                channels: 2
+            })
+        );
         assert_eq!(outputs[2].format, None);
         assert_eq!(parse_pulse_sinks("[]", ""), None);
         assert_eq!(parse_pulse_sinks("nonsense", ""), None);

@@ -157,11 +157,7 @@ impl MprisHandle {
             })
             .ok();
 
-        Self {
-            shared,
-            rx,
-            thread,
-        }
+        Self { shared, rx, thread }
     }
 
     /// Updates the snapshot visible to D-Bus clients.
@@ -192,10 +188,7 @@ impl Drop for MprisHandle {
     }
 }
 
-async fn run_mpris(
-    shared: Arc<Shared>,
-    tx: Sender<MprisAction>,
-) -> zbus::Result<()> {
+async fn run_mpris(shared: Arc<Shared>, tx: Sender<MprisAction>) -> zbus::Result<()> {
     let root = RootInterface { tx: tx.clone() };
     let player = PlayerInterface {
         shared: shared.clone(),
@@ -244,8 +237,8 @@ async fn run_mpris(
         let status_changed = current.state != last.state;
         let track_changed = current.track != last.track || current.duration != last.duration;
         let volume_changed = (current.volume - last.volume).abs() > 1e-4;
-        let nav_changed =
-            current.can_go_next != last.can_go_next || current.can_go_previous != last.can_go_previous;
+        let nav_changed = current.can_go_next != last.can_go_next
+            || current.can_go_previous != last.can_go_previous;
 
         if (status_changed || track_changed || volume_changed || nav_changed || seeked)
             && let Ok(iface_ref) = conn
@@ -390,9 +383,9 @@ impl PlayerInterface {
             .track
             .is_some_and(|track| track_object_path(&track.track_ref) == track_id.as_str());
         if is_current && position >= 0 {
-            let _ = self
-                .tx
-                .send(MprisAction::SetPosition(Duration::from_micros(position as u64)));
+            let _ = self.tx.send(MprisAction::SetPosition(Duration::from_micros(
+                position as u64,
+            )));
         }
     }
 
@@ -618,8 +611,14 @@ mod tests {
         assert!(published.replace(at(secs(0)), start), "started playing");
         assert!(!published.replace(at(secs(5)), start + secs(5)));
         assert_eq!(published.seeks, 0);
-        assert!(published.replace(at(secs(60)), start + secs(6)), "jumped ahead");
-        assert!(published.replace(at(secs(1)), start + secs(7)), "jumped back");
+        assert!(
+            published.replace(at(secs(60)), start + secs(6)),
+            "jumped ahead"
+        );
+        assert!(
+            published.replace(at(secs(1)), start + secs(7)),
+            "jumped back"
+        );
         assert_eq!(published.seeks, 2);
     }
 }

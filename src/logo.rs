@@ -81,7 +81,10 @@ impl Logo {
     }
 
     fn grid(&self) -> Grid {
-        self.rows.iter().map(|row| row.as_bytes().to_vec()).collect()
+        self.rows
+            .iter()
+            .map(|row| row.as_bytes().to_vec())
+            .collect()
     }
 
     fn grids(&self) -> Vec<Grid> {
@@ -139,17 +142,29 @@ fn notes(tops: [Option<usize>; 3], beam: usize, soft: bool, finish: Finish) -> G
         for (row, cells) in grid[top..].iter_mut().zip(head) {
             for (cell, &new) in row[left..].iter_mut().zip(cells) {
                 if new != b'.' {
-                    *cell = if finish == Finish::Sources { b"ryg"[note] } else { new };
+                    *cell = if finish == Finish::Sources {
+                        b"ryg"[note]
+                    } else {
+                        new
+                    };
                 }
             }
         }
     }
     for (y, row) in grid.iter_mut().take(BEAM_ROWS).enumerate() {
         // The soft version has its top right corner cut.
-        let end = if soft && y == 0 { NOTES_WIDTH - 1 } else { NOTES_WIDTH };
+        let end = if soft && y == 0 {
+            NOTES_WIDTH - 1
+        } else {
+            NOTES_WIDTH
+        };
         row[2..end.min(2 + beam)].fill(b'#');
     }
-    if finish == Finish::Shadow { with_shadow(&grid) } else { grid }
+    if finish == Finish::Shadow {
+        with_shadow(&grid)
+    } else {
+        grid
+    }
 }
 
 /// Adds a shadow one cell to the right and one below.
@@ -462,7 +477,11 @@ mod tests {
     fn logos_are_well_formed() {
         assert!(find(DEFAULT).is_some());
         for logo in LOGOS {
-            assert!(logo.rows.iter().all(|row| row.len() == logo.width()), "{}", logo.name);
+            assert!(
+                logo.rows.iter().all(|row| row.len() == logo.width()),
+                "{}",
+                logo.name
+            );
             assert_eq!(logo.lines().len(), logo.height());
             assert_eq!(names().filter(|name| *name == logo.name).count(), 1);
         }
@@ -472,10 +491,24 @@ mod tests {
     fn animations_keep_their_size_and_end_on_the_logo() {
         for logo in LOGOS {
             let frames = logo.frames();
-            assert!(frames.iter().all(|frame| frame.len() == logo.height()), "{}", logo.name);
-            assert!(frames.iter().flatten().all(|line| line.width() == logo.width()));
+            assert!(
+                frames.iter().all(|frame| frame.len() == logo.height()),
+                "{}",
+                logo.name
+            );
+            assert!(
+                frames
+                    .iter()
+                    .flatten()
+                    .all(|line| line.width() == logo.width())
+            );
             assert_eq!(frames.last(), Some(&logo.lines()), "{}", logo.name);
-            assert_eq!(logo.loop_frames().last(), Some(&logo.lines()), "{}", logo.name);
+            assert_eq!(
+                logo.loop_frames().last(),
+                Some(&logo.lines()),
+                "{}",
+                logo.name
+            );
         }
     }
 }

@@ -59,7 +59,9 @@ pub fn read_local_detailed(path: &Path) -> Result<LocalTrackTags> {
             return Err(mapped);
         }
     };
-    let tag = tagged_file.primary_tag().or_else(|| tagged_file.first_tag());
+    let tag = tagged_file
+        .primary_tag()
+        .or_else(|| tagged_file.first_tag());
 
     let tagged_title = tag
         .and_then(|tag| tag.title())
@@ -227,12 +229,18 @@ mod tests {
 
     fn assert_lufs(actual: Option<f32>, expected: f32) {
         let actual = actual.expect("expected LUFS value");
-        assert!((actual - expected).abs() < 1e-5, "LUFS {actual} != {expected}");
+        assert!(
+            (actual - expected).abs() < 1e-5,
+            "LUFS {actual} != {expected}"
+        );
     }
 
     fn assert_peak(actual: Option<f32>, expected: f32) {
         let actual = actual.expect("expected peak value");
-        assert!((actual - expected).abs() < 1e-6, "peak {actual} != {expected}");
+        assert!(
+            (actual - expected).abs() < 1e-6,
+            "peak {actual} != {expected}"
+        );
     }
 
     #[test]
@@ -400,7 +408,18 @@ mod tests {
         let path = temp_path("m4a");
         let _guard = TempFile(path.clone());
         let status = Command::new("ffmpeg")
-            .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "sine=duration=1", "-c:a", "aac"])
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=duration=1",
+                "-c:a",
+                "aac",
+            ])
             .arg(&path)
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -416,7 +435,8 @@ mod tests {
         let tag = file.primary_tag_mut().expect("primary tag");
         tag.insert_text(ItemKey::ReplayGainTrackGain, "-5.00 dB".to_string());
         tag.insert_text(ItemKey::ReplayGainTrackPeak, "0.800000".to_string());
-        file.save_to_path(&path, WriteOptions::default()).expect("write M4A tags");
+        file.save_to_path(&path, WriteOptions::default())
+            .expect("write M4A tags");
 
         let info = read_local(&path).expect("tagged M4A should be readable");
         assert_eq!(info.gain.origin, GainOrigin::ReplayGain);
@@ -439,7 +459,10 @@ mod tests {
         let corrupt = temp_path("webm");
         let _guard2 = TempFile(corrupt.clone());
         std::fs::write(&corrupt, b"not a webm file at all").expect("write corrupt webm");
-        assert!(matches!(read_local_detailed(&corrupt), Err(Error::Media(_))));
+        assert!(matches!(
+            read_local_detailed(&corrupt),
+            Err(Error::Media(_))
+        ));
     }
 
     fn ffmpeg_available() -> bool {

@@ -56,7 +56,8 @@ pub fn parse_playlist(text: &str, base_url: &str) -> Result<Playlist> {
             if attribute(attrs, "BYTERANGE").is_some() {
                 return Err(Error::Unsupported("HLS init segment with BYTERANGE"));
             }
-            let uri = attribute(attrs, "URI").ok_or_else(|| Error::Media("#EXT-X-MAP without URI".into()))?;
+            let uri = attribute(attrs, "URI")
+                .ok_or_else(|| Error::Media("#EXT-X-MAP without URI".into()))?;
             init = Some(resolve(base_url, &uri));
         } else if let Some(v) = line.strip_prefix("#EXTINF:") {
             let d: f64 = v
@@ -71,7 +72,9 @@ pub fn parse_playlist(text: &str, base_url: &str) -> Result<Playlist> {
                 return Err(Error::Unsupported("encrypted HLS"));
             }
         } else if line.starts_with("#EXT-X-STREAM-INF") {
-            return Err(Error::Unsupported("HLS master playlist (a media playlist is needed)"));
+            return Err(Error::Unsupported(
+                "HLS master playlist (a media playlist is needed)",
+            ));
         } else if line.starts_with("#EXT-X-BYTERANGE") {
             return Err(Error::Unsupported("HLS segments with BYTERANGE"));
         } else if line == "#EXT-X-ENDLIST" {
@@ -79,7 +82,9 @@ pub fn parse_playlist(text: &str, base_url: &str) -> Result<Playlist> {
         } else if line.starts_with('#') {
             // Other tags (VERSION, TARGETDURATION, MEDIA-SEQUENCE, …) are irrelevant here.
         } else {
-            let d = pending_duration.take().ok_or_else(|| Error::Media("HLS segment without #EXTINF".into()))?;
+            let d = pending_duration
+                .take()
+                .ok_or_else(|| Error::Media("HLS segment without #EXTINF".into()))?;
             seconds += d;
             segments.push(resolve(base_url, line));
         }
@@ -87,13 +92,19 @@ pub fn parse_playlist(text: &str, base_url: &str) -> Result<Playlist> {
     if !ended {
         return Err(Error::Unsupported("live HLS playlist (no #EXT-X-ENDLIST)"));
     }
-    let init = init.ok_or(Error::Unsupported("HLS without fMP4 init segment (#EXT-X-MAP)"))?;
+    let init = init.ok_or(Error::Unsupported(
+        "HLS without fMP4 init segment (#EXT-X-MAP)",
+    ))?;
     if segments.is_empty() {
         return Err(Error::Media("HLS playlist without segments".into()));
     }
     let duration = Duration::try_from_secs_f64(seconds)
         .map_err(|_| Error::Media("invalid HLS segment durations".into()))?;
-    Ok(Playlist { init, segments, duration })
+    Ok(Playlist {
+        init,
+        segments,
+        duration,
+    })
 }
 
 /// Value of `NAME=value` or `NAME="value"` in an attribute list.
@@ -127,7 +138,9 @@ fn resolve(base: &str, uri: &str) -> String {
     if uri.starts_with('/') {
         // scheme://host + absolute path
         let host_end = base.find("://").map_or(0, |i| i + 3);
-        let path_start = base[host_end..].find('/').map_or(base.len(), |i| host_end + i);
+        let path_start = base[host_end..]
+            .find('/')
+            .map_or(base.len(), |i| host_end + i);
         format!("{}{}", &base[..path_start], uri)
     } else {
         let dir_end = base.rfind('/').map_or(base.len(), |i| i + 1);
@@ -139,7 +152,12 @@ fn resolve(base: &str, uri: &str) -> String {
 // Network
 
 /// One whole GET, with retries for transient errors.
-fn get(agent: &Agent, url: &str, headers: &[(String, String)], limit: u64) -> std::result::Result<Vec<u8>, NetError> {
+fn get(
+    agent: &Agent,
+    url: &str,
+    headers: &[(String, String)],
+    limit: u64,
+) -> std::result::Result<Vec<u8>, NetError> {
     let mut attempt = 0;
     loop {
         let mut req = agent.get(url);
@@ -149,7 +167,12 @@ fn get(agent: &Agent, url: &str, headers: &[(String, String)], limit: u64) -> st
         let outcome = match req.call() {
             Err(e) => Err(e.to_string()),
             Ok(resp) => match resp.status().as_u16() {
-                200 => resp.into_body().into_with_config().limit(limit).read_to_vec().map_err(|e| e.to_string()),
+                200 => resp
+                    .into_body()
+                    .into_with_config()
+                    .limit(limit)
+                    .read_to_vec()
+                    .map_err(|e| e.to_string()),
                 401 | 403 | 410 => return Err(NetError::Expired),
                 429 | 500..=599 => Err(format!("HTTP status {}", resp.status().as_u16())),
                 other => return Err(NetError::Status(other)),
@@ -169,7 +192,11 @@ fn get(agent: &Agent, url: &str, headers: &[(String, String)], limit: u64) -> st
 }
 
 /// Downloads all `urls`, [`PARALLEL`] at a time; results keep the order.
-fn fetch_all(agent: &Agent, urls: &[String], headers: &[(String, String)]) -> std::result::Result<Vec<Vec<u8>>, NetError> {
+fn fetch_all(
+    agent: &Agent,
+    urls: &[String],
+    headers: &[(String, String)],
+) -> std::result::Result<Vec<Vec<u8>>, NetError> {
     let next = AtomicUsize::new(0);
     let total = AtomicU64::new(0);
     let failure: Mutex<Option<NetError>> = Mutex::new(None);
@@ -184,16 +211,26 @@ fn fetch_all(agent: &Agent, urls: &[String], headers: &[(String, String)]) -> st
                     let i = next.fetch_add(1, Ordering::Relaxed);
                     let Some(url) = urls.get(i) else { return };
                     let outcome = get(agent, url, headers, MAX_LEN).and_then(|bytes| {
-                        if total.fetch_add(bytes.len() as u64, Ordering::Relaxed) + bytes.len() as u64 > MAX_LEN {
-                            Err(NetError::Other("HLS track too large to buffer in RAM".into()))
+                        if total.fetch_add(bytes.len() as u64, Ordering::Relaxed)
+                            + bytes.len() as u64
+                            > MAX_LEN
+                        {
+                            Err(NetError::Other(
+                                "HLS track too large to buffer in RAM".into(),
+                            ))
                         } else {
                             Ok(bytes)
                         }
                     });
                     match outcome {
-                        Ok(bytes) => results.lock().unwrap_or_else(|e| e.into_inner())[i] = Some(bytes),
+                        Ok(bytes) => {
+                            results.lock().unwrap_or_else(|e| e.into_inner())[i] = Some(bytes)
+                        }
                         Err(e) => {
-                            failure.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(e);
+                            failure
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .get_or_insert(e);
                             return;
                         }
                     }
@@ -204,7 +241,12 @@ fn fetch_all(agent: &Agent, urls: &[String], headers: &[(String, String)]) -> st
     if let Some(e) = failure.into_inner().unwrap_or_else(|e| e.into_inner()) {
         return Err(e);
     }
-    Ok(results.into_inner().unwrap_or_else(|e| e.into_inner()).into_iter().map(|r| r.expect("every part fetched")).collect())
+    Ok(results
+        .into_inner()
+        .unwrap_or_else(|e| e.into_inner())
+        .into_iter()
+        .map(|r| r.expect("every part fetched"))
+        .collect())
 }
 
 /// Opens an HLS VOD stream: downloads the playlist and every segment
@@ -213,7 +255,8 @@ fn fetch_all(agent: &Agent, urls: &[String], headers: &[(String, String)]) -> st
 pub fn open(stream: &HttpStream) -> Result<(Cursor<Vec<u8>>, Duration)> {
     let agent = agent();
     let text = get(&agent, &stream.url, &stream.headers, 4 * 1024 * 1024).map_err(Error::from)?;
-    let text = String::from_utf8(text).map_err(|_| Error::Media("HLS playlist is not UTF-8".into()))?;
+    let text =
+        String::from_utf8(text).map_err(|_| Error::Media("HLS playlist is not UTF-8".into()))?;
     let playlist = parse_playlist(&text, &stream.url)?;
     let mut urls = Vec::with_capacity(playlist.segments.len() + 1);
     urls.push(playlist.init);
@@ -248,8 +291,15 @@ https://cdn.example/t/aac_96k/x/data002.m4s?expires=1&Policy=p
 
     #[test]
     fn parses_soundcloud_style_playlist() {
-        let p = parse_playlist(SOUNDCLOUD, "https://cdn.example/t/aac_96k/x/playlist.m3u8?x=1").unwrap();
-        assert_eq!(p.init, "https://cdn.example/t/aac_96k/x/init.mp4?expires=1&Policy=p");
+        let p = parse_playlist(
+            SOUNDCLOUD,
+            "https://cdn.example/t/aac_96k/x/playlist.m3u8?x=1",
+        )
+        .unwrap();
+        assert_eq!(
+            p.init,
+            "https://cdn.example/t/aac_96k/x/init.mp4?expires=1&Policy=p"
+        );
         assert_eq!(p.segments.len(), 3);
         assert!(p.segments[2].ends_with("data002.m4s?expires=1&Policy=p"));
         assert!((p.duration.as_secs_f64() - 21.223038).abs() < 1e-6);
@@ -259,30 +309,65 @@ https://cdn.example/t/aac_96k/x/data002.m4s?expires=1&Policy=p
     fn resolves_relative_uris() {
         let base = "https://h.example/a/b/list.m3u8?token=1";
         assert_eq!(resolve(base, "seg1.m4s"), "https://h.example/a/b/seg1.m4s");
-        assert_eq!(resolve(base, "/root/seg.m4s"), "https://h.example/root/seg.m4s");
-        assert_eq!(resolve(base, "https://o.example/s.m4s"), "https://o.example/s.m4s");
+        assert_eq!(
+            resolve(base, "/root/seg.m4s"),
+            "https://h.example/root/seg.m4s"
+        );
+        assert_eq!(
+            resolve(base, "https://o.example/s.m4s"),
+            "https://o.example/s.m4s"
+        );
     }
 
     #[test]
     fn rejects_what_is_not_supported() {
-        let unsupported = |text: &str| matches!(parse_playlist(text, "http://h/x.m3u8"), Err(Error::Unsupported(_)));
+        let unsupported = |text: &str| {
+            matches!(
+                parse_playlist(text, "http://h/x.m3u8"),
+                Err(Error::Unsupported(_))
+            )
+        };
         let body = "#EXT-X-MAP:URI=\"i.mp4\"\n#EXTINF:1,\ns.m4s\n";
-        assert!(unsupported(&format!("#EXTM3U\n{body}")), "live (no ENDLIST)");
-        assert!(unsupported(&format!("#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"k\"\n{body}#EXT-X-ENDLIST")));
-        assert!(unsupported("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nv.m3u8\n"));
-        assert!(unsupported("#EXTM3U\n#EXTINF:1,\ns.ts\n#EXT-X-ENDLIST"), "no init segment");
-        assert!(unsupported(&format!("#EXTM3U\n#EXT-X-BYTERANGE:10@0\n{body}#EXT-X-ENDLIST")));
-        let ok = parse_playlist(&format!("#EXTM3U\n#EXT-X-KEY:METHOD=NONE\n{body}#EXT-X-ENDLIST"), "http://h/x.m3u8");
+        assert!(
+            unsupported(&format!("#EXTM3U\n{body}")),
+            "live (no ENDLIST)"
+        );
+        assert!(unsupported(&format!(
+            "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"k\"\n{body}#EXT-X-ENDLIST"
+        )));
+        assert!(unsupported(
+            "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nv.m3u8\n"
+        ));
+        assert!(
+            unsupported("#EXTM3U\n#EXTINF:1,\ns.ts\n#EXT-X-ENDLIST"),
+            "no init segment"
+        );
+        assert!(unsupported(&format!(
+            "#EXTM3U\n#EXT-X-BYTERANGE:10@0\n{body}#EXT-X-ENDLIST"
+        )));
+        let ok = parse_playlist(
+            &format!("#EXTM3U\n#EXT-X-KEY:METHOD=NONE\n{body}#EXT-X-ENDLIST"),
+            "http://h/x.m3u8",
+        );
         assert!(ok.is_ok());
-        assert!(matches!(parse_playlist("hello", "http://h/x"), Err(Error::Media(_))));
+        assert!(matches!(
+            parse_playlist("hello", "http://h/x"),
+            Err(Error::Media(_))
+        ));
         let endless = body.replace("#EXTINF:1,", "#EXTINF:1e300,");
-        let endless = parse_playlist(&format!("#EXTM3U\n{endless}#EXT-X-ENDLIST"), "http://h/x.m3u8");
+        let endless = parse_playlist(
+            &format!("#EXTM3U\n{endless}#EXT-X-ENDLIST"),
+            "http://h/x.m3u8",
+        );
         assert!(matches!(endless, Err(Error::Media(_))));
     }
 
     #[test]
     fn attributes() {
-        assert_eq!(attribute("URI=\"a,b.mp4\",BYTERANGE=\"5@0\"", "byterange").as_deref(), Some("5@0"));
+        assert_eq!(
+            attribute("URI=\"a,b.mp4\",BYTERANGE=\"5@0\"", "byterange").as_deref(),
+            Some("5@0")
+        );
         assert_eq!(attribute("METHOD=NONE", "METHOD").as_deref(), Some("NONE"));
         assert_eq!(attribute("METHOD=NONE", "URI"), None);
     }

@@ -15,13 +15,23 @@ fn main() {
     let seconds = std::env::var("SOURCE_DATE_EPOCH")
         .ok()
         .and_then(|value| value.parse().ok())
-        .or_else(|| SystemTime::now().duration_since(UNIX_EPOCH).ok().map(|age| age.as_secs()))
+        .or_else(|| {
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .ok()
+                .map(|age| age.as_secs())
+        })
         .unwrap_or(0);
     println!("cargo::rustc-env=MUSICAH_BUILD_DATE={}", date(seconds));
 
     let commit = git(&["rev-parse", "--short", "HEAD"]).unwrap_or_default();
-    let changed = git(&["status", "--porcelain", "--untracked-files=no"]).is_some_and(|list| !list.is_empty());
-    let mark = if changed && !commit.is_empty() { "+" } else { "" };
+    let changed = git(&["status", "--porcelain", "--untracked-files=no"])
+        .is_some_and(|list| !list.is_empty());
+    let mark = if changed && !commit.is_empty() {
+        "+"
+    } else {
+        ""
+    };
     println!("cargo::rustc-env=MUSICAH_COMMIT={commit}{mark}");
 }
 
@@ -31,7 +41,10 @@ fn git(args: &[&str]) -> Option<String> {
         return None;
     }
     let output = Command::new("git").args(args).output().ok()?;
-    output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
 /// `YYYY-MM-DD` in UTC (Howard Hinnant's `civil_from_days`).

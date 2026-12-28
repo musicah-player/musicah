@@ -151,7 +151,10 @@ fn worker_loop(
             break;
         }
         if let Err(err) = &result {
-            logging::warn("download", &format!("failed to download \"{title}\": {err}"));
+            logging::warn(
+                "download",
+                &format!("failed to download \"{title}\": {err}"),
+            );
         }
         let _ = tx.send(DownloadEvent::Finished {
             origin,

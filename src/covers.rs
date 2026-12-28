@@ -110,7 +110,8 @@ impl CoverCache {
 
     /// Deterministic cache file path for an arbitrary cover key (URL or path).
     pub fn cache_path(&self, key: &str) -> PathBuf {
-        self.dir.join(format!("{:016x}.img", fnv1a_64(key.as_bytes())))
+        self.dir
+            .join(format!("{:016x}.img", fnv1a_64(key.as_bytes())))
     }
 
     /// Loads, square-crops, and decodes cover art for `track`, using the disk cache first.
@@ -424,7 +425,9 @@ fn fetch_image_bytes(url: &str) -> crate::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     limited.read_to_end(&mut bytes)?;
     if bytes.len() > MAX_COVER_BYTES {
-        return Err(crate::Error::Media("cover image exceeds 5 MiB limit".into()));
+        return Err(crate::Error::Media(
+            "cover image exceeds 5 MiB limit".into(),
+        ));
     }
     Ok(bytes)
 }
@@ -612,7 +615,10 @@ mod tests {
     #[test]
     fn cover_agent_uses_the_shared_tls_settings() {
         let cfg = cover_agent_config();
-        assert_eq!(cfg.tls_config().provider(), crate::source::http::tls_config().provider());
+        assert_eq!(
+            cfg.tls_config().provider(),
+            crate::source::http::tls_config().provider()
+        );
     }
 
     #[test]
@@ -639,7 +645,8 @@ mod tests {
         for (age, name) in ["new", "middle", "old"].iter().enumerate() {
             let file = fs::File::create(dir.join(name)).unwrap();
             file.set_len(100).unwrap();
-            file.set_modified(SystemTime::now() - Duration::from_secs(age as u64 * 60)).unwrap();
+            file.set_modified(SystemTime::now() - Duration::from_secs(age as u64 * 60))
+                .unwrap();
         }
         CoverCache::new(dir.clone()).prune(250);
         assert!(dir.join("new").exists() && dir.join("middle").exists());

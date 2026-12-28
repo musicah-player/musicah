@@ -72,7 +72,11 @@ impl FileLogger {
         };
         let (secs, millis) = timestamp_parts();
         let clean = sanitize_line(message);
-        let _ = writeln!(file, "{secs}.{millis:03} [{}] {target}: {clean}", level.tag());
+        let _ = writeln!(
+            file,
+            "{secs}.{millis:03} [{}] {target}: {clean}",
+            level.tag()
+        );
     }
 }
 

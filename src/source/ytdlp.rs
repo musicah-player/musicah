@@ -24,8 +24,7 @@ const PROGRESS_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Compact JSON subset printed by `yt-dlp` during single-invocation CLI URL
 /// downloads so we populate SQLite metadata without spawning `yt-dlp` twice.
-const DOWNLOAD_META_PRINT: &str =
-    "%(.{id,title,track,artist,artists,album,track_number,duration,thumbnail,uploader,channel,webpage_url,original_url,extractor,extractor_key})j";
+const DOWNLOAD_META_PRINT: &str = "%(.{id,title,track,artist,artists,album,track_number,duration,thumbnail,uploader,channel,webpage_url,original_url,extractor,extractor_key})j";
 
 /// Format selector for YouTube: Opus 251, then AAC 140, then any progressive
 /// HTTP audio. No trailing `/bestaudio`: it could pick a DASH/HLS manifest.
@@ -37,7 +36,8 @@ const YOUTUBE_FALLBACK_FORMAT: &str = "140/bestaudio[protocol^=http]/251";
 /// the AAC HLS renditions (fMP4; the only ones served
 /// today), then any other HLS audio (rejected later by `source::hls` if it is
 /// not fMP4).
-const SOUNDCLOUD_FORMAT: &str = "bestaudio[protocol^=http]/hls_aac_160k/hls_aac_96k/bestaudio[protocol*=m3u8]";
+const SOUNDCLOUD_FORMAT: &str =
+    "bestaudio[protocol^=http]/hls_aac_160k/hls_aac_96k/bestaudio[protocol*=m3u8]";
 
 /// Result of resolving a single playable track via `yt-dlp`.
 #[derive(Clone, Debug, PartialEq)]
@@ -100,10 +100,7 @@ impl YtDlp {
         cancel: Option<&AtomicBool>,
     ) -> crate::Result<DownloadedFile> {
         let (url, format) = target_url_and_format(track_ref)?;
-        let report_base = format!(
-            "{}.report",
-            dest_template.trim_end_matches(".%(ext)s")
-        );
+        let report_base = format!("{}.report", dest_template.trim_end_matches(".%(ext)s"));
         let path_report = PathBuf::from(format!("{report_base}.path"));
         let meta_report = PathBuf::from(format!("{report_base}.meta"));
         let path_report_str = path_report.to_string_lossy().into_owned();
@@ -134,11 +131,15 @@ impl YtDlp {
         }
         args.push(&url);
 
-        let output = self.run_command(tools::command(&self.binary), &args, RunOptions {
-            inherit_stdio: show_progress,
-            cancel,
-            written: Some(&|| bytes_written(dest_template)),
-        });
+        let output = self.run_command(
+            tools::command(&self.binary),
+            &args,
+            RunOptions {
+                inherit_stdio: show_progress,
+                cancel,
+                written: Some(&|| bytes_written(dest_template)),
+            },
+        );
         let path_text = std::fs::read_to_string(&path_report).ok();
         let meta_text = if with_metadata {
             std::fs::read_to_string(&meta_report).ok()
@@ -180,14 +181,27 @@ impl YtDlp {
     ) -> crate::Result<ResolvedTrack> {
         let (url, format) = target_url_and_format_with_fallback(track_ref, use_fallback_format)?;
 
-        let args = ["--no-playlist", "--no-warnings", "-J", "--format", format, &url];
-        let error = match self.run_json(&args).and_then(|json| parse_resolved_json(&json)) {
+        let args = [
+            "--no-playlist",
+            "--no-warnings",
+            "-J",
+            "--format",
+            format,
+            &url,
+        ];
+        let error = match self
+            .run_json(&args)
+            .and_then(|json| parse_resolved_json(&json))
+        {
             Err(err @ crate::Error::YtDlp(_)) if self.binary == tools::YTDLP => err,
             result => return result,
         };
         // It may be this yt-dlp: another copy, if there is one, tells.
         if let Some((command, version)) = tools::spare_command() {
-            logging::info("tools", &format!("trying the same track with yt-dlp {version}"));
+            logging::info(
+                "tools",
+                &format!("trying the same track with yt-dlp {version}"),
+            );
             let spare = self
                 .run_command(command, &args, RunOptions::default())
                 .and_then(json_output)
@@ -214,7 +228,10 @@ impl YtDlp {
         let mut attempt = 1;
         let error = loop {
             if !wanted() {
-                break crate::Error::Io(io::Error::new(io::ErrorKind::Interrupted, "no longer wanted"));
+                break crate::Error::Io(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    "no longer wanted",
+                ));
             }
             let fallback = use_fallback_format_for_attempt(attempt, attempts);
             let error = match self.resolve_with_fallback(track_ref, fallback) {
@@ -228,7 +245,10 @@ impl YtDlp {
                 }
                 Err(err) => err,
             };
-            logging::warn("yt-dlp", &format!("renewal {attempt}/{attempts} failed: {error}"));
+            logging::warn(
+                "yt-dlp",
+                &format!("renewal {attempt}/{attempts} failed: {error}"),
+            );
             if attempt == attempts || !error.is_retryable() {
                 break error;
             }
@@ -278,7 +298,11 @@ impl YtDlp {
         args: &[&str],
         options: RunOptions<'_>,
     ) -> crate::Result<ProcessOutput> {
-        let RunOptions { inherit_stdio, cancel, written } = options;
+        let RunOptions {
+            inherit_stdio,
+            cancel,
+            written,
+        } = options;
         cmd.args(args)
             .stdin(Stdio::null())
             .stdout(if inherit_stdio {
@@ -495,7 +519,11 @@ fn json_output(output: ProcessOutput) -> crate::Result<String> {
 
 fn failure(output: &ProcessOutput) -> crate::Error {
     let stderr = String::from_utf8_lossy(&output.stderr);
-    classify_failure(&format!("yt-dlp exited with {}: {}", output.status, stderr.trim()))
+    classify_failure(&format!(
+        "yt-dlp exited with {}: {}",
+        output.status,
+        stderr.trim()
+    ))
 }
 
 /// yt-dlp only explains itself in words.
@@ -590,11 +618,28 @@ pub fn parse_resolved_json(json: &str) -> crate::Result<ResolvedTrack> {
         headers = http_headers(&root);
     }
     let hls = is_hls(selected);
-    let content_length = if hls { None } else { selected.get("filesize").and_then(Value::as_u64) };
+    let content_length = if hls {
+        None
+    } else {
+        selected.get("filesize").and_then(Value::as_u64)
+    };
     let expires_at = extract_expire_timestamp(&url);
-    let stream = HttpStream { url, headers, content_length, container_hint, expires_at };
+    let stream = HttpStream {
+        url,
+        headers,
+        content_length,
+        container_hint,
+        expires_at,
+    };
 
-    Ok(ResolvedTrack { info, input: if hls { MediaInput::Hls(stream) } else { MediaInput::Http(stream) } })
+    Ok(ResolvedTrack {
+        info,
+        input: if hls {
+            MediaInput::Hls(stream)
+        } else {
+            MediaInput::Http(stream)
+        },
+    })
 }
 
 /// Parses the flat-playlist JSON emitted by `yt-dlp -J --flat-playlist`.
@@ -661,7 +706,9 @@ fn select_format(root: &Value) -> crate::Result<&Value> {
             return Ok(best);
         }
     }
-    Err(crate::Error::Media("yt-dlp JSON contains no playable audio format".to_string()))
+    Err(crate::Error::Media(
+        "yt-dlp JSON contains no playable audio format".to_string(),
+    ))
 }
 
 fn is_usable_hls(format: &Value) -> bool {
@@ -672,7 +719,8 @@ fn is_usable_hls(format: &Value) -> bool {
 /// higher bitrate.
 fn select_hls(items: &[Value]) -> Option<&Value> {
     let rank = |f: &Value| {
-        let aac = text(f, "acodec").is_some_and(|c| c.starts_with("mp4a")) || id_text(f, "format_id").is_some_and(|id| id.contains("aac"));
+        let aac = text(f, "acodec").is_some_and(|c| c.starts_with("mp4a"))
+            || id_text(f, "format_id").is_some_and(|id| id.contains("aac"));
         (aac, abr(f))
     };
     items.iter().filter(|f| is_usable_hls(f)).max_by(|a, b| {
@@ -1222,7 +1270,11 @@ mod tests {
     #[test]
     fn hls_only_streams_resolve_to_hls_input() {
         let resolved = parse_resolved_json(HLS_ONLY).unwrap();
-        assert!(matches!(resolved.input, MediaInput::Hls(_)), "{:?}", resolved.input);
+        assert!(
+            matches!(resolved.input, MediaInput::Hls(_)),
+            "{:?}",
+            resolved.input
+        );
     }
 
     /// Real `yt-dlp -J` output for a SoundCloud track,
@@ -1266,11 +1318,19 @@ mod tests {
         let resolved = parse_resolved_json(SOUNDCLOUD_REAL_HLS).unwrap();
         assert_eq!(
             resolved.info.track_ref,
-            TrackRef::SoundCloud("https://soundcloud.com/haunu/home-resonance-slowed-blade-runner-2049-song".into())
+            TrackRef::SoundCloud(
+                "https://soundcloud.com/haunu/home-resonance-slowed-blade-runner-2049-song".into()
+            )
         );
         assert_eq!(resolved.info.artist.as_deref(), Some("Haunuva"));
-        let MediaInput::Hls(stream) = &resolved.input else { panic!("expected HLS: {:?}", resolved.input) };
-        assert!(stream.url.ends_with("playlist.m3u8?expires=1&Policy=REDACTED"));
+        let MediaInput::Hls(stream) = &resolved.input else {
+            panic!("expected HLS: {:?}", resolved.input)
+        };
+        assert!(
+            stream
+                .url
+                .ends_with("playlist.m3u8?expires=1&Policy=REDACTED")
+        );
         assert_eq!(stream.content_length, None);
         assert_eq!(stream.container_hint.as_deref(), Some("m4a"));
         assert!(stream.headers.iter().any(|(k, _)| k == "User-Agent"));
@@ -1369,7 +1429,8 @@ mod tests {
             ..YtDlp::default()
         };
 
-        let result = ytdlp.resolve_with_fallback(&TrackRef::YouTube("dQw4w9WgXcQ".to_string()), false);
+        let result =
+            ytdlp.resolve_with_fallback(&TrackRef::YouTube("dQw4w9WgXcQ".to_string()), false);
         assert!(matches!(result, Err(Error::NoYtDlp(_))));
     }
 
@@ -1397,7 +1458,6 @@ mod tests {
             target_url_and_format_with_fallback(&yt, true).unwrap().1,
             YOUTUBE_FALLBACK_FORMAT
         );
-
     }
 
     #[test]
@@ -1405,14 +1465,46 @@ mod tests {
         use crate::Error;
         type Kind = fn(&Error) -> bool;
         let cases: &[(&str, Kind, bool)] = &[
-            ("ERROR: Signature extraction failed", |e| matches!(e, Error::YtDlp(_)), true),
-            ("ERROR: Requested format is not available", |e| matches!(e, Error::YtDlp(_)), true),
-            ("ERROR: Sign in to confirm your age", |e| matches!(e, Error::AgeRestricted), false),
-            ("ERROR: This track is DRM protected", |e| matches!(e, Error::Protected), false),
-            ("Failed to resolve 'www.youtube.com'", |e| matches!(e, Error::Offline(_)), true),
-            ("ERROR: Video unavailable", |e| matches!(e, Error::Unavailable(_)), false),
-            ("ERROR: This video is unavailable", |e| matches!(e, Error::Unavailable(_)), false),
-            ("ERROR: HTTP Error 429: Too Many Requests", |e| matches!(e, Error::Media(_)), true),
+            (
+                "ERROR: Signature extraction failed",
+                |e| matches!(e, Error::YtDlp(_)),
+                true,
+            ),
+            (
+                "ERROR: Requested format is not available",
+                |e| matches!(e, Error::YtDlp(_)),
+                true,
+            ),
+            (
+                "ERROR: Sign in to confirm your age",
+                |e| matches!(e, Error::AgeRestricted),
+                false,
+            ),
+            (
+                "ERROR: This track is DRM protected",
+                |e| matches!(e, Error::Protected),
+                false,
+            ),
+            (
+                "Failed to resolve 'www.youtube.com'",
+                |e| matches!(e, Error::Offline(_)),
+                true,
+            ),
+            (
+                "ERROR: Video unavailable",
+                |e| matches!(e, Error::Unavailable(_)),
+                false,
+            ),
+            (
+                "ERROR: This video is unavailable",
+                |e| matches!(e, Error::Unavailable(_)),
+                false,
+            ),
+            (
+                "ERROR: HTTP Error 429: Too Many Requests",
+                |e| matches!(e, Error::Media(_)),
+                true,
+            ),
         ];
         for (message, kind, retryable) in cases {
             let error = classify_failure(message);
@@ -1443,7 +1535,10 @@ echo "$out" > "$report"
         let program = dir.join("fake-yt-dlp");
         std::fs::write(&program, script).unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
-        YtDlp { binary: program.to_string_lossy().into_owned(), timeout: Duration::from_millis(1500) }
+        YtDlp {
+            binary: program.to_string_lossy().into_owned(),
+            timeout: Duration::from_millis(1500),
+        }
     }
 
     #[cfg(unix)]

@@ -16,11 +16,20 @@ use musicah::types::{HttpStream, MediaInput, MediaRequest, TrackInfo, TrackRef};
 const MIB: usize = 1024 * 1024;
 
 fn stream(url: &str) -> HttpStream {
-    HttpStream { url: url.into(), headers: vec![], content_length: None, container_hint: None, expires_at: None }
+    HttpStream {
+        url: url.into(),
+        headers: vec![],
+        content_length: None,
+        container_hint: None,
+        expires_at: None,
+    }
 }
 
 fn ranged() -> ServerOpts {
-    ServerOpts { ranges: true, ..Default::default() }
+    ServerOpts {
+        ranges: true,
+        ..Default::default()
+    }
 }
 
 #[test]
@@ -35,14 +44,20 @@ fn sequential_read_returns_every_byte() {
     // Downloaded in capped range requests.
     let ranges = server.ranges.lock().unwrap().clone();
     assert!(ranges.len() >= 3, "{ranges:?}");
-    assert_eq!(ranges[0].as_deref(), Some(format!("bytes=0-{}", REQUEST_MAX - 1).as_str()));
+    assert_eq!(
+        ranges[0].as_deref(),
+        Some(format!("bytes=0-{}", REQUEST_MAX - 1).as_str())
+    );
 }
 
 #[test]
 fn seek_ahead_jumps_the_download_there() {
     let data = pattern(16 * MIB);
     // ~0.6 s per 4 MiB request: reading at 12 MiB sequentially would take ~2 s.
-    let opts = ServerOpts { chunk_delay: Some(Duration::from_millis(2)), ..ranged() };
+    let opts = ServerOpts {
+        chunk_delay: Some(Duration::from_millis(2)),
+        ..ranged()
+    };
     let server = serve(data.clone(), opts);
     let (mut src, _net) = http::open(&stream(&server.url)).unwrap();
     let target = 12 * MIB as u64 + 1000;
@@ -51,11 +66,17 @@ fn seek_ahead_jumps_the_download_there() {
     let mut buf = [0u8; 4096];
     src.read_exact(&mut buf).unwrap();
     assert_eq!(&buf[..], &data[target as usize..target as usize + 4096]);
-    assert!(t0.elapsed() < Duration::from_millis(1500), "took {:?}", t0.elapsed());
+    assert!(
+        t0.elapsed() < Duration::from_millis(1500),
+        "took {:?}",
+        t0.elapsed()
+    );
     let block_start = target / BLOCK_SIZE * BLOCK_SIZE;
     let ranges = server.ranges.lock().unwrap().clone();
     assert!(
-        ranges.iter().any(|r| r.as_deref().is_some_and(|r| r.starts_with(&format!("bytes={block_start}-")))),
+        ranges.iter().any(|r| r
+            .as_deref()
+            .is_some_and(|r| r.starts_with(&format!("bytes={block_start}-")))),
         "{ranges:?}"
     );
 }
@@ -63,7 +84,10 @@ fn seek_ahead_jumps_the_download_there() {
 #[test]
 fn cut_connection_is_resumed() {
     let data = pattern(MIB + 7);
-    let opts = ServerOpts { cut_first_after: Some(100 * 1024), ..ranged() };
+    let opts = ServerOpts {
+        cut_first_after: Some(100 * 1024),
+        ..ranged()
+    };
     let server = serve(data.clone(), opts);
     let (mut src, net) = http::open(&stream(&server.url)).unwrap();
     let mut got = Vec::new();
@@ -76,7 +100,10 @@ fn cut_connection_is_resumed() {
 #[test]
 fn expired_url_is_reported() {
     let data = pattern(6 * MIB);
-    let opts = ServerOpts { forbid_from: Some(1), ..ranged() };
+    let opts = ServerOpts {
+        forbid_from: Some(1),
+        ..ranged()
+    };
     let server = serve(data, opts);
     let (mut src, net) = http::open(&stream(&server.url)).unwrap();
     // Nobody refreshes: the read waits, then fails as "expired".
@@ -85,7 +112,11 @@ fn expired_url_is_reported() {
     let err = src.read_to_end(&mut got).unwrap_err();
     assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
     assert_eq!(net.error(), Some(NetError::Expired));
-    assert_eq!(got.len() as u64, REQUEST_MAX, "the first request was delivered");
+    assert_eq!(
+        got.len() as u64,
+        REQUEST_MAX,
+        "the first request was delivered"
+    );
 }
 
 #[test]
@@ -104,26 +135,44 @@ fn engine_plays_and_seeks_over_http() {
     let frames = 2 * RATE;
     let server = serve(ramp_wav_bytes(frames), ranged());
     let capture = Arc::new(Mutex::new(Vec::new()));
-    let (engine, events) = Engine::spawn(Box::new(NullOutput::new(Pace::Fast).capturing(capture.clone())));
-    engine.send(Command::SetNormalization(musicah::dsp::gain::Normalization { enabled: false, ..Default::default() }));
+    let (engine, events) = Engine::spawn(Box::new(
+        NullOutput::new(Pace::Fast).capturing(capture.clone()),
+    ));
+    engine.send(Command::SetNormalization(
+        musicah::dsp::gain::Normalization {
+            enabled: false,
+            ..Default::default()
+        },
+    ));
     let mut s = stream(&server.url);
     s.container_hint = Some("wav".into());
     let request = MediaRequest {
         info: TrackInfo::new(TrackRef::Http(server.url.clone()), "ramp over http"),
         input: MediaInput::Http(s),
     };
-    engine.send(Command::Load { id: 0, request: Box::new(request), paused: true });
+    engine.send(Command::Load {
+        id: 0,
+        request: Box::new(request),
+        paused: true,
+    });
     engine.send(Command::Seek(Duration::from_secs(1)));
     engine.send(Command::Play);
     loop {
-        match events.recv_timeout(Duration::from_secs(10)).expect("engine event") {
+        match events
+            .recv_timeout(Duration::from_secs(10))
+            .expect("engine event")
+        {
             Event::Ended => break,
             ev @ (Event::Error(_) | Event::LoadFailed { .. }) => panic!("{ev:?}"),
             _ => {}
         }
     }
     let out = capture.lock().unwrap();
-    assert_eq!(out.len() / 2, RATE as usize, "played exactly the second half");
+    assert_eq!(
+        out.len() / 2,
+        RATE as usize,
+        "played exactly the second half"
+    );
     let last = out.as_chunks::<2>().0.last().unwrap();
     assert_eq!(frame_of(last[0]), (frames - 1) % 30_000);
 }
@@ -131,7 +180,11 @@ fn engine_plays_and_seeks_over_http() {
 #[test]
 fn expired_url_resumes_after_refresh_keeping_data() {
     let data = pattern(6 * MIB);
-    let opts = ServerOpts { forbid_from: Some(1), fresh_token: Some("fresh".into()), ..ranged() };
+    let opts = ServerOpts {
+        forbid_from: Some(1),
+        fresh_token: Some("fresh".into()),
+        ..ranged()
+    };
     let server = serve(data.clone(), opts);
     let (mut src, net) = http::open(&stream(&server.url)).unwrap();
     let refresher = StreamRefresh::new(net.clone());
@@ -151,13 +204,25 @@ fn expired_url_resumes_after_refresh_keeping_data() {
     // The new URL continued where the old one stopped: nothing re-downloaded.
     let paths = server.paths.lock().unwrap().clone();
     let ranges = server.ranges.lock().unwrap().clone();
-    let first_fresh = paths.iter().position(|p| p.contains("fresh")).expect("fresh URL used");
-    assert_eq!(ranges[first_fresh].as_deref(), Some(format!("bytes={REQUEST_MAX}-{}", 6 * MIB - 1).as_str()));
+    let first_fresh = paths
+        .iter()
+        .position(|p| p.contains("fresh"))
+        .expect("fresh URL used");
+    assert_eq!(
+        ranges[first_fresh].as_deref(),
+        Some(format!("bytes={REQUEST_MAX}-{}", 6 * MIB - 1).as_str())
+    );
 }
 
 #[test]
 fn expired_on_open_is_a_distinct_error() {
-    let server = serve(pattern(1000), ServerOpts { forbid_from: Some(0), ..ranged() });
+    let server = serve(
+        pattern(1000),
+        ServerOpts {
+            forbid_from: Some(0),
+            ..ranged()
+        },
+    );
     match http::open(&stream(&server.url)) {
         Err(musicah::Error::StreamExpired) => {}
         Err(e) => panic!("unexpected error: {e}"),
@@ -168,29 +233,56 @@ fn expired_on_open_is_a_distinct_error() {
 #[test]
 fn transient_403_on_open_recovers_on_same_url() {
     let data = pattern(64 * 1024);
-    let server = serve(data.clone(), ServerOpts { forbid_first: 2, ..ranged() });
+    let server = serve(
+        data.clone(),
+        ServerOpts {
+            forbid_first: 2,
+            ..ranged()
+        },
+    );
     let (mut src, _net) = http::open(&stream(&server.url)).unwrap();
     let mut got = Vec::new();
     src.read_to_end(&mut got).unwrap();
     assert!(got == data, "content differs after transient 403s");
-    assert_eq!(server.ranges.lock().unwrap().len(), 3, "2 transient 403s + 1 successful 206");
+    assert_eq!(
+        server.ranges.lock().unwrap().len(),
+        3,
+        "2 transient 403s + 1 successful 206"
+    );
 }
 
 #[test]
 fn engine_reports_expiry_and_resumes_after_refresh() {
     // 30 s of 48 kHz stereo 16-bit = 5.76 MB: the second range request expires.
     let frames = 30 * RATE;
-    let opts = ServerOpts { forbid_from: Some(1), fresh_token: Some("fresh".into()), ..ranged() };
+    let opts = ServerOpts {
+        forbid_from: Some(1),
+        fresh_token: Some("fresh".into()),
+        ..ranged()
+    };
     let server = serve(ramp_wav_bytes(frames), opts);
     let capture = Arc::new(Mutex::new(Vec::new()));
-    let (engine, events) = Engine::spawn(Box::new(NullOutput::new(Pace::Fast).capturing(capture.clone())));
-    engine.send(Command::SetNormalization(musicah::dsp::gain::Normalization { enabled: false, ..Default::default() }));
+    let (engine, events) = Engine::spawn(Box::new(
+        NullOutput::new(Pace::Fast).capturing(capture.clone()),
+    ));
+    engine.send(Command::SetNormalization(
+        musicah::dsp::gain::Normalization {
+            enabled: false,
+            ..Default::default()
+        },
+    ));
     let mut s = stream(&server.url);
     s.container_hint = Some("wav".into());
-    engine.load(MediaRequest { info: TrackInfo::new(TrackRef::Http(server.url.clone()), "long ramp"), input: MediaInput::Http(s) });
+    engine.load(MediaRequest {
+        info: TrackInfo::new(TrackRef::Http(server.url.clone()), "long ramp"),
+        input: MediaInput::Http(s),
+    });
     let mut expiries = 0;
     loop {
-        match events.recv_timeout(Duration::from_secs(10)).expect("engine event") {
+        match events
+            .recv_timeout(Duration::from_secs(10))
+            .expect("engine event")
+        {
             Event::StreamExpired { refresh, .. } => {
                 expiries += 1;
                 let mut fresh = stream(&format!("{}?token=fresh", server.url));
@@ -241,14 +333,24 @@ fn a_server_that_never_answers_does_not_block_the_engine() {
     std::thread::sleep(Duration::from_millis(100));
     let start = Instant::now();
     engine.send(Command::Stop);
-    assert!(matches!(events.recv_timeout(Duration::from_secs(5)), Ok(Event::Stopped)));
+    assert!(matches!(
+        events.recv_timeout(Duration::from_secs(5)),
+        Ok(Event::Stopped)
+    ));
     drop(engine);
-    assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
+    assert!(
+        start.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        start.elapsed()
+    );
 }
 
 #[test]
 fn an_expired_stream_that_cannot_be_renewed_ends_the_track() {
-    let opts = ServerOpts { forbid_from: Some(1), ..ranged() };
+    let opts = ServerOpts {
+        forbid_from: Some(1),
+        ..ranged()
+    };
     let server = serve(ramp_wav_bytes(30 * RATE), opts);
     let (engine, events) = Engine::spawn(Box::new(NullOutput::new(Pace::Fast)));
     let mut request = http_request(&server.url);
@@ -258,7 +360,10 @@ fn an_expired_stream_that_cannot_be_renewed_ends_the_track() {
     engine.load(request);
     let mut failed = false;
     loop {
-        match events.recv_timeout(Duration::from_secs(10)).expect("engine event") {
+        match events
+            .recv_timeout(Duration::from_secs(10))
+            .expect("engine event")
+        {
             Event::StreamExpired { refresh, .. } => refresh.give_up("no new URL"),
             Event::Error(message) => {
                 assert!(message.contains("no new URL"), "{message}");
@@ -281,7 +386,10 @@ fn impossible_ranges_are_refused() {
 
 #[test]
 fn addresses_refused_again_and_again_end_the_track() {
-    let opts = ServerOpts { forbid_from: Some(1), ..ranged() };
+    let opts = ServerOpts {
+        forbid_from: Some(1),
+        ..ranged()
+    };
     let server = serve(ramp_wav_bytes(30 * RATE), opts);
     let (engine, events) = Engine::spawn(Box::new(NullOutput::new(Pace::Fast)));
     let mut request = http_request(&server.url);
@@ -291,7 +399,10 @@ fn addresses_refused_again_and_again_end_the_track() {
     engine.load(request);
     let (mut renewals, mut failed) = (0, false);
     loop {
-        match events.recv_timeout(Duration::from_secs(10)).expect("engine event") {
+        match events
+            .recv_timeout(Duration::from_secs(10))
+            .expect("engine event")
+        {
             Event::StreamExpired { refresh, .. } => {
                 renewals += 1;
                 assert!(renewals < 10, "it never ends");
@@ -316,7 +427,11 @@ fn stalling_server(data: Vec<u8>, good: usize) -> String {
             let mut head = [0; 4096];
             let read = socket.read(&mut head).unwrap_or(0);
             let head = String::from_utf8_lossy(&head[..read]).to_lowercase();
-            let range = head.split("bytes=").nth(1).and_then(|rest| rest.lines().next()).unwrap();
+            let range = head
+                .split("bytes=")
+                .nth(1)
+                .and_then(|rest| rest.lines().next())
+                .unwrap();
             let (start, end) = range.trim().split_once('-').unwrap();
             let start: usize = start.parse().unwrap();
             let end = end.parse::<usize>().unwrap().min(data.len() - 1);
@@ -362,5 +477,8 @@ fn seeking_where_nothing_arrives_does_not_block_the_engine() {
     assert!(events.try_recv().is_err(), "the seek cannot be over");
 
     engine.send(Command::Stop);
-    assert!(matches!(events.recv_timeout(Duration::from_secs(1)), Ok(Event::Stopped)));
+    assert!(matches!(
+        events.recv_timeout(Duration::from_secs(1)),
+        Ok(Event::Stopped)
+    ));
 }

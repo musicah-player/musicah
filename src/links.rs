@@ -24,10 +24,15 @@ pub fn youtube_id(url: &str) -> Option<String> {
     let id = if host == "youtu.be" {
         first_segment(path)
     } else if is_site(&host, "youtube.com") {
-        let in_path = ["shorts/", "embed/", "live/", "v/"].iter().find_map(|kind| path.strip_prefix(kind));
+        let in_path = ["shorts/", "embed/", "live/", "v/"]
+            .iter()
+            .find_map(|kind| path.strip_prefix(kind));
         match in_path {
             Some(rest) => first_segment(rest),
-            None => query.split(['&', '#']).find_map(|pair| pair.strip_prefix("v="))?.to_owned(),
+            None => query
+                .split(['&', '#'])
+                .find_map(|pair| pair.strip_prefix("v="))?
+                .to_owned(),
         }
     } else {
         return None;
@@ -36,7 +41,10 @@ pub fn youtube_id(url: &str) -> Option<String> {
 }
 
 pub fn is_youtube_id(id: &str) -> bool {
-    id.len() == 11 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    id.len() == 11
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 fn strip_scheme(url: &str) -> Option<&str> {
@@ -50,12 +58,20 @@ fn split_host(address: &str) -> (String, &str) {
     let end = address.find(['/', '?', '#']).unwrap_or(address.len());
     let (authority, rest) = address.split_at(end);
     let host = authority.rsplit('@').next().unwrap_or_default();
-    let host = host.split(':').next().unwrap_or_default().trim_end_matches('.');
-    (host.to_ascii_lowercase(), rest.strip_prefix('/').unwrap_or(rest))
+    let host = host
+        .split(':')
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches('.');
+    (
+        host.to_ascii_lowercase(),
+        rest.strip_prefix('/').unwrap_or(rest),
+    )
 }
 
 fn is_site(host: &str, site: &str) -> bool {
-    host.strip_suffix(site).is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
+    host.strip_suffix(site)
+        .is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
 }
 
 #[cfg(test)]
@@ -76,7 +92,11 @@ mod tests {
             "HTTPS://WWW.YOUTUBE.COM/watch?v=dQw4w9WgXcQ",
             "youtu.be/dQw4w9WgXcQ",
         ] {
-            assert_eq!(track_ref(url), Some(TrackRef::YouTube("dQw4w9WgXcQ".into())), "{url}");
+            assert_eq!(
+                track_ref(url),
+                Some(TrackRef::YouTube("dQw4w9WgXcQ".into())),
+                "{url}"
+            );
         }
     }
 
@@ -84,8 +104,14 @@ mod tests {
     fn other_addresses_keep_their_kind() {
         let soundcloud = |url: &str| Some(TrackRef::SoundCloud(url.into()));
         let page = "https://soundcloud.com/artist/track";
-        assert_eq!(track_ref("http://www.soundcloud.com/artist/track?si=x"), soundcloud(page));
-        assert_eq!(track_ref("https://on.soundcloud.com/abc"), soundcloud("https://on.soundcloud.com/abc"));
+        assert_eq!(
+            track_ref("http://www.soundcloud.com/artist/track?si=x"),
+            soundcloud(page)
+        );
+        assert_eq!(
+            track_ref("https://on.soundcloud.com/abc"),
+            soundcloud("https://on.soundcloud.com/abc")
+        );
         for url in [
             "https://example.com/a.flac",
             "https://notyoutube.com/watch?v=dQw4w9WgXcQ",
@@ -95,7 +121,12 @@ mod tests {
         ] {
             assert_eq!(track_ref(url), Some(TrackRef::Http(url.into())), "{url}");
         }
-        for text in ["Deftones - Change", "dQw4w9WgXcQ", "file:///music/a.flac", "/music/a.flac"] {
+        for text in [
+            "Deftones - Change",
+            "dQw4w9WgXcQ",
+            "file:///music/a.flac",
+            "/music/a.flac",
+        ] {
             assert_eq!(track_ref(text), None, "{text}");
         }
     }

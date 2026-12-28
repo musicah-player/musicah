@@ -27,9 +27,7 @@ use crate::logging;
 use crate::source::StreamRefresh;
 use crate::source::scan;
 use crate::source::tags;
-use crate::source::ytdlp::{
-    ResolvedTrack, YtDlp,
-};
+use crate::source::ytdlp::{ResolvedTrack, YtDlp};
 use crate::track_details::{self, TrackDetails};
 use crate::types::{HttpStream, MediaInput, MediaRequest, TrackInfo, TrackRef};
 
@@ -192,7 +190,10 @@ impl JobResult {
                 | JobResult::ArtistFetched(_)
                 | JobResult::NotFound(_)
                 | JobResult::Error(_)
-                | JobResult::AlbumForQueue { shuffle_play: true, .. }
+                | JobResult::AlbumForQueue {
+                    shuffle_play: true,
+                    ..
+                }
         )
     }
 }
@@ -218,7 +219,10 @@ struct Replies<'a> {
 impl Replies<'_> {
     /// Nobody listens any more while the program closes: not an error.
     fn send(&self, result: JobResult) {
-        let _ = self.tx.send(Reply { activity: self.activity, result });
+        let _ = self.tx.send(Reply {
+            activity: self.activity,
+            result,
+        });
     }
 }
 
@@ -271,7 +275,16 @@ impl Worker {
             );
             let thread = thread::Builder::new()
                 .name(name.into())
-                .spawn(move || run_worker(library_path, job_rx, res_tx, cache, details_cache, latest_gen))
+                .spawn(move || {
+                    run_worker(
+                        library_path,
+                        job_rx,
+                        res_tx,
+                        cache,
+                        details_cache,
+                        latest_gen,
+                    )
+                })
                 .expect("spawn tui worker");
             threads.push(thread);
             job_tx
@@ -330,7 +343,10 @@ impl Worker {
             Job::ScanLocal { .. } | Job::ImportPlaylist { .. } => &self.library,
             Job::Shutdown => {
                 for queue in [&self.playback, &self.browsing, &self.preload] {
-                    let _ = queue.send(Request { activity, job: Job::Shutdown });
+                    let _ = queue.send(Request {
+                        activity,
+                        job: Job::Shutdown,
+                    });
                 }
                 &self.library
             }
@@ -363,7 +379,10 @@ fn run_worker(
     let catalog = Catalog::default();
 
     while let Ok(Request { activity, job }) = rx.recv() {
-        let tx = Replies { tx: &replies, activity };
+        let tx = Replies {
+            tx: &replies,
+            activity,
+        };
         match job {
             Job::Shutdown => break,
             Job::ResolveAndPlay {
@@ -461,7 +480,11 @@ fn run_worker(
                 };
                 match catalog.search_songs(source, &query, 20) {
                     Ok(tracks) => {
-                        tx.send(JobResult::SongsFound { mode, query, tracks });
+                        tx.send(JobResult::SongsFound {
+                            mode,
+                            query,
+                            tracks,
+                        });
                     }
                     Err(err) => {
                         tx.send(JobResult::Error(format!("search failed: {err}")));
@@ -516,7 +539,11 @@ fn run_worker(
                         .map(ArtistMore::Albums),
                 };
                 let more = more.map_err(|err| format!("artist expand failed: {err}"));
-                tx.send(JobResult::ArtistMoreFetched { artist_id, section, more });
+                tx.send(JobResult::ArtistMoreFetched {
+                    artist_id,
+                    section,
+                    more,
+                });
             }
             Job::FetchAlbumForQueue {
                 album,
@@ -593,7 +620,8 @@ fn run_worker(
             }
             Job::ScanLocal { dir } => {
                 let scanned = scan::scan_dir(&dir).and_then(|report| {
-                    Library::open(&library_path)?.record_scan(&report.tracks, &report.untagged_refs)?;
+                    Library::open(&library_path)?
+                        .record_scan(&report.tracks, &report.untagged_refs)?;
                     Ok(report)
                 });
                 tx.send(match scanned {
@@ -614,15 +642,24 @@ fn run_worker(
                     .filter(|s| !s.trim().is_empty())
                     .unwrap_or_else(|| "Imported".to_string());
                 let imported = import::parse_playlist_file(&path).and_then(|entries| {
-                    let ImportedTracks { tracks, untagged, skipped } =
-                        resolve_import_entries(entries, |query| catalog.search_songs(default_source, query, 1))?;
-                    let id = Library::open(&library_path)?.import_playlist(&name, &tracks, &untagged)?;
+                    let ImportedTracks {
+                        tracks,
+                        untagged,
+                        skipped,
+                    } = resolve_import_entries(entries, |query| {
+                        catalog.search_songs(default_source, query, 1)
+                    })?;
+                    let id =
+                        Library::open(&library_path)?.import_playlist(&name, &tracks, &untagged)?;
                     Ok((id, tracks.len(), skipped))
                 });
                 tx.send(match imported {
-                    Ok((id, tracks, skipped)) => {
-                        JobResult::PlaylistImported { id, name, tracks, skipped }
-                    }
+                    Ok((id, tracks, skipped)) => JobResult::PlaylistImported {
+                        id,
+                        name,
+                        tracks,
+                        skipped,
+                    },
                     Err(err) => JobResult::Error(format!("playlist import failed: {err}")),
                 });
             }
@@ -646,7 +683,16 @@ fn norm_name(s: &str) -> String {
 fn artist_candidates(credit: &str) -> Vec<String> {
     let mut out = vec![credit.trim().to_string()];
     let mut rest = credit.to_string();
-    for sep in [" feat. ", " ft. ", " featuring ", " x ", " & ", ", ", " and ", " e "] {
+    for sep in [
+        " feat. ",
+        " ft. ",
+        " featuring ",
+        " x ",
+        " & ",
+        ", ",
+        " and ",
+        " e ",
+    ] {
         rest = rest.replace(sep, "\u{1f}");
     }
     for part in rest.split('\u{1f}') {
@@ -673,8 +719,14 @@ fn artist_search_queries(credit: &str) -> Vec<String> {
 
 /// Chooses the artist matching a track credit: an exact (normalized) match on
 /// the whole credit or on one of its names wins, otherwise the top result.
-pub(super) fn pick_artist<'a>(artists: &'a [ArtistSummary], credit: &str) -> Option<&'a ArtistSummary> {
-    let wanted: Vec<String> = artist_candidates(credit).iter().map(|c| norm_name(c)).collect();
+pub(super) fn pick_artist<'a>(
+    artists: &'a [ArtistSummary],
+    credit: &str,
+) -> Option<&'a ArtistSummary> {
+    let wanted: Vec<String> = artist_candidates(credit)
+        .iter()
+        .map(|c| norm_name(c))
+        .collect();
     wanted
         .iter()
         .find_map(|w| artists.iter().find(|a| norm_name(&a.name) == *w))
@@ -701,7 +753,9 @@ pub(super) fn pick_album<'a>(
         .find(|a| {
             a.artist.as_deref().is_some_and(|al| {
                 let al = norm_name(al);
-                want_artists.iter().any(|w| al.contains(w.as_str()) || w.contains(al.as_str()))
+                want_artists
+                    .iter()
+                    .any(|w| al.contains(w.as_str()) || w.contains(al.as_str()))
             })
         })
         .or_else(|| title_matches.first())
@@ -741,7 +795,9 @@ fn resolve_for_play(
     match &track.track_ref {
         TrackRef::Local(path) => {
             let info = match tags::read_local_detailed(path) {
-                Ok(local_tags) => merge_local_track_info(track, &local_tags.info, local_tags.has_title_tag),
+                Ok(local_tags) => {
+                    merge_local_track_info(track, &local_tags.info, local_tags.has_title_tag)
+                }
                 Err(_) => track.clone(),
             };
             Ok(MediaRequest {
@@ -773,7 +829,8 @@ fn resolve_for_play(
                 Some(resolved) => resolved,
                 None => {
                     // The lock is not held while yt-dlp runs.
-                    let fresh = ytdlp.resolve_with_fallback(&track.track_ref, use_fallback_format)?;
+                    let fresh =
+                        ytdlp.resolve_with_fallback(&track.track_ref, use_fallback_format)?;
                     lock(cache).insert(track.track_ref.clone(), fresh.clone());
                     fresh
                 }
@@ -903,7 +960,11 @@ fn resolve_import_entries(
                 let title = title_hint.unwrap_or_else(|| track_ref.placeholder_title());
                 found.tracks.push(TrackInfo::new(track_ref, title));
             }
-            PlaylistEntry::SearchQuery { query, artist, title } => {
+            PlaylistEntry::SearchQuery {
+                query,
+                artist,
+                title,
+            } => {
                 let results = search(&query).unwrap_or_else(|err| {
                     failure = Some(err);
                     Vec::new()
@@ -961,7 +1022,10 @@ mod tests {
         let results = [artist("UC1", "Deftones Tribute"), artist("UC2", "Deftones")];
         assert_eq!(pick_artist(&results, "deftones").unwrap().id, "ytm:UC2");
 
-        let results = [artist("UC3", "Someone Else"), artist("UC4", "Simon & Garfunkel")];
+        let results = [
+            artist("UC3", "Someone Else"),
+            artist("UC4", "Simon & Garfunkel"),
+        ];
         assert_eq!(
             pick_artist(&results, "Simon & Garfunkel").unwrap().id,
             "ytm:UC4",
@@ -969,7 +1033,10 @@ mod tests {
         );
 
         let results = [artist("UC5", "Random"), artist("UC6", "Drake")];
-        assert_eq!(pick_artist(&results, "Drake feat. Rihanna").unwrap().id, "ytm:UC6");
+        assert_eq!(
+            pick_artist(&results, "Drake feat. Rihanna").unwrap().id,
+            "ytm:UC6"
+        );
 
         let results = [artist("UC7", "Closest guess")];
         assert_eq!(pick_artist(&results, "Unknown").unwrap().id, "ytm:UC7");
@@ -993,10 +1060,15 @@ mod tests {
             album("MPREb_c", "White Pony", "Deftones"),
         ];
         assert_eq!(
-            pick_album(&results, "white pony", Some("Deftones")).unwrap().id,
+            pick_album(&results, "white pony", Some("Deftones"))
+                .unwrap()
+                .id,
             "ytm:MPREb_c"
         );
-        assert_eq!(pick_album(&results, "White Pony", None).unwrap().id, "ytm:MPREb_a");
+        assert_eq!(
+            pick_album(&results, "White Pony", None).unwrap().id,
+            "ytm:MPREb_a"
+        );
         assert!(pick_album(&results, "Diamond Eyes", Some("Deftones")).is_none());
     }
 
@@ -1045,15 +1117,27 @@ mod tests {
         let file = dir.join("Deftones - Change [hzRltUL5].webm");
         std::fs::write(&file, [0x1a, 0x45, 0xdf, 0xa3]).unwrap();
         let library = Library::open_in_memory().unwrap();
-        let entries = [PlaylistEntry::LocalPath { path: file, title_hint: None }];
+        let entries = [PlaylistEntry::LocalPath {
+            path: file,
+            title_hint: None,
+        }];
         let found = resolve_import_entries(entries.to_vec(), |_| unreachable!()).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
         let downloaded = TrackInfo::new(found.tracks[0].track_ref.clone(), "Change");
         library.upsert_track(&downloaded).unwrap();
-        let id = library.import_playlist("Mix", &found.tracks, &found.untagged).unwrap();
-        assert_eq!(library.list_playlist_tracks(id).unwrap()[0].info.title, "Change");
+        let id = library
+            .import_playlist("Mix", &found.tracks, &found.untagged)
+            .unwrap();
+        assert_eq!(
+            library.list_playlist_tracks(id).unwrap()[0].info.title,
+            "Change"
+        );
 
-        let query = |query: &str| PlaylistEntry::SearchQuery { query: query.into(), artist: None, title: None };
+        let query = |query: &str| PlaylistEntry::SearchQuery {
+            query: query.into(),
+            artist: None,
+            title: None,
+        };
         let offline = |_: &str| Err(crate::Error::Media("offline".into()));
         let err = resolve_import_entries(vec![query("a"), query("b")], offline).unwrap_err();
         assert!(err.to_string().contains("offline"));

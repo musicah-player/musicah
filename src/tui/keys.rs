@@ -20,19 +20,20 @@ use crate::types::{TrackInfo, TrackRef};
 
 use super::downloader::{Downloader, EnqueueResult};
 use super::state::{
-    ActivityKind,     AlbumListKind, AlbumSummary, AppState, ArtistEntry, ArtistSection, MainView, NavItem, Overlay,
-    Pane, SearchMode, TrackListKind, TrackRow, UndoAction,
+    ActivityKind, AlbumListKind, AlbumSummary, AppState, ArtistEntry, ArtistSection, MainView,
+    NavItem, Overlay, Pane, SearchMode, TrackListKind, TrackRow, UndoAction,
 };
 use super::ui::CoverProtocols;
 use super::views::{
-    go_back, load_favorites_view, load_library_artists_view, load_local_files_view, load_most_played_view,
-    load_recently_played_view, load_saved_albums_view, open_library_artist_view,
-    open_playlist_view, playlist_is_visible, playlist_title, refresh_favorites_view,
-    refresh_playlist_view, reload_playlists,
+    go_back, load_favorites_view, load_library_artists_view, load_local_files_view,
+    load_most_played_view, load_recently_played_view, load_saved_albums_view,
+    open_library_artist_view, open_playlist_view, playlist_is_visible, playlist_title,
+    refresh_favorites_view, refresh_playlist_view, reload_playlists,
 };
 use super::worker::{Job, Worker};
 use super::{
-    PlayControl, attach_stored_gain, seek_by, set_toast, start_track, step_engine_volume, toggle_play,
+    PlayControl, attach_stored_gain, seek_by, set_toast, start_track, step_engine_volume,
+    toggle_play,
 };
 
 /// Everything a key press may need besides the [`AppState`] itself.
@@ -114,19 +115,31 @@ fn handle_global_key(key: KeyEvent, state: &mut AppState, ctx: &mut KeyCtx<'_>) 
                 RepeatMode::All => t.repeat_all,
                 RepeatMode::One => t.repeat_one,
             };
-            set_toast(state, ctx.toast_until, format!("{}: {mode_str}", t.toast_repeat));
+            set_toast(
+                state,
+                ctx.toast_until,
+                format!("{}: {mode_str}", t.toast_repeat),
+            );
         }
         KeyCode::Char('z') => {
             let next = !state.queue.shuffle();
             state.queue.set_shuffle(next);
             state.queue_selected = state.queue.current_index().unwrap_or(0);
             let label = if next { t.on } else { t.off };
-            set_toast(state, ctx.toast_until, format!("{}: {label}", t.toast_shuffle));
+            set_toast(
+                state,
+                ctx.toast_until,
+                format!("{}: {label}", t.toast_shuffle),
+            );
         }
         KeyCode::Char('M') => {
             state.show_meters = !state.show_meters;
             let label = if state.show_meters { t.on } else { t.off };
-            set_toast(state, ctx.toast_until, format!("{}: {label}", t.toast_meters));
+            set_toast(
+                state,
+                ctx.toast_until,
+                format!("{}: {label}", t.toast_meters),
+            );
         }
         _ => return false,
     }
@@ -431,7 +444,11 @@ fn shuffle_play_selection(state: &mut AppState, ctx: &mut KeyCtx<'_>) {
                         start_track(library, ctx.worker, state, ctx.play_ctrl, first);
                     }
                 }
-                Err(err) => set_toast(state, ctx.toast_until, format!("{}: {err}", t.toast_db_error)),
+                Err(err) => set_toast(
+                    state,
+                    ctx.toast_until,
+                    format!("{}: {err}", t.toast_db_error),
+                ),
             }
         }
         Pane::Main => {
@@ -628,7 +645,11 @@ pub(super) fn confirm_delete_playlist(
             if was_visible {
                 load_favorites_view(library, state);
             }
-            set_toast(state, toast_until, format!("{}: {name}", t.toast_playlist_deleted));
+            set_toast(
+                state,
+                toast_until,
+                format!("{}: {name}", t.toast_playlist_deleted),
+            );
         }
         Err(err) => set_toast(state, toast_until, format!("{}: {err}", t.toast_db_error)),
     }
@@ -745,7 +766,11 @@ pub(super) fn undo_last(
             track,
         }) => {
             if let Err(err) = library.restore_playlist_entry(playlist_id, position, &track) {
-                state.push_undo(UndoAction::PlaylistRemoved { playlist_id, position, track });
+                state.push_undo(UndoAction::PlaylistRemoved {
+                    playlist_id,
+                    position,
+                    track,
+                });
                 set_toast(state, toast_until, format!("{}: {err}", t.toast_db_error));
                 return;
             }
@@ -756,7 +781,11 @@ pub(super) fn undo_last(
             track.title
         }
     };
-    set_toast(state, toast_until, format!("{}: {restored}", t.toast_undone));
+    set_toast(
+        state,
+        toast_until,
+        format!("{}: {restored}", t.toast_undone),
+    );
 }
 
 /// `false` for Ctrl+letter, which is no text. AltGr is Ctrl+Alt on Windows.
@@ -899,10 +928,13 @@ fn handle_overlay_key(key: KeyEvent, state: &mut AppState, ctx: &mut KeyCtx<'_>)
                     };
                     let message = format!("{} {raw}…", t.busy_importing);
                     let activity = state.begin_activity(ActivityKind::Library, message);
-                    ctx.worker.send_for(activity, Job::ImportPlaylist {
-                        path: expanded,
-                        default_source: ctx.config.default_source,
-                    });
+                    ctx.worker.send_for(
+                        activity,
+                        Job::ImportPlaylist {
+                            path: expanded,
+                            default_source: ctx.config.default_source,
+                        },
+                    );
                 }
             }
             _ => {}
@@ -1014,10 +1046,12 @@ pub(super) fn create_playlist(
     first_track: Option<&TrackInfo>,
 ) {
     let t = i18n::text(state.language);
-    let created = library.create_playlist(name).and_then(|id| match first_track {
-        Some(track) => library.add_track_to_playlist(id, track),
-        None => Ok(()),
-    });
+    let created = library
+        .create_playlist(name)
+        .and_then(|id| match first_track {
+            Some(track) => library.add_track_to_playlist(id, track),
+            None => Ok(()),
+        });
     reload_playlists(library, state);
     let msg = match (created, first_track) {
         (Err(err), _) => format!("{}: {err}", t.toast_db_error),
@@ -1129,7 +1163,13 @@ fn run_search(
                 .collect();
             let message = format!("{} \"{q}\"…", t.busy_searching_best);
             let activity = state.begin_activity(ActivityKind::Page, message);
-            worker.send_for(activity, Job::SearchBest { query: q, local_tracks });
+            worker.send_for(
+                activity,
+                Job::SearchBest {
+                    query: q,
+                    local_tracks,
+                },
+            );
         }
         SearchMode::Library => {
             let found_tracks = library.search_tracks(&q, 100);
@@ -1183,7 +1223,13 @@ fn run_search(
         other => {
             let message = format!("{} \"{q}\"…", t.busy_searching);
             let activity = state.begin_activity(ActivityKind::Page, message);
-            worker.send_for(activity, Job::SearchSongs { query: q, mode: other });
+            worker.send_for(
+                activity,
+                Job::SearchSongs {
+                    query: q,
+                    mode: other,
+                },
+            );
         }
     }
 }
@@ -1221,7 +1267,11 @@ fn open_nav_item(state: &mut AppState, ctx: &mut KeyCtx<'_>, item: NavItem) {
         NavItem::Playlist(pl) => match open_playlist_view(library, state, &pl) {
             Ok(()) => state.pane = Pane::Main,
             Err(err) => {
-                set_toast(state, ctx.toast_until, format!("{}: {err}", t.toast_db_error));
+                set_toast(
+                    state,
+                    ctx.toast_until,
+                    format!("{}: {err}", t.toast_db_error),
+                );
             }
         },
     }
@@ -1266,7 +1316,12 @@ fn activate_selection(state: &mut AppState, ctx: &mut KeyCtx<'_>) {
                 } else {
                     let message = format!("{} {}…", t.busy_opening_artist, artist.name);
                     let activity = state.begin_activity(ActivityKind::Page, message);
-                    ctx.worker.send_for(activity, Job::FetchArtist { browse_id: artist.id });
+                    ctx.worker.send_for(
+                        activity,
+                        Job::FetchArtist {
+                            browse_id: artist.id,
+                        },
+                    );
                 }
             }
             MainView::Artist {
@@ -1339,7 +1394,8 @@ fn open_album(state: &mut AppState, ctx: &mut KeyCtx<'_>, info: AlbumInfo) {
     } else {
         let message = format!("{} {}…", t.busy_opening_album, info.title);
         let activity = state.begin_activity(ActivityKind::Page, message);
-        ctx.worker.send_for(activity, Job::FetchAlbum { browse_id: info.id });
+        ctx.worker
+            .send_for(activity, Job::FetchAlbum { browse_id: info.id });
     }
 }
 
@@ -1368,7 +1424,13 @@ pub(super) fn enqueue_tracks(state: &mut AppState, tracks: Vec<TrackInfo>, play_
     }
 }
 
-pub(super) fn album_queued_toast(state: &mut AppState, toast_until: &mut Option<Instant>, title: &str, count: usize, play_next: bool) {
+pub(super) fn album_queued_toast(
+    state: &mut AppState,
+    toast_until: &mut Option<Instant>,
+    title: &str,
+    count: usize,
+    play_next: bool,
+) {
     let t = i18n::text(state.language);
     let prefix = if play_next {
         t.toast_album_play_next
@@ -1418,13 +1480,20 @@ fn enqueue_album(
         }
         None => {
             let message = format!("{} {}…", t.busy_opening_album, info.title);
-            let kind = if shuffle_play { ActivityKind::Play } else { ActivityKind::Background };
+            let kind = if shuffle_play {
+                ActivityKind::Play
+            } else {
+                ActivityKind::Background
+            };
             let activity = state.begin_activity(kind, message);
-            ctx.worker.send_for(activity, Job::FetchAlbumForQueue {
-                album: info,
-                play_next,
-                shuffle_play,
-            });
+            ctx.worker.send_for(
+                activity,
+                Job::FetchAlbumForQueue {
+                    album: info,
+                    play_next,
+                    shuffle_play,
+                },
+            );
         }
     }
 }
@@ -1540,10 +1609,13 @@ fn go_to_album(state: &mut AppState, ctx: &mut KeyCtx<'_>) {
     };
     let message = format!("{} {title}…", t.busy_finding_album);
     let activity = state.begin_activity(ActivityKind::Page, message);
-    ctx.worker.send_for(activity, Job::GoToAlbum {
-        title,
-        artist: track.artist,
-    });
+    ctx.worker.send_for(
+        activity,
+        Job::GoToAlbum {
+            title,
+            artist: track.artist,
+        },
+    );
 }
 
 #[cfg(test)]
@@ -1596,7 +1668,10 @@ mod tests {
         // Unrelated keys keep the dialog open and delete nothing.
         let mut toast = None;
         handle_confirm_delete_key(key(KeyCode::Char('x')), &mut state, &library, &mut toast);
-        assert!(matches!(state.overlay, Overlay::ConfirmDeletePlaylist { .. }));
+        assert!(matches!(
+            state.overlay,
+            Overlay::ConfirmDeletePlaylist { .. }
+        ));
 
         handle_confirm_delete_key(key(KeyCode::Esc), &mut state, &library, &mut toast);
         assert_eq!(state.overlay, Overlay::None);
@@ -1607,7 +1682,9 @@ mod tests {
     fn confirmed_delete_removes_playlist_and_leaves_its_view() {
         let (mut state, library) = setup();
         let id = library.create_playlist("Bye").unwrap();
-        library.add_track_to_playlist(id, &yt("aaaaaaaaaaa", "A")).unwrap();
+        library
+            .add_track_to_playlist(id, &yt("aaaaaaaaaaa", "A"))
+            .unwrap();
         reload_playlists(&library, &mut state);
         let pl = state.playlists[0].clone();
         open_playlist_view(&library, &mut state, &pl).unwrap();
@@ -1627,7 +1704,11 @@ mod tests {
     fn remove_uses_stored_position_not_visual_index() {
         let (mut state, library) = setup();
         let id = library.create_playlist("Mix").unwrap();
-        for (vid, title) in [("aaaaaaaaaaa", "A"), ("bbbbbbbbbbb", "B"), ("ccccccccccc", "C")] {
+        for (vid, title) in [
+            ("aaaaaaaaaaa", "A"),
+            ("bbbbbbbbbbb", "B"),
+            ("ccccccccccc", "C"),
+        ] {
             library.add_track_to_playlist(id, &yt(vid, title)).unwrap();
         }
         reload_playlists(&library, &mut state);
@@ -1704,7 +1785,13 @@ mod tests {
             state.track_list_kind(),
             Some(TrackListKind::Album(a)) if a.saved
         ));
-        assert!(library.list_saved_albums().unwrap().iter().any(|a| a.id == album.id));
+        assert!(
+            library
+                .list_saved_albums()
+                .unwrap()
+                .iter()
+                .any(|a| a.id == album.id)
+        );
     }
 
     #[test]
@@ -1716,11 +1803,21 @@ mod tests {
         let album = vec![yt("aaaaaaaaaaa", "One"), yt("bbbbbbbbbbb", "Two")];
 
         enqueue_tracks(&mut state, album.clone(), true);
-        let titles: Vec<&str> = state.queue.items().iter().map(|t| t.title.as_str()).collect();
+        let titles: Vec<&str> = state
+            .queue
+            .items()
+            .iter()
+            .map(|t| t.title.as_str())
+            .collect();
         assert_eq!(titles, ["Current", "One", "Two", "Later"]);
 
         enqueue_tracks(&mut state, album, false);
-        let titles: Vec<&str> = state.queue.items().iter().map(|t| t.title.as_str()).collect();
+        let titles: Vec<&str> = state
+            .queue
+            .items()
+            .iter()
+            .map(|t| t.title.as_str())
+            .collect();
         assert_eq!(titles, ["Current", "One", "Two", "Later", "One", "Two"]);
     }
 
@@ -1742,7 +1839,10 @@ mod tests {
         // Album already cached in the library with its tracks, not saved.
         let cached = album_info("ytm:MPREb_x", false);
         library
-            .upsert_album(&cached, &[yt("aaaaaaaaaaa", "One"), yt("bbbbbbbbbbb", "Two")])
+            .upsert_album(
+                &cached,
+                &[yt("aaaaaaaaaaa", "One"), yt("bbbbbbbbbbb", "Two")],
+            )
             .unwrap();
         state.show_albums(
             "Albums — x",
@@ -1758,15 +1858,23 @@ mod tests {
 
         let (stored, tracks) = library.get_album(&cached.id).unwrap().unwrap();
         assert!(stored.saved);
-        assert_eq!(tracks.len(), 2, "saving from the list keeps the cached tracklist");
+        assert_eq!(
+            tracks.len(),
+            2,
+            "saving from the list keeps the cached tracklist"
+        );
         assert!(state.selected_album_summary().unwrap().info.saved);
     }
 
     #[test]
     fn unsaving_in_saved_albums_removes_the_row() {
         let (mut state, library) = setup();
-        library.upsert_album(&album_info("ytm:A", true), &[]).unwrap();
-        library.upsert_album(&album_info("ytm:B", true), &[]).unwrap();
+        library
+            .upsert_album(&album_info("ytm:A", true), &[])
+            .unwrap();
+        library
+            .upsert_album(&album_info("ytm:B", true), &[])
+            .unwrap();
         load_saved_albums_view(&library, &mut state);
         state.pane = Pane::Main;
         let mut toast = None;
@@ -1798,7 +1906,13 @@ mod tests {
         assert!(highlighted_album(&state).is_some());
         let mut toast = None;
         toggle_highlighted_album_saved(&mut state, &library, &mut toast);
-        assert!(library.list_saved_albums().unwrap().iter().any(|a| a.id == "ytm:MPREb_new"));
+        assert!(
+            library
+                .list_saved_albums()
+                .unwrap()
+                .iter()
+                .any(|a| a.id == "ytm:MPREb_new")
+        );
         assert!(matches!(
             state.selected_artist_entry(),
             Some(ArtistEntry::Album { info, .. }) if info.saved
@@ -1903,7 +2017,11 @@ mod tests {
         remove_selected_playlist_entry(&mut state, &library, &mut toast);
         assert_eq!(state.main_len(), 2);
         undo_last(&mut state, &library, &mut toast);
-        let titles: Vec<String> = state.current_track_infos().into_iter().map(|t| t.title).collect();
+        let titles: Vec<String> = state
+            .current_track_infos()
+            .into_iter()
+            .map(|t| t.title)
+            .collect();
         assert_eq!(titles, ["A", "B", "C"]);
     }
 
@@ -1911,7 +2029,13 @@ mod tests {
     fn new_playlist_can_start_with_a_track() {
         let (mut state, library) = setup();
         let mut toast = None;
-        create_playlist(&mut state, &library, &mut toast, "Fresh", Some(&yt("a", "A")));
+        create_playlist(
+            &mut state,
+            &library,
+            &mut toast,
+            "Fresh",
+            Some(&yt("a", "A")),
+        );
         assert_eq!(state.playlists.len(), 1);
         assert_eq!(state.playlists[0].track_count, 1);
         assert_eq!(state.toast.as_deref(), Some("Added to \"Fresh\": A"));
@@ -1944,7 +2068,11 @@ mod tests {
     fn going_back_after_an_undo_shows_the_playlist_as_stored() {
         let (mut state, library) = setup();
         let id = library.create_playlist("Mix").unwrap();
-        for (vid, title) in [("aaaaaaaaaaa", "A"), ("bbbbbbbbbbb", "B"), ("ccccccccccc", "C")] {
+        for (vid, title) in [
+            ("aaaaaaaaaaa", "A"),
+            ("bbbbbbbbbbb", "B"),
+            ("ccccccccccc", "C"),
+        ] {
             library.add_track_to_playlist(id, &yt(vid, title)).unwrap();
         }
         reload_playlists(&library, &mut state);
@@ -1953,10 +2081,18 @@ mod tests {
         state.pane = Pane::Main;
 
         remove_selected_playlist_entry(&mut state, &library, &mut None);
-        state.push_view(MainView::track_list("Album", TrackListKind::Results, Vec::new()));
+        state.push_view(MainView::track_list(
+            "Album",
+            TrackListKind::Results,
+            Vec::new(),
+        ));
         undo_last(&mut state, &library, &mut None);
         go_back(&library, &mut state);
-        assert_eq!(state.selected_row().unwrap().info.title, "B", "same row as before");
+        assert_eq!(
+            state.selected_row().unwrap().info.title,
+            "B",
+            "same row as before"
+        );
         remove_selected_playlist_entry(&mut state, &library, &mut None);
 
         let left: Vec<String> = library
@@ -1974,6 +2110,9 @@ mod tests {
         assert!(press(KeyModifiers::NONE));
         assert!(press(KeyModifiers::SHIFT));
         assert!(!press(KeyModifiers::CONTROL));
-        assert!(press(KeyModifiers::CONTROL | KeyModifiers::ALT), "AltGr on Windows");
+        assert!(
+            press(KeyModifiers::CONTROL | KeyModifiers::ALT),
+            "AltGr on Windows"
+        );
     }
 }

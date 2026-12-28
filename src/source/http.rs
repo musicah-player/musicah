@@ -153,7 +153,9 @@ impl State {
     fn next_range(&self) -> Option<(u64, u64)> {
         let blocks = self.filled.len();
         let first = ((self.read_pos / BLOCK_SIZE) as usize).min(blocks.saturating_sub(1));
-        let b = (first..blocks).chain(0..first).find(|&b| !self.complete(b))?;
+        let b = (first..blocks)
+            .chain(0..first)
+            .find(|&b| !self.complete(b))?;
         let start = b as u64 * BLOCK_SIZE + u64::from(self.filled[b]);
         let mut end = b as u64 * BLOCK_SIZE + self.block_len(b);
         let mut next = b + 1;
@@ -361,7 +363,12 @@ impl Read for HttpSource {
             }
             // Wake the fetcher so it can move to our position.
             self.buffer.cond.notify_all();
-            s = self.buffer.cond.wait_timeout(s, deadline - now).unwrap_or_else(|e| e.into_inner()).0;
+            s = self
+                .buffer
+                .cond
+                .wait_timeout(s, deadline - now)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
         }
     }
 }
@@ -375,7 +382,10 @@ impl Seek for HttpSource {
             SeekFrom::End(d) => len + i128::from(d),
         };
         if target < 0 {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "seek before start"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "seek before start",
+            ));
         }
         self.pos = target.min(len) as u64;
         self.buffer.lock().read_pos = self.pos;
@@ -445,8 +455,15 @@ impl super::NetSource for NetBuffer {
 /// TLS settings of every connection: OpenSSL on Linux, rustls on Windows, and
 /// always the certificates trusted by the system.
 pub(crate) fn tls_config() -> TlsConfig {
-    let provider = if cfg!(windows) { TlsProvider::Rustls } else { TlsProvider::NativeTls };
-    TlsConfig::builder().provider(provider).root_certs(RootCerts::PlatformVerifier).build()
+    let provider = if cfg!(windows) {
+        TlsProvider::Rustls
+    } else {
+        TlsProvider::NativeTls
+    };
+    TlsConfig::builder()
+        .provider(provider)
+        .root_certs(RootCerts::PlatformVerifier)
+        .build()
 }
 
 pub(crate) fn agent() -> Agent {
@@ -464,7 +481,13 @@ pub(crate) fn agent() -> Agent {
 enum Fetch {
     /// Body bytes `[start, end)`; `ranged` is false if the server sent the
     /// whole resource (200) instead.
-    Ok { body: Body, start: u64, end: u64, total: Option<u64>, ranged: bool },
+    Ok {
+        body: Body,
+        start: u64,
+        end: u64,
+        total: Option<u64>,
+        ranged: bool,
+    },
     /// Worth retrying (network, 5xx, 429).
     Retry(NetError),
     /// HTTP 403: may be a cold-start CDN rejection on a freshly minted URL or
@@ -485,19 +508,34 @@ fn request(agent: &Agent, stream: &HttpStream, start: u64, end: u64) -> Fetch {
         Err(e) => return Fetch::Retry(NetError::Network(e.to_string())),
     };
     let status = resp.status().as_u16();
-    let header = |name: &str| resp.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_owned);
+    let header = |name: &str| {
+        resp.headers()
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned)
+    };
     match status {
         206 => {
-            let Some((r_start, r_end, total)) = header("content-range").and_then(|v| parse_content_range(&v)) else {
+            let Some((r_start, r_end, total)) =
+                header("content-range").and_then(|v| parse_content_range(&v))
+            else {
                 return Fetch::Fatal(NetError::Other("206 without a valid Content-Range".into()));
             };
             if r_start != start {
-                return Fetch::Fatal(NetError::Other(format!("asked bytes {start}.., got {r_start}..")));
+                return Fetch::Fatal(NetError::Other(format!(
+                    "asked bytes {start}.., got {r_start}.."
+                )));
             }
             if r_end < start || total.is_some_and(|total| r_end >= total) {
                 return Fetch::Fatal(NetError::Other(format!("invalid range {r_start}-{r_end}")));
             }
-            Fetch::Ok { body: resp.into_body(), start, end: r_end + 1, total, ranged: true }
+            Fetch::Ok {
+                body: resp.into_body(),
+                start,
+                end: r_end + 1,
+                total,
+                ranged: true,
+            }
         }
         200 => {
             let total = header("content-length").and_then(|v| v.trim().parse().ok());
@@ -505,7 +543,13 @@ fn request(agent: &Agent, stream: &HttpStream, start: u64, end: u64) -> Fetch {
                 return Fetch::Fatal(NetError::RangeUnsupported);
             }
             let end = total.or(stream.content_length).unwrap_or(0);
-            Fetch::Ok { body: resp.into_body(), start: 0, end, total, ranged: false }
+            Fetch::Ok {
+                body: resp.into_body(),
+                start: 0,
+                end,
+                total,
+                ranged: false,
+            }
         }
         401 | 410 => Fetch::Fatal(NetError::Expired),
         403 => Fetch::Forbidden,
@@ -534,9 +578,17 @@ pub fn open(stream: &HttpStream) -> Result<(HttpSource, Arc<NetBuffer>)> {
     let mut forbidden_retries = 0;
     let (body, end, total, ranged) = loop {
         match request(&agent, stream, 0, REQUEST_MAX) {
-            Fetch::Ok { body, end, total, ranged, .. } => break (body, end, total, ranged),
+            Fetch::Ok {
+                body,
+                end,
+                total,
+                ranged,
+                ..
+            } => break (body, end, total, ranged),
             Fetch::Forbidden => {
-                if is_known_expired(stream.expires_at) || forbidden_retries >= MAX_FORBIDDEN_OPEN_RETRIES {
+                if is_known_expired(stream.expires_at)
+                    || forbidden_retries >= MAX_FORBIDDEN_OPEN_RETRIES
+                {
                     return Err(Error::StreamExpired);
                 }
                 forbidden_retries += 1;
@@ -561,9 +613,24 @@ pub fn open(stream: &HttpStream) -> Result<(HttpSource, Arc<NetBuffer>)> {
     let stream = stream.clone();
     thread::Builder::new()
         .name("musicah-http".into())
-        .spawn(move || fetcher(agent, stream, fetcher_buffer, Some((body, 0, end.min(len))), ranged))
+        .spawn(move || {
+            fetcher(
+                agent,
+                stream,
+                fetcher_buffer,
+                Some((body, 0, end.min(len))),
+                ranged,
+            )
+        })
         .map_err(Error::Io)?;
-    Ok((HttpSource { buffer: buffer.clone(), pos: 0, read_timeout: READ_TIMEOUT }, buffer))
+    Ok((
+        HttpSource {
+            buffer: buffer.clone(),
+            pos: 0,
+            read_timeout: READ_TIMEOUT,
+        },
+        buffer,
+    ))
 }
 
 pub(crate) fn backoff(attempt: u32) -> Duration {
@@ -593,7 +660,13 @@ fn has_future_expiry(expires_at: Option<u64>) -> bool {
     expires_at.is_some_and(|exp| now_unix_secs().saturating_add(60) < exp)
 }
 
-fn fetcher(agent: Agent, mut stream: HttpStream, buf: Arc<NetBuffer>, first: Option<(Body, u64, u64)>, ranged: bool) {
+fn fetcher(
+    agent: Agent,
+    mut stream: HttpStream,
+    buf: Arc<NetBuffer>,
+    first: Option<(Body, u64, u64)>,
+    ranged: bool,
+) {
     let mut current = first;
     let mut retries = 0;
     let mut forbidden_retries = 0;
@@ -614,10 +687,21 @@ fn fetcher(agent: Agent, mut stream: HttpStream, buf: Arc<NetBuffer>, first: Opt
                 match request(&agent, &stream, start, end) {
                     // A ranged reply never exceeds the request; an unranged
                     // one (start 0) carries the whole resource.
-                    Fetch::Ok { total: Some(total), .. } if total != buf.len => {
-                        return buf.fail(NetError::Other(format!("length changed: {} -> {total}", buf.len)));
+                    Fetch::Ok {
+                        total: Some(total), ..
+                    } if total != buf.len => {
+                        return buf.fail(NetError::Other(format!(
+                            "length changed: {} -> {total}",
+                            buf.len
+                        )));
                     }
-                    Fetch::Ok { body, start, end, ranged, .. } => {
+                    Fetch::Ok {
+                        body,
+                        start,
+                        end,
+                        ranged,
+                        ..
+                    } => {
                         forbidden_retries = 0;
                         (body, start, if ranged { end.min(buf.len) } else { buf.len })
                     }
@@ -629,15 +713,17 @@ fn fetcher(agent: Agent, mut stream: HttpStream, buf: Arc<NetBuffer>, first: Opt
                         thread::sleep(forbidden_backoff(forbidden_retries));
                         continue;
                     }
-                    Fetch::Forbidden | Fetch::Fatal(NetError::Expired) => match buf.wait_refresh() {
-                        Some(fresh) => {
-                            stream = fresh;
-                            retries = 0;
-                            forbidden_retries = 0;
-                            continue;
+                    Fetch::Forbidden | Fetch::Fatal(NetError::Expired) => {
+                        match buf.wait_refresh() {
+                            Some(fresh) => {
+                                stream = fresh;
+                                retries = 0;
+                                forbidden_retries = 0;
+                                continue;
+                            }
+                            None => return,
                         }
-                        None => return,
-                    },
+                    }
                     Fetch::Fatal(e) => return buf.fail(e),
                     Fetch::Retry(e) => {
                         retries += 1;
@@ -703,7 +789,10 @@ mod tests {
 
     #[test]
     fn content_range() {
-        assert_eq!(parse_content_range("bytes 0-1023/146515"), Some((0, 1023, Some(146_515))));
+        assert_eq!(
+            parse_content_range("bytes 0-1023/146515"),
+            Some((0, 1023, Some(146_515)))
+        );
         assert_eq!(parse_content_range("bytes 10-20/*"), Some((10, 20, None)));
         assert_eq!(parse_content_range("items 0-1/2"), None);
     }

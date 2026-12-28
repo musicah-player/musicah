@@ -82,7 +82,12 @@ pub fn parse_playlist_file(path: &Path) -> crate::Result<Vec<PlaylistEntry>> {
 /// Windows-1252 of older players.
 fn decode_text(bytes: Vec<u8>) -> String {
     let utf16 = |to_unit: fn([u8; 2]) -> u16| {
-        let units: Vec<u16> = bytes[2..].as_chunks::<2>().0.iter().map(|pair| to_unit(*pair)).collect();
+        let units: Vec<u16> = bytes[2..]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| to_unit(*pair))
+            .collect();
         String::from_utf16_lossy(&units)
     };
     if bytes.starts_with(&[0xff, 0xfe]) {
@@ -98,8 +103,9 @@ fn decode_text(bytes: Vec<u8>) -> String {
 /// Latin-1, with these characters in place of rarely used controls.
 fn windows_1252(byte: u8) -> char {
     const FROM_0X80: [char; 32] = [
-        '€', '\u{81}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{8d}', 'Ž', '\u{8f}',
-        '\u{90}', '‘', '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', '\u{9d}', 'ž', 'Ÿ',
+        '€', '\u{81}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{8d}', 'Ž',
+        '\u{8f}', '\u{90}', '‘', '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', '\u{9d}',
+        'ž', 'Ÿ',
     ];
     match byte {
         0x80..=0x9f => FROM_0X80[usize::from(byte - 0x80)],
@@ -147,7 +153,8 @@ fn strip_bullets(line: &str) -> &str {
 /// Bullets: "- ", "* ", "• " (with any whitespace after the marker).
 fn strip_bullet(line: &str) -> Option<&str> {
     let rest = line.strip_prefix(['-', '*', '•'])?;
-    rest.starts_with(char::is_whitespace).then(|| rest.trim_start())
+    rest.starts_with(char::is_whitespace)
+        .then(|| rest.trim_start())
 }
 
 fn strip_one_prefix(line: &str) -> Option<&str> {
@@ -186,7 +193,10 @@ fn strip_one_prefix(line: &str) -> Option<&str> {
 
 fn classify(line: &str, title_hint: Option<String>, base_dir: Option<&Path>) -> PlaylistEntry {
     if let Some(track_ref) = links::track_ref(line) {
-        return PlaylistEntry::DirectRef { track_ref, title_hint };
+        return PlaylistEntry::DirectRef {
+            track_ref,
+            title_hint,
+        };
     }
 
     if let Some(path) = file_url_path(line) {
@@ -227,16 +237,22 @@ pub(crate) fn is_explicit(line: &str) -> bool {
 }
 
 fn has_path_prefix(line: &str) -> bool {
-    ["/", "~/", "./", "../"].iter().any(|prefix| line.starts_with(prefix))
+    ["/", "~/", "./", "../"]
+        .iter()
+        .any(|prefix| line.starts_with(prefix))
 }
 
 /// Path of a `file://` URL, as written by many players.
 fn file_url_path(line: &str) -> Option<PathBuf> {
-    let scheme = line.get(..7).filter(|scheme| scheme.eq_ignore_ascii_case("file://"))?;
+    let scheme = line
+        .get(..7)
+        .filter(|scheme| scheme.eq_ignore_ascii_case("file://"))?;
     let rest = &line[scheme.len()..];
     let path = percent_decode(rest.strip_prefix("localhost").unwrap_or(rest));
     // "/C:/Music" is "C:/Music".
-    let drive = path.strip_prefix('/').filter(|path| path.as_bytes().get(1) == Some(&b':'));
+    let drive = path
+        .strip_prefix('/')
+        .filter(|path| path.as_bytes().get(1) == Some(&b':'));
     Some(PathBuf::from(drive.unwrap_or(&path)))
 }
 
@@ -480,9 +496,15 @@ https://soundcloud.com/artist/track?si=abc
 
     #[test]
     fn numbers_in_file_names_are_not_list_numbering() {
-        assert_eq!(local("01 - Intro.flac"), Path::new("/lists/01 - Intro.flac"));
+        assert_eq!(
+            local("01 - Intro.flac"),
+            Path::new("/lists/01 - Intro.flac")
+        );
         assert_eq!(local("02. Song.mp3"), Path::new("/lists/02. Song.mp3"));
-        assert_eq!(local("Album/03 - End.ogg"), Path::new("/lists/Album/03 - End.ogg"));
+        assert_eq!(
+            local("Album/03 - End.ogg"),
+            Path::new("/lists/Album/03 - End.ogg")
+        );
         // An explicit path after the numbering is still a numbered list.
         assert_eq!(local("1. /music/a.flac"), Path::new("/music/a.flac"));
         assert_eq!(local("- song.flac"), Path::new("/lists/song.flac"));
@@ -498,10 +520,19 @@ https://soundcloud.com/artist/track?si=abc
     #[test]
     fn file_urls_and_home_paths_are_local() {
         if cfg!(windows) {
-            assert_eq!(local("file:///C:/My%20Music/a.mp3"), Path::new("C:/My Music/a.mp3"));
+            assert_eq!(
+                local("file:///C:/My%20Music/a.mp3"),
+                Path::new("C:/My Music/a.mp3")
+            );
         } else {
-            assert_eq!(local("file:///music/My%20Song.mp3"), Path::new("/music/My Song.mp3"));
-            assert_eq!(local("file://localhost/a%C3%A8.mp3"), Path::new("/a\u{e8}.mp3"));
+            assert_eq!(
+                local("file:///music/My%20Song.mp3"),
+                Path::new("/music/My Song.mp3")
+            );
+            assert_eq!(
+                local("file://localhost/a%C3%A8.mp3"),
+                Path::new("/a\u{e8}.mp3")
+            );
         }
         let home = crate::config::home_dir().expect("home");
         assert_eq!(local("~/x.mp3"), home.join("x.mp3"));
@@ -509,10 +540,16 @@ https://soundcloud.com/artist/track?si=abc
 
     #[test]
     fn playlists_in_old_encodings_are_readable() {
-        assert_eq!(decode_text(b"Perch\xe9 Don\x92t.mp3".to_vec()), "Perch\u{e9} Don\u{2019}t.mp3");
+        assert_eq!(
+            decode_text(b"Perch\xe9 Don\x92t.mp3".to_vec()),
+            "Perch\u{e9} Don\u{2019}t.mp3"
+        );
         let text = "Mùm — Green\r\n";
         assert_eq!(decode_text(text.into()), text);
-        for (mark, to_bytes) in [([0xff, 0xfe], u16::to_le_bytes as fn(u16) -> [u8; 2]), ([0xfe, 0xff], u16::to_be_bytes)] {
+        for (mark, to_bytes) in [
+            ([0xff, 0xfe], u16::to_le_bytes as fn(u16) -> [u8; 2]),
+            ([0xfe, 0xff], u16::to_be_bytes),
+        ] {
             let mut bytes = mark.to_vec();
             bytes.extend(text.encode_utf16().flat_map(to_bytes));
             assert_eq!(decode_text(bytes), text);

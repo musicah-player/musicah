@@ -107,10 +107,7 @@ impl MeterState {
                 None => db,
             });
         } else {
-            self.peak_db = self
-                .peak_db
-                .map(|prev| prev - 2.5)
-                .filter(|&v| v > -58.0);
+            self.peak_db = self.peak_db.map(|prev| prev - 2.5).filter(|&v| v > -58.0);
         }
 
         self.tick = self.tick.wrapping_add(1);
@@ -269,14 +266,7 @@ pub fn draw(
             selected,
             existing_playlists,
         } => {
-            draw_playlist_picker(
-                frame,
-                state,
-                &track.title,
-                *selected,
-                existing_playlists,
-                t,
-            );
+            draw_playlist_picker(frame, state, &track.title, *selected, existing_playlists, t);
         }
         Overlay::TrackInfo {
             track,
@@ -479,13 +469,7 @@ fn draw_vrule(frame: &mut Frame<'_>, area: Rect) {
     frame.render_widget(Paragraph::new(lines), area);
 }
 
-fn draw_section_header(
-    frame: &mut Frame<'_>,
-    area: Rect,
-    left: &str,
-    right: &str,
-    active: bool,
-) {
+fn draw_section_header(frame: &mut Frame<'_>, area: Rect, left: &str, right: &str, active: bool) {
     if area.width == 0 || area.height == 0 {
         return;
     }
@@ -846,13 +830,7 @@ fn draw_now_playing(
     frame.render_widget(Paragraph::new(vec![row1, row2, row3]), area);
 }
 
-fn draw_main_list(
-    frame: &mut Frame<'_>,
-    area: Rect,
-    state: &AppState,
-    status: &Status,
-    t: &Text,
-) {
+fn draw_main_list(frame: &mut Frame<'_>, area: Rect, state: &AppState, status: &Status, t: &Text) {
     let active = state.pane == Pane::Main;
     let playing_ref = status.track.as_ref().map(|tr| &tr.track_ref);
 
@@ -947,13 +925,7 @@ fn draw_main_rows(
         }
         MainView::AlbumList { title, albums, .. } => {
             let right_hdr = format_view_meta_right(state, &albums.len().to_string(), false, t);
-            draw_section_header(
-                frame,
-                layout[0],
-                &title.to_uppercase(),
-                &right_hdr,
-                active,
-            );
+            draw_section_header(frame, layout[0], &title.to_uppercase(), &right_hdr, active);
 
             if albums.is_empty() {
                 draw_empty_message(frame, layout[1], &empty_view_message(state, t));
@@ -984,13 +956,7 @@ fn draw_main_rows(
         }
         MainView::ArtistList { title, artists, .. } => {
             let right_hdr = format_view_meta_right(state, &artists.len().to_string(), false, t);
-            draw_section_header(
-                frame,
-                layout[0],
-                &title.to_uppercase(),
-                &right_hdr,
-                active,
-            );
+            draw_section_header(frame, layout[0], &title.to_uppercase(), &right_hdr, active);
             if artists.is_empty() {
                 draw_empty_message(frame, layout[1], &empty_view_message(state, t));
                 return;
@@ -1444,7 +1410,9 @@ fn push_vu_segments(spans: &mut Vec<Span<'static>>, level: f32, width: usize) {
     let red_start = (width * 85) / 100;
 
     let green_n = filled.min(yellow_start);
-    let yellow_n = filled.saturating_sub(yellow_start).min(red_start.saturating_sub(yellow_start));
+    let yellow_n = filled
+        .saturating_sub(yellow_start)
+        .min(red_start.saturating_sub(yellow_start));
     let red_n = filled.saturating_sub(red_start);
     let empty_n = width.saturating_sub(filled);
 
@@ -1524,7 +1492,12 @@ fn draw_queue_pane(frame: &mut Frame<'_>, area: Rect, state: &AppState, t: &Text
         .split(area);
 
     let mut summary = state.queue.len().to_string();
-    let total: Duration = state.queue.items().iter().filter_map(|tr| tr.duration).sum();
+    let total: Duration = state
+        .queue
+        .items()
+        .iter()
+        .filter_map(|tr| tr.duration)
+        .sum();
     if !total.is_zero() && area.width >= 26 {
         summary.push_str(&format!(" · {}", format_mmss(total)));
     }
@@ -1729,24 +1702,19 @@ fn draw_confirm_delete_modal(frame: &mut Frame<'_>, name: &str, track_count: usi
             Span::styled(format!(" \"{name}\""), Style::default().fg(Color::Cyan)),
             Span::raw("?"),
         ]),
+        Line::styled(t.tracks(track_count), Style::default().fg(Color::DarkGray)),
+        Line::raw(""),
         Line::styled(
-            t.tracks(track_count),
+            t.modal_delete_playlist_hint,
             Style::default().fg(Color::DarkGray),
         ),
-        Line::raw(""),
-        Line::styled(t.modal_delete_playlist_hint, Style::default().fg(Color::DarkGray)),
     ];
     let widget =
         Paragraph::new(text).block(modal_block(format!(" {} ", t.modal_delete_playlist_title)));
     frame.render_widget(widget, area);
 }
 
-fn format_view_meta_right(
-    state: &AppState,
-    base: &str,
-    include_offline: bool,
-    t: &Text,
-) -> String {
+fn format_view_meta_right(state: &AppState, base: &str, include_offline: bool, t: &Text) -> String {
     let mut parts: Vec<String> = Vec::new();
     if let Some(spec) = state.current_sort()
         && spec.key != SortKey::Default
@@ -1763,7 +1731,11 @@ fn format_view_meta_right(
     }
     let filter = state.view_filter.trim();
     if !filter.is_empty() {
-        parts.push(format!("{}: \"{}\"", t.filter_label, truncate_chars(filter, 16)));
+        parts.push(format!(
+            "{}: \"{}\"",
+            t.filter_label,
+            truncate_chars(filter, 16)
+        ));
     }
     if !base.is_empty() {
         parts.push(base.to_string());
@@ -1804,14 +1776,16 @@ fn draw_playlist_picker(
     let track_title = truncate_chars(track_title, title_room);
 
     let list = List::new(items)
-        .block(modal_block(format!(
-            " {}{track_title}{} ",
-            t.modal_add_to_playlist_prefix, t.modal_add_to_playlist_suffix
-        ))
-        .title_bottom(Line::styled(
-            format!(" {} ", t.modal_picker_hint),
-            Style::default().fg(Color::DarkGray),
-        )))
+        .block(
+            modal_block(format!(
+                " {}{track_title}{} ",
+                t.modal_add_to_playlist_prefix, t.modal_add_to_playlist_suffix
+            ))
+            .title_bottom(Line::styled(
+                format!(" {} ", t.modal_picker_hint),
+                Style::default().fg(Color::DarkGray),
+            )),
+        )
         .highlight_style(
             Style::default()
                 .fg(Color::Cyan)
@@ -2172,13 +2146,7 @@ fn format_bytes(bytes: u64) -> String {
     }
 }
 
-fn draw_help_modal(
-    frame: &mut Frame<'_>,
-    state: &AppState,
-    filter: &str,
-    scroll: usize,
-    t: &Text,
-) {
+fn draw_help_modal(frame: &mut Frame<'_>, state: &AppState, filter: &str, scroll: usize, t: &Text) {
     let entries = AppState::filtered_help(state.language, filter, state.pane);
     let mut lines: Vec<Line<'_>> = Vec::with_capacity(entries.len() * 2);
     let mut section = None;
@@ -2271,12 +2239,20 @@ fn format_gain(status: &Status) -> String {
         "bit-transparent (0.0 dB)".to_string()
     } else {
         // Avoids printing "-0.0".
-        let gain = if status.gain_db == 0.0 { 0.0 } else { status.gain_db };
+        let gain = if status.gain_db == 0.0 {
+            0.0
+        } else {
+            status.gain_db
+        };
         format!("{gain:+.1} dB")
     }
 }
 
-fn progress_line_styled(position: Duration, duration: Option<Duration>, width: usize) -> Line<'static> {
+fn progress_line_styled(
+    position: Duration,
+    duration: Option<Duration>,
+    width: usize,
+) -> Line<'static> {
     let width = width.max(4);
     let ratio = match duration {
         Some(total) if !total.is_zero() => {
@@ -2491,9 +2467,14 @@ mod tests {
         if let Overlay::Search { mode, .. } = &mut state.overlay {
             *mode = SearchMode::YouTubeMusicArtists;
         }
-        terminal.draw(|f| draw(f, &state, &st, &meters, &mut covers)).unwrap();
+        terminal
+            .draw(|f| draw(f, &state, &st, &meters, &mut covers))
+            .unwrap();
         let text = buffer_text(&terminal);
-        assert!(text.contains("Artists"), "pill row shows the Artists source");
+        assert!(
+            text.contains("Artists"),
+            "pill row shows the Artists source"
+        );
         assert!(text.contains("YouTube Music · Artists"));
         state.overlay = Overlay::None;
 
@@ -2503,11 +2484,15 @@ mod tests {
             vec![sample_artist_page().artist],
         );
         state.pane = Pane::Main;
-        terminal.draw(|f| draw(f, &state, &st, &meters, &mut covers)).unwrap();
+        terminal
+            .draw(|f| draw(f, &state, &st, &meters, &mut covers))
+            .unwrap();
         assert!(buffer_text(&terminal).contains("3.1M monthly audience"));
 
         state.push_view(MainView::artist(sample_artist_page()));
-        terminal.draw(|f| draw(f, &state, &st, &meters, &mut covers)).unwrap();
+        terminal
+            .draw(|f| draw(f, &state, &st, &meters, &mut covers))
+            .unwrap();
         let text = buffer_text(&terminal);
         assert!(text.contains("TOP SONGS"));
         assert!(text.contains("Show all"));
@@ -2519,7 +2504,9 @@ mod tests {
             name: "Road Trip".into(),
             track_count: 12,
         };
-        terminal.draw(|f| draw(f, &state, &st, &meters, &mut covers)).unwrap();
+        terminal
+            .draw(|f| draw(f, &state, &st, &meters, &mut covers))
+            .unwrap();
         let text = buffer_text(&terminal);
         assert!(text.contains("Road Trip"));
         assert!(text.contains("12 tracks"));
@@ -2533,7 +2520,9 @@ mod tests {
         state.cycle_sort();
         state.toggle_offline_only();
         state.set_view_filter("change".into());
-        terminal.draw(|f| draw(f, &state, &st, &meters, &mut covers)).unwrap();
+        terminal
+            .draw(|f| draw(f, &state, &st, &meters, &mut covers))
+            .unwrap();
         let text = buffer_text(&terminal);
         assert!(text.contains("Title ↑"));
         assert!(text.contains("↓ offline"));
@@ -2553,7 +2542,9 @@ mod tests {
             },
         ] {
             state.overlay = overlay;
-            terminal.draw(|f| draw(f, &state, &st, &meters, &mut covers)).unwrap();
+            terminal
+                .draw(|f| draw(f, &state, &st, &meters, &mut covers))
+                .unwrap();
         }
     }
 
@@ -2602,7 +2593,15 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         let mut covers = CoverProtocols::default();
         terminal
-            .draw(|f| draw(f, state, &sample_status(), &MeterState::default(), &mut covers))
+            .draw(|f| {
+                draw(
+                    f,
+                    state,
+                    &sample_status(),
+                    &MeterState::default(),
+                    &mut covers,
+                )
+            })
             .unwrap();
         buffer_text(&terminal)
     }
@@ -2681,7 +2680,10 @@ mod tests {
     fn emoji_never_exceed_the_room_for_a_title() {
         let title = "I ❤️ you ❤️ a very long song title 👨‍👩‍👧 that does not fit in the column at all";
         for width in 0..60 {
-            assert!(text_width(&truncate_chars(title, width)) <= width, "{width}");
+            assert!(
+                text_width(&truncate_chars(title, width)) <= width,
+                "{width}"
+            );
         }
         let mut state = AppState::new(DefaultSearchSource::YouTubeMusic, Language::En);
         let mut track = TrackInfo::new(TrackRef::YouTube("a".into()), title);
@@ -2698,14 +2700,24 @@ mod tests {
     fn track_info_scrolls_to_its_last_line() {
         let prose = "The quick brown fox jumps over the lazy dog while international communication \
                      representatives continuously demonstrate extraordinary responsibilities. ";
-        let link = "Follow the artist here: https://www.example.com/some/really/long/path/index.html\n";
+        let link =
+            "Follow the artist here: https://www.example.com/some/really/long/path/index.html\n";
         for text in [prose.repeat(20), link.repeat(15)] {
             for (width, height) in [(80, 24), (120, 36), (160, 45)] {
                 let mut state = AppState::new(DefaultSearchSource::YouTubeMusic, Language::En);
                 state.open_track_info(TrackInfo::new(TrackRef::YouTube("a".into()), "T"), 0, false);
-                if let Overlay::TrackInfo { details, loading, scroll, .. } = &mut state.overlay {
+                if let Overlay::TrackInfo {
+                    details,
+                    loading,
+                    scroll,
+                    ..
+                } = &mut state.overlay
+                {
                     let description = Some(format!("{text}\nTHE-END"));
-                    *details = Some(Box::new(TrackDetails { description, ..Default::default() }));
+                    *details = Some(Box::new(TrackDetails {
+                        description,
+                        ..Default::default()
+                    }));
                     *loading = false;
                     *scroll = u16::MAX;
                 }

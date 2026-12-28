@@ -33,7 +33,11 @@ impl Error {
     pub fn is_retryable(&self) -> bool {
         !matches!(
             self,
-            Error::Output(_) | Error::NoYtDlp(_) | Error::AgeRestricted | Error::Protected | Error::Unavailable(_)
+            Error::Output(_)
+                | Error::NoYtDlp(_)
+                | Error::AgeRestricted
+                | Error::Protected
+                | Error::Unavailable(_)
         )
     }
 }

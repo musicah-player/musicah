@@ -132,7 +132,9 @@ impl Queue {
 
         if self.shuffle {
             let current_id = self.current.and_then(|index| self.ids.get(index).copied());
-            let resume_id = self.resume_at.and_then(|index| self.ids.get(index).copied());
+            let resume_id = self
+                .resume_at
+                .and_then(|index| self.ids.get(index).copied());
             self.items.clone_from(&self.original);
             self.ids.clone_from(&self.original_ids);
             self.current = current_id.and_then(|id| self.position_of(id));
@@ -176,7 +178,10 @@ impl Queue {
         }
         let start = (seed as usize) % tracks.len();
         self.set_tracks(tracks, start);
-        self.set_shuffle_with_seed(true, seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1));
+        self.set_shuffle_with_seed(
+            true,
+            seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1),
+        );
         self.current()
     }
 
@@ -445,7 +450,10 @@ impl Queue {
         let mut sorted = original_order.clone();
         sorted.sort_unstable();
         if shuffle && sorted.iter().copied().eq(0..self.items.len()) {
-            self.original = original_order.iter().map(|&i| self.items[i].clone()).collect();
+            self.original = original_order
+                .iter()
+                .map(|&i| self.items[i].clone())
+                .collect();
             self.original_ids = original_order.iter().map(|&i| self.ids[i]).collect();
         }
         self.shuffle = shuffle;
@@ -897,7 +905,11 @@ mod tests {
 
     /// Plays the queue to its end and returns the titles in playback order.
     fn play_through(queue: &mut Queue) -> Vec<String> {
-        let mut played: Vec<String> = queue.current().map(|t| t.title.clone()).into_iter().collect();
+        let mut played: Vec<String> = queue
+            .current()
+            .map(|t| t.title.clone())
+            .into_iter()
+            .collect();
         while let Some(next) = queue.advance_auto() {
             played.push(next.title.clone());
         }

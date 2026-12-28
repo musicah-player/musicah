@@ -166,7 +166,9 @@ impl Library {
     ///
     /// `untagged` tracks are named after the file.
     pub fn record_scan(&self, tracks: &[TrackInfo], untagged: &HashSet<TrackRef>) -> Result<()> {
-        let sql = format!("SELECT {TRACK_COLUMNS}, t.missing FROM tracks t WHERE t.source_kind = 'local'");
+        let sql = format!(
+            "SELECT {TRACK_COLUMNS}, t.missing FROM tracks t WHERE t.source_kind = 'local'"
+        );
         let mut stmt = self.conn.prepare(&sql)?;
         let mut stored = stmt
             .query_map([], |row| Ok((row_to_track(row)?, row.get(16)?)))?
@@ -177,7 +179,9 @@ impl Library {
         for track in tracks {
             let has_title = !untagged.contains(&track.track_ref);
             let known = stored.remove(&track.track_ref);
-            if !known.is_some_and(|(known, missing)| !missing && is_up_to_date(&known.info, track, has_title)) {
+            if !known.is_some_and(|(known, missing)| {
+                !missing && is_up_to_date(&known.info, track, has_title)
+            }) {
                 changed.push((track, has_title));
             }
         }
@@ -202,7 +206,10 @@ impl Library {
         }
         let tx = begin_write(&self.conn)?;
         for (id, missing) in moved {
-            tx.execute("UPDATE tracks SET missing = ?1 WHERE id = ?2", params![missing, id])?;
+            tx.execute(
+                "UPDATE tracks SET missing = ?1 WHERE id = ?2",
+                params![missing, id],
+            )?;
         }
         tx.commit()?;
         Ok(())
@@ -210,7 +217,11 @@ impl Library {
 
     /// Register a locally downloaded file and link it to its online origin
     /// (`origin_kind` / `origin_ref`, schema v2).
-    pub fn upsert_downloaded_track(&self, local_info: &TrackInfo, origin: &TrackRef) -> Result<i64> {
+    pub fn upsert_downloaded_track(
+        &self,
+        local_info: &TrackInfo,
+        origin: &TrackRef,
+    ) -> Result<i64> {
         let mut info = local_info.clone();
         if info.gain.origin == GainOrigin::Unknown
             && let Ok(Some(origin_row)) = self.get_track(origin)
@@ -690,7 +701,9 @@ impl Library {
              FROM albums WHERE saved <> 0 \
              ORDER BY COALESCE(year, 0) ASC, title COLLATE NOCASE ASC, id ASC",
         )?;
-        let mut albums = stmt.query_map([], row_to_album)?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut albums = stmt
+            .query_map([], row_to_album)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
         albums.retain(|album| is_artist(album.artist.as_deref(), artist));
         Ok(albums)
     }
@@ -786,7 +799,12 @@ impl Library {
 
     /// Put back a removed entry where it was, or at the end if the playlist is
     /// shorter now.
-    pub fn restore_playlist_entry(&self, playlist_id: i64, position: usize, info: &TrackInfo) -> Result<()> {
+    pub fn restore_playlist_entry(
+        &self,
+        playlist_id: i64,
+        position: usize,
+        info: &TrackInfo,
+    ) -> Result<()> {
         let tx = begin_write(&self.conn)?;
         let last = append_entry(&tx, playlist_id, info)?;
         if let Ok(position) = i64::try_from(position)
@@ -879,12 +897,7 @@ impl Library {
 
     /// Move a playlist entry from 0-based `from` to 0-based `to`, shifting the
     /// entries in between while keeping positions contiguous.
-    pub fn move_playlist_position(
-        &self,
-        playlist_id: i64,
-        from: usize,
-        to: usize,
-    ) -> Result<bool> {
+    pub fn move_playlist_position(&self, playlist_id: i64, from: usize, to: usize) -> Result<bool> {
         if from == to {
             return Ok(false);
         }
@@ -930,7 +943,10 @@ impl Library {
 /// Starts a transaction that will write. Taking the lock at once means waiting
 /// for the others, while a reader that becomes a writer just fails.
 fn begin_write(conn: &Connection) -> Result<Transaction<'_>> {
-    Ok(Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?)
+    Ok(Transaction::new_unchecked(
+        conn,
+        TransactionBehavior::Immediate,
+    )?)
 }
 
 /// Adds a track at the end of a playlist and returns its position.
@@ -1022,7 +1038,10 @@ fn migrate(conn: &Connection) -> Result<()> {
     if version < SCHEMA_VERSION {
         let tx = begin_write(conn)?;
         if !table_has_column(&tx, "tracks", "missing")? {
-            tx.execute("ALTER TABLE tracks ADD COLUMN missing INTEGER NOT NULL DEFAULT 0", [])?;
+            tx.execute(
+                "ALTER TABLE tracks ADD COLUMN missing INTEGER NOT NULL DEFAULT 0",
+                [],
+            )?;
         }
         // No query could use them.
         tx.execute_batch(
@@ -1063,10 +1082,16 @@ fn unify_soundcloud_refs(conn: &Connection) -> Result<()> {
             .map(|(id, new, _)| (id, new))
             .collect())
     };
-    for (id, url) in respelled("SELECT id, origin_ref FROM tracks WHERE origin_kind = 'soundcloud'")? {
-        conn.execute("UPDATE tracks SET origin_ref = ?1 WHERE id = ?2", params![url, id])?;
+    for (id, url) in
+        respelled("SELECT id, origin_ref FROM tracks WHERE origin_kind = 'soundcloud'")?
+    {
+        conn.execute(
+            "UPDATE tracks SET origin_ref = ?1 WHERE id = ?2",
+            params![url, id],
+        )?;
     }
-    for (id, url) in respelled("SELECT id, ref_value FROM tracks WHERE source_kind = 'soundcloud'")? {
+    for (id, url) in respelled("SELECT id, ref_value FROM tracks WHERE source_kind = 'soundcloud'")?
+    {
         let twin: Option<i64> = conn
             .query_row(
                 "SELECT id FROM tracks WHERE source_kind = 'soundcloud' AND ref_value = ?1",
@@ -1075,7 +1100,10 @@ fn unify_soundcloud_refs(conn: &Connection) -> Result<()> {
             )
             .optional()?;
         let Some(twin) = twin else {
-            conn.execute("UPDATE tracks SET ref_value = ?1 WHERE id = ?2", params![url, id])?;
+            conn.execute(
+                "UPDATE tracks SET ref_value = ?1 WHERE id = ?2",
+                params![url, id],
+            )?;
             continue;
         };
         for table in ["playlist_tracks", "album_tracks"] {
@@ -1397,12 +1425,22 @@ mod tests {
         let sparse = TrackInfo::new(reference.clone(), "Change (In The House Of Flies)");
         library.upsert_track(&sparse).expect("upsert from search");
 
-        let stored = library.get_track(&reference).expect("read").expect("exists").info;
-        assert_eq!(stored.title, "Change (In The House Of Flies)", "title follows the latest source");
+        let stored = library
+            .get_track(&reference)
+            .expect("read")
+            .expect("exists")
+            .info;
+        assert_eq!(
+            stored.title, "Change (In The House Of Flies)",
+            "title follows the latest source"
+        );
         assert_eq!(stored.artist.as_deref(), Some("Deftones"));
         assert_eq!(stored.album.as_deref(), Some("White Pony"));
         assert_eq!(stored.track_number, Some(3));
-        assert_eq!(stored.cover.as_deref(), Some("https://i.ytimg.com/cover.jpg"));
+        assert_eq!(
+            stored.cover.as_deref(),
+            Some("https://i.ytimg.com/cover.jpg")
+        );
     }
 
     #[test]
@@ -1461,7 +1499,11 @@ mod tests {
         }
 
         let reference = references[1].clone();
-        assert!(library.toggle_favorite(&track(reference.clone(), "Second")).expect("favorite"));
+        assert!(
+            library
+                .toggle_favorite(&track(reference.clone(), "Second"))
+                .expect("favorite")
+        );
         library.record_play(&reference).expect("play");
         library.record_play(&reference).expect("play");
         let gain = GainInfo {
@@ -1521,12 +1563,13 @@ mod tests {
         let library = Library::open_in_memory().expect("open");
         assert_eq!(library.stats().expect("stats"), LibraryStats::default());
 
-        let mut plays = [("a", "Mina", 2), ("b", "mina ", 1), ("c", "Lucio", 2)].map(|(id, artist, plays)| {
-            let mut info = TrackInfo::new(TrackRef::YouTube(id.into()), format!("Song {id}"));
-            info.artist = Some(artist.into());
-            info.duration = Some(Duration::from_secs(60));
-            (info, plays)
-        });
+        let mut plays =
+            [("a", "Mina", 2), ("b", "mina ", 1), ("c", "Lucio", 2)].map(|(id, artist, plays)| {
+                let mut info = TrackInfo::new(TrackRef::YouTube(id.into()), format!("Song {id}"));
+                info.artist = Some(artist.into());
+                info.duration = Some(Duration::from_secs(60));
+                (info, plays)
+            });
         plays[2].0.duration = None;
         for (info, plays) in &plays {
             library.upsert_track(info).expect("upsert");
@@ -1538,7 +1581,10 @@ mod tests {
         library.create_playlist("Mix").expect("playlist");
 
         let stats = library.stats().expect("stats");
-        assert_eq!((stats.favorites, stats.playlists, stats.albums, stats.plays), (1, 1, 0, 5));
+        assert_eq!(
+            (stats.favorites, stats.playlists, stats.albums, stats.plays),
+            (1, 1, 0, 5)
+        );
         assert_eq!(stats.listened, Duration::from_secs(180));
         // Same artist written in two ways.
         assert_eq!(stats.top_artist.map(|(_, plays)| plays), Some(3));
@@ -1681,7 +1727,11 @@ mod tests {
         assert!(entries[0].1.favorited_at.is_some());
         assert!(entries[1].1.favorited_at.is_none());
 
-        assert!(library.remove_playlist_entry(id, 0, &a.track_ref).expect("remove"));
+        assert!(
+            library
+                .remove_playlist_entry(id, 0, &a.track_ref)
+                .expect("remove")
+        );
         let positions: Vec<usize> = library
             .list_playlist_entries(id)
             .expect("entries")
@@ -1953,7 +2003,10 @@ mod tests {
             "Deftones - Change [hzRltUL5]",
         );
         library
-            .record_scan(std::slice::from_ref(&fallback), &HashSet::from([fallback.track_ref.clone()]))
+            .record_scan(
+                std::slice::from_ref(&fallback),
+                &HashSet::from([fallback.track_ref.clone()]),
+            )
             .expect("rescan untagged");
         let after_scan = library
             .get_track(&TrackRef::Local(audio_file.clone()))
@@ -1970,7 +2023,12 @@ mod tests {
                 .expect("find after delete"),
             None
         );
-        assert!(library.downloaded_refs().expect("refs after delete").is_empty());
+        assert!(
+            library
+                .downloaded_refs()
+                .expect("refs after delete")
+                .is_empty()
+        );
     }
 
     #[test]
@@ -1997,7 +2055,11 @@ mod tests {
                 .expect("missing")
         );
 
-        assert!(library.move_playlist_position(pid, 1, 3).expect("move down"));
+        assert!(
+            library
+                .move_playlist_position(pid, 1, 3)
+                .expect("move down")
+        );
         assert_eq!(
             titles(&library.list_playlist_tracks(pid).expect("list")),
             ["Zero", "Two", "Three", "One"]
@@ -2026,7 +2088,10 @@ mod tests {
         tr2.artist = Some("deftones".into());
         tr2.album = Some("White Pony".into());
 
-        let mut tr3 = track(TrackRef::Local(PathBuf::from("/music/a.flac")), "Karma Police");
+        let mut tr3 = track(
+            TrackRef::Local(PathBuf::from("/music/a.flac")),
+            "Karma Police",
+        );
         tr3.artist = Some("Radiohead".into());
         tr3.album = Some("OK Computer".into());
 
@@ -2069,9 +2134,13 @@ mod tests {
         assert_eq!(artists[1].track_count, 1);
         assert_eq!(artists[1].album_count, 0);
 
-        let deftones_tracks = library.list_tracks_by_artist("DEFTONES").expect("by artist");
+        let deftones_tracks = library
+            .list_tracks_by_artist("DEFTONES")
+            .expect("by artist");
         assert_eq!(deftones_tracks.len(), 2);
-        let deftones_albums = library.list_albums_by_artist("deftones").expect("albums by artist");
+        let deftones_albums = library
+            .list_albums_by_artist("deftones")
+            .expect("albums by artist");
         assert_eq!(deftones_albums.len(), 1);
     }
 
@@ -2084,7 +2153,10 @@ mod tests {
             .expect("upsert");
         let id = library.create_playlist("Imported").expect("create");
         library
-            .add_track_to_playlist(id, &TrackInfo::new(track_ref.clone(), "YouTube dQw4w9WgXcQ"))
+            .add_track_to_playlist(
+                id,
+                &TrackInfo::new(track_ref.clone(), "YouTube dQw4w9WgXcQ"),
+            )
             .expect("add");
         let stored = library.get_track(&track_ref).expect("get").expect("track");
         assert_eq!(stored.info.title, "Real title");
@@ -2132,16 +2204,28 @@ mod tests {
             cover: None,
             saved,
         };
-        library.upsert_album(&album("seen", false), &[song("seen")]).unwrap();
-        library.upsert_album(&album("saved", true), &[song("saved")]).unwrap();
+        library
+            .upsert_album(&album("seen", false), &[song("seen")])
+            .unwrap();
+        library
+            .upsert_album(&album("saved", true), &[song("saved")])
+            .unwrap();
         library.toggle_favorite(&song("favorite")).unwrap();
         library.upsert_track(&song("played")).unwrap();
         library.record_play(&youtube("played")).unwrap();
-        library.import_playlist("Mix", &[song("listed")], &HashSet::new()).unwrap();
+        library
+            .import_playlist("Mix", &[song("listed")], &HashSet::new())
+            .unwrap();
 
         let found = library.search_tracks("song", 10).unwrap();
-        let titles: Vec<&str> = found.iter().map(|track| track.info.title.as_str()).collect();
-        assert_eq!(titles, ["Song favorite", "Song listed", "Song played", "Song saved"]);
+        let titles: Vec<&str> = found
+            .iter()
+            .map(|track| track.info.title.as_str())
+            .collect();
+        assert_eq!(
+            titles,
+            ["Song favorite", "Song listed", "Song played", "Song saved"]
+        );
     }
 
     #[test]
@@ -2162,7 +2246,9 @@ mod tests {
         let file = dir.0.join("song.flac");
         fs::write(&file, b"audio").unwrap();
         let song = track(TrackRef::Local(file.clone()), "Song");
-        library.record_scan(std::slice::from_ref(&song), &HashSet::new()).unwrap();
+        library
+            .record_scan(std::slice::from_ref(&song), &HashSet::new())
+            .unwrap();
         fs::remove_file(&file).unwrap();
         library.record_scan(&[], &HashSet::new()).unwrap();
         library.toggle_favorite(&song).unwrap();
@@ -2176,12 +2262,23 @@ mod tests {
     fn a_scan_writes_only_what_changed() {
         let library = Library::open_in_memory().unwrap();
         let updated_at = || -> i64 {
-            library.conn.query_row("SELECT updated_at FROM tracks", [], |row| row.get(0)).unwrap()
+            library
+                .conn
+                .query_row("SELECT updated_at FROM tracks", [], |row| row.get(0))
+                .unwrap()
         };
         let mut song = track(TrackRef::Local("/music/song.flac".into()), "Song");
-        song.gain = GainInfo { track_lufs: Some(-9.3), track_peak: Some(0.97), origin: GainOrigin::ReplayGain };
+        song.gain = GainInfo {
+            track_lufs: Some(-9.3),
+            track_peak: Some(0.97),
+            origin: GainOrigin::ReplayGain,
+        };
         song.duration = Some(Duration::from_millis(1234));
-        let scan = |song: &TrackInfo| library.record_scan(std::slice::from_ref(song), &HashSet::new()).unwrap();
+        let scan = |song: &TrackInfo| {
+            library
+                .record_scan(std::slice::from_ref(song), &HashSet::new())
+                .unwrap()
+        };
         scan(&song);
         let first = updated_at();
         scan(&song);
@@ -2201,20 +2298,35 @@ mod tests {
             library.add_track_to_playlist(id, song).unwrap();
         }
         let other = Connection::open(dir.db_path()).unwrap();
-        other.execute_batch("BEGIN IMMEDIATE; UPDATE tracks SET missing = 0;").unwrap();
+        other
+            .execute_batch("BEGIN IMMEDIATE; UPDATE tracks SET missing = 0;")
+            .unwrap();
         let writer = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(200));
             other.execute_batch("COMMIT").unwrap();
         });
         assert!(library.move_playlist_position(id, 0, 2).unwrap());
         writer.join().unwrap();
-        assert_eq!(titles(&library.list_playlist_tracks(id).unwrap()), ["b", "c", "a"]);
+        assert_eq!(
+            titles(&library.list_playlist_tracks(id).unwrap()),
+            ["b", "c", "a"]
+        );
 
-        assert!(library.remove_playlist_entry(id, 0, &songs[1].track_ref).unwrap());
+        assert!(
+            library
+                .remove_playlist_entry(id, 0, &songs[1].track_ref)
+                .unwrap()
+        );
         library.restore_playlist_entry(id, 0, &songs[1]).unwrap();
-        assert_eq!(titles(&library.list_playlist_tracks(id).unwrap()), ["b", "c", "a"]);
+        assert_eq!(
+            titles(&library.list_playlist_tracks(id).unwrap()),
+            ["b", "c", "a"]
+        );
         library.restore_playlist_entry(id, 9, &songs[1]).unwrap();
-        assert_eq!(titles(&library.list_playlist_tracks(id).unwrap()), ["b", "c", "a", "b"]);
+        assert_eq!(
+            titles(&library.list_playlist_tracks(id).unwrap()),
+            ["b", "c", "a", "b"]
+        );
     }
 
     #[test]
@@ -2228,14 +2340,18 @@ mod tests {
             let typed = old("http://www.soundcloud.com/artist/track/");
             library.toggle_favorite(&typed).unwrap();
             library.record_play(&typed.track_ref).unwrap();
-            library.toggle_favorite(&old("https://m.soundcloud.com/artist/other?si=x")).unwrap();
+            library
+                .toggle_favorite(&old("https://m.soundcloud.com/artist/other?si=x"))
+                .unwrap();
             library.upsert_track(&track(page.clone(), "Song")).unwrap();
             library.record_play(&page).unwrap();
             let id = library.create_playlist("Mix").unwrap();
             library.add_track_to_playlist(id, &typed).unwrap();
             let file = dir.0.join("song.flac");
             fs::write(&file, b"audio").unwrap();
-            library.upsert_downloaded_track(&track(TrackRef::Local(file), "Song"), &typed.track_ref).unwrap();
+            library
+                .upsert_downloaded_track(&track(TrackRef::Local(file), "Song"), &typed.track_ref)
+                .unwrap();
             library.conn.pragma_update(None, "user_version", 2).unwrap();
         }
         let library = Library::open(&dir.db_path()).unwrap();
@@ -2246,6 +2362,9 @@ mod tests {
         assert!(library.get_track(&other).unwrap().unwrap().favorite);
         assert!(library.find_downloaded_path(&page).unwrap().is_some());
         let id = library.list_playlists().unwrap()[0].id;
-        assert_eq!(library.list_playlist_tracks(id).unwrap()[0].info.track_ref, page);
+        assert_eq!(
+            library.list_playlist_tracks(id).unwrap()[0].info.track_ref,
+            page
+        );
     }
 }

@@ -49,7 +49,11 @@ impl Controls {
 
     /// Sets the linear volume, clamped to `0.0..=1.0`.
     pub fn set_volume(&self, volume: f32) {
-        let v = if volume.is_finite() { volume.clamp(0.0, 1.0) } else { 1.0 };
+        let v = if volume.is_finite() {
+            volume.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
         self.volume.store(v.to_bits(), Ordering::Relaxed);
     }
 
@@ -71,7 +75,8 @@ impl Controls {
 
     fn set_meters(&self, left_rms: f32, right_rms: f32, peak: f32) {
         self.meter_left.store(left_rms.to_bits(), Ordering::Relaxed);
-        self.meter_right.store(right_rms.to_bits(), Ordering::Relaxed);
+        self.meter_right
+            .store(right_rms.to_bits(), Ordering::Relaxed);
         self.meter_peak.store(peak.to_bits(), Ordering::Relaxed);
     }
 }
@@ -92,7 +97,13 @@ impl Renderer {
         let channels = reader.channels();
         let step = 1.0 / (RAMP_SECONDS * sample_rate as f32).max(1.0);
         // Start silent so the first samples fade in.
-        Renderer { reader, controls, channels, gain: 0.0, step }
+        Renderer {
+            reader,
+            controls,
+            channels,
+            gain: 0.0,
+            step,
+        }
     }
 
     /// Fills `out` (interleaved, whole frames). Returns the number of frames
@@ -119,7 +130,10 @@ impl Renderer {
         self.publish_meters(&out[..n]);
 
         if n < out.len() && was_primed && !paused && !self.reader.shared().end_of_input() {
-            self.reader.shared().underruns.fetch_add(1, Ordering::Relaxed);
+            self.reader
+                .shared()
+                .underruns
+                .fetch_add(1, Ordering::Relaxed);
         }
         n / self.channels
     }
@@ -204,10 +218,20 @@ mod tests {
 
     const RATE: u32 = 1000; // 10 ms ramp = 10 frames
 
-    fn setup() -> (super::super::ring::SampleWriter, Renderer, Arc<super::super::ring::RingShared>, Arc<Controls>) {
+    fn setup() -> (
+        super::super::ring::SampleWriter,
+        Renderer,
+        Arc<super::super::ring::RingShared>,
+        Arc<Controls>,
+    ) {
         let (w, r, shared) = ring(64, 1);
         let controls = Arc::new(Controls::default());
-        (w, Renderer::new(r, controls.clone(), RATE), shared, controls)
+        (
+            w,
+            Renderer::new(r, controls.clone(), RATE),
+            shared,
+            controls,
+        )
     }
 
     #[test]

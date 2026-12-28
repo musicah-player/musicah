@@ -62,12 +62,26 @@ impl RingShared {
 }
 
 /// Creates a ring holding `capacity_frames` frames of `channels` samples.
-pub fn ring(capacity_frames: usize, channels: usize) -> (SampleWriter, SampleReader, Arc<RingShared>) {
+pub fn ring(
+    capacity_frames: usize,
+    channels: usize,
+) -> (SampleWriter, SampleReader, Arc<RingShared>) {
     assert!(channels > 0 && capacity_frames > 0);
     let (producer, consumer) = rtrb::RingBuffer::new(capacity_frames * channels);
     let shared = Arc::new(RingShared::default());
-    let writer = SampleWriter { producer, shared: shared.clone(), channels, written: 0 };
-    let reader = SampleReader { consumer, shared: shared.clone(), channels, read: 0, primed: false };
+    let writer = SampleWriter {
+        producer,
+        shared: shared.clone(),
+        channels,
+        written: 0,
+    };
+    let reader = SampleReader {
+        consumer,
+        shared: shared.clone(),
+        channels,
+        read: 0,
+        primed: false,
+    };
     (writer, reader, shared)
 }
 
@@ -92,7 +106,9 @@ impl SampleWriter {
         let written = chunk.fill_from_iter(samples[..n].iter().copied());
         debug_assert_eq!(written, n);
         self.written += n as u64;
-        self.shared.written_total.store(self.written, Ordering::Release);
+        self.shared
+            .written_total
+            .store(self.written, Ordering::Release);
         n
     }
 
@@ -100,7 +116,9 @@ impl SampleWriter {
     /// first sample that will be played after the flush.
     pub fn flush(&mut self) -> u64 {
         self.shared.end_of_input.store(false, Ordering::Release);
-        self.shared.discard_until.store(self.written, Ordering::Release);
+        self.shared
+            .discard_until
+            .store(self.written, Ordering::Release);
         self.written
     }
 

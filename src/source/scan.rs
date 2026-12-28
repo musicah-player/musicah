@@ -14,8 +14,7 @@ use super::tags::read_local_detailed;
 
 /// Extensions of audio files understood by the local source.
 const SUPPORTED_EXTENSIONS: [&str; 13] = [
-    "flac", "alac", "mp3", "m4a", "aac", "opus", "ogg", "oga", "wav", "aiff", "aif", "webm",
-    "mka",
+    "flac", "alac", "mp3", "m4a", "aac", "opus", "ogg", "oga", "wav", "aiff", "aif", "webm", "mka",
 ];
 
 /// Non-fatal failure encountered while scanning a single path.
@@ -214,7 +213,9 @@ mod tests {
 
     #[test]
     fn supported_extensions_are_recognized() {
-        for extension in ["flac", "FLAC", "mp3", "opus", "m4a", "wav", "webm", "WEBM", "mka"] {
+        for extension in [
+            "flac", "FLAC", "mp3", "opus", "m4a", "wav", "webm", "WEBM", "mka",
+        ] {
             let path = PathBuf::from(format!("track.{extension}"));
             assert!(
                 is_supported_audio(&path),

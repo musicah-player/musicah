@@ -21,9 +21,11 @@ use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use ratatui_image::picker::Picker;
 
-use crate::config::{Config, SessionState, default_config_path, default_data_dir, default_tools_dir};
-use crate::covers::{CoverKey, CoverLoader, CoverSlot};
 use crate::Error;
+use crate::config::{
+    Config, SessionState, default_config_path, default_data_dir, default_tools_dir,
+};
+use crate::covers::{CoverKey, CoverLoader, CoverSlot};
 use crate::engine::output::CpalOutput;
 use crate::engine::{Command, Engine, Event, PlaybackState};
 use crate::i18n;
@@ -31,9 +33,7 @@ use crate::library::Library;
 use crate::logging::{self, Level};
 use crate::mpris::{MprisAction, MprisHandle, MprisSnapshot};
 use crate::queue::{Queue, RepeatMode};
-use crate::source::ytdlp::{
-    stream_retry_backoff, use_fallback_format_for_attempt,
-};
+use crate::source::ytdlp::{stream_retry_backoff, use_fallback_format_for_attempt};
 use crate::tools::{self, ToolEvent};
 use crate::types::{TrackInfo, TrackRef};
 
@@ -41,14 +41,13 @@ use downloader::{DownloadEvent, Downloader};
 use keys::{KeyCtx, handle_key};
 use resume::QueueSaver;
 use state::{
-    ActivityKind,     AlbumListKind, AlbumSummary, AppState, ArtistListKind, ArtistSection, MainView, Overlay, Pane,
-    PreviewTarget, SearchMode, TrackListKind, TrackRow,
-};
-use views::{
-    refresh_library_views, refresh_local_files_view, reload_downloaded_refs,
-    reload_playlists,
+    ActivityKind, AlbumListKind, AlbumSummary, AppState, ArtistListKind, ArtistSection, MainView,
+    Overlay, Pane, PreviewTarget, SearchMode, TrackListKind, TrackRow,
 };
 use ui::{CoverProtocols, MeterState};
+use views::{
+    refresh_library_views, refresh_local_files_view, reload_downloaded_refs, reload_playlists,
+};
 use worker::{ArtistMore, Job, JobResult, NotFoundKind, Reply, Worker};
 
 const ACTIVE_TICK_RATE: Duration = Duration::from_millis(50);
@@ -219,7 +218,11 @@ impl PlayControl {
     /// Whether the track that just ended is the last of many broken ones. With
     /// repeat on they would follow each other forever.
     fn nothing_plays(&mut self) -> bool {
-        self.broken_in_a_row = if std::mem::take(&mut self.broken) { self.broken_in_a_row + 1 } else { 0 };
+        self.broken_in_a_row = if std::mem::take(&mut self.broken) {
+            self.broken_in_a_row + 1
+        } else {
+            0
+        };
         let nothing_plays = self.broken_in_a_row >= MAX_SKIPPED_FAILURES;
         if nothing_plays {
             self.broken_in_a_row = 0;
@@ -315,7 +318,10 @@ fn is_retryable_online_track(track: &TrackInfo, local_override: Option<&std::pat
     if local_override.is_some_and(std::path::Path::is_file) {
         return false;
     }
-    matches!(track.track_ref, TrackRef::YouTube(_) | TrackRef::SoundCloud(_))
+    matches!(
+        track.track_ref,
+        TrackRef::YouTube(_) | TrackRef::SoundCloud(_)
+    )
 }
 
 /// Runs the terminal interface until the user quits.
@@ -342,7 +348,9 @@ pub fn run() -> ExitCode {
     let mut session_language_override = session.as_ref().and_then(|s| s.language);
     let initial_language = session_language_override.unwrap_or(config.language);
 
-    let (engine, events) = Engine::spawn(Box::new(CpalOutput::on_device(config.audio_device.as_deref())));
+    let (engine, events) = Engine::spawn(Box::new(CpalOutput::on_device(
+        config.audio_device.as_deref(),
+    )));
     engine.send(Command::SetVolume(initial_volume));
     engine.send(Command::SetNormalization(config.normalization));
 
@@ -513,7 +521,9 @@ pub fn run() -> ExitCode {
                         set_toast(&mut state, &mut toast_until, msg);
                     }
                 }
-                Event::SeekFailed(message) => logging::warn("engine", &format!("seek failed: {message}")),
+                Event::SeekFailed(message) => {
+                    logging::warn("engine", &format!("seek failed: {message}"))
+                }
                 Event::Seeked(_) | Event::Stopped => {}
             }
         }
@@ -528,7 +538,10 @@ pub fn run() -> ExitCode {
             // For library changes: whether to show them right away.
             let awaited = finished == Some(ActivityKind::Library);
             match result {
-                JobResult::Resolved { generation, request } => {
+                JobResult::Resolved {
+                    generation,
+                    request,
+                } => {
                     if play_ctrl.on_resolved(generation) {
                         active_ref = Some(request.info.track_ref.clone());
                         // A resumed track stays silent until it is at its position.
@@ -756,7 +769,12 @@ pub fn run() -> ExitCode {
                     }
                     set_toast(&mut state, &mut toast_until, msg);
                 }
-                JobResult::PlaylistImported { id, name, tracks, skipped } => {
+                JobResult::PlaylistImported {
+                    id,
+                    name,
+                    tracks,
+                    skipped,
+                } => {
                     reload_playlists(&library, &mut state);
                     let playlist = state.playlists.iter().find(|p| p.id == id).cloned();
                     if awaited && let Some(playlist) = playlist {
@@ -860,7 +878,12 @@ pub fn run() -> ExitCode {
                 ToolEvent::InstallFailed(reason) => format!("{}: {reason}", t.tools_failed),
                 ToolEvent::RolledBack(version) => format!("{} {version}", t.tools_rolled_back),
             };
-            set_toast_for(&mut state, &mut toast_until, message, FAILURE_TOAST_DURATION);
+            set_toast_for(
+                &mut state,
+                &mut toast_until,
+                message,
+                FAILURE_TOAST_DURATION,
+            );
         }
 
         // 2b. Drain loaded cover art for all three slots.
@@ -971,7 +994,10 @@ pub fn run() -> ExitCode {
 
         // 3. Publish MPRIS state, update live meters, sync preview cover, and draw frame.
         let mut status = engine.status();
-        state.starting = play_ctrl.pending.as_ref().map(|p| Box::new(p.track.clone()));
+        state.starting = play_ctrl
+            .pending
+            .as_ref()
+            .map(|p| Box::new(p.track.clone()));
         let shape = (state.queue.len(), state.queue.current_index());
         if shape != saved_shape
             || (status.state == PlaybackState::Playing
@@ -1190,7 +1216,11 @@ fn save_queue(
 /// `dir` with the home directory shortened to `~`.
 fn display_dir(dir: &std::path::Path) -> String {
     crate::config::home_dir()
-        .and_then(|home| dir.strip_prefix(home).ok().map(|rest| format!("~/{}", rest.display())))
+        .and_then(|home| {
+            dir.strip_prefix(home)
+                .ok()
+                .map(|rest| format!("~/{}", rest.display()))
+        })
         .unwrap_or_else(|| dir.display().to_string())
 }
 
@@ -1369,7 +1399,9 @@ struct TerminalGuard {
 impl TerminalGuard {
     fn enter() -> io::Result<Self> {
         // First of all the guard, so that a failure below is undone too.
-        let mut guard = Self { terminal: Terminal::new(CrosstermBackend::new(io::stdout()))? };
+        let mut guard = Self {
+            terminal: Terminal::new(CrosstermBackend::new(io::stdout()))?,
+        };
         terminal::enable_raw_mode()?;
         execute!(guard.terminal.backend_mut(), EnterAlternateScreen)?;
         Ok(guard)
@@ -1405,7 +1437,14 @@ mod tests {
         let failure = ctrl.on_load_failed(generation, Error::StreamExpired, now);
         assert!(matches!(
             failure,
-            Some((_, FailureOutcome::ScheduledRetry { attempt: 2, max_attempts: 5, .. }))
+            Some((
+                _,
+                FailureOutcome::ScheduledRetry {
+                    attempt: 2,
+                    max_attempts: 5,
+                    ..
+                }
+            ))
         ));
 
         // Before backoff elapses, no retry is dispatched yet.
@@ -1427,11 +1466,19 @@ mod tests {
 
         // Attempt 2: yt-dlp resolve itself fails -> schedules attempt 3.
         let (_, outcome) = ctrl
-            .on_resolve_error(generation, Error::Offline("yt-dlp timed out".into()), now + Duration::from_secs(1))
+            .on_resolve_error(
+                generation,
+                Error::Offline("yt-dlp timed out".into()),
+                now + Duration::from_secs(1),
+            )
             .expect("matching generation");
         assert!(matches!(
             outcome,
-            FailureOutcome::ScheduledRetry { attempt: 3, max_attempts: 5, .. }
+            FailureOutcome::ScheduledRetry {
+                attempt: 3,
+                max_attempts: 5,
+                ..
+            }
         ));
 
         // Attempt 3: resolve ok, engine fails -> schedules attempt 4 (fallback format).
@@ -1439,7 +1486,11 @@ mod tests {
             .take_due_retry(now + Duration::from_secs(5))
             .expect("attempt 3 due");
         assert!(ctrl.on_resolved(generation));
-        let _ = ctrl.on_load_failed(generation, Error::StreamExpired, now + Duration::from_secs(5));
+        let _ = ctrl.on_load_failed(
+            generation,
+            Error::StreamExpired,
+            now + Duration::from_secs(5),
+        );
         let (job, attempt, _, _) = ctrl
             .take_due_retry(now + Duration::from_secs(10))
             .expect("attempt 4 due");
@@ -1487,7 +1538,14 @@ mod tests {
         assert!(ctrl.take_due_retry(now).is_some());
         assert!(ctrl.on_resolved(generation));
         match ctrl.on_load_failed(generation, Error::StreamExpired, now) {
-            Some((_, FailureOutcome::Exhausted { attempts, title, error })) => {
+            Some((
+                _,
+                FailureOutcome::Exhausted {
+                    attempts,
+                    title,
+                    error,
+                },
+            )) => {
                 assert_eq!(attempts, 3);
                 assert_eq!(title, "Broken Song");
                 assert!(matches!(error, Error::StreamExpired));
@@ -1533,9 +1591,15 @@ mod tests {
         // The user chooses B before A fails: A's error changes nothing,
         // whatever stage B has reached.
         let gen_b = ctrl.begin(track_b.clone(), None);
-        assert!(ctrl.on_load_failed(gen_a, Error::StreamExpired, now).is_none());
+        assert!(
+            ctrl.on_load_failed(gen_a, Error::StreamExpired, now)
+                .is_none()
+        );
         assert!(ctrl.on_resolved(gen_b));
-        assert!(ctrl.on_load_failed(gen_a, Error::StreamExpired, now).is_none());
+        assert!(
+            ctrl.on_load_failed(gen_a, Error::StreamExpired, now)
+                .is_none()
+        );
         assert!(ctrl.pending.is_some());
 
         assert!(!ctrl.on_loaded(gen_a), "A started while B was on its way");
@@ -1546,7 +1610,10 @@ mod tests {
 
     fn queue_of(titles: &[&str], start: usize) -> Queue {
         let mut queue = Queue::new();
-        queue.set_tracks(titles.iter().map(|title| yt_track(title, title)).collect(), start);
+        queue.set_tracks(
+            titles.iter().map(|title| yt_track(title, title)).collect(),
+            start,
+        );
         queue
     }
 
@@ -1559,12 +1626,21 @@ mod tests {
 
         assert_eq!(ctrl.after_end(&mut queue), None);
         let preloaded = TrackRef::YouTube("b".into());
-        assert_eq!(ctrl.after_advance(&preloaded, &mut queue), AfterAdvance::Continue);
+        assert_eq!(
+            ctrl.after_advance(&preloaded, &mut queue),
+            AfterAdvance::Continue
+        );
         assert_eq!(queue.current_index(), Some(2));
-        assert!(ctrl.pending.is_some(), "the chosen track is still on its way");
+        assert!(
+            ctrl.pending.is_some(),
+            "the chosen track is still on its way"
+        );
 
         let chosen = TrackRef::YouTube("c".into());
-        assert_eq!(ctrl.after_advance(&chosen, &mut queue), AfterAdvance::Continue);
+        assert_eq!(
+            ctrl.after_advance(&chosen, &mut queue),
+            AfterAdvance::Continue
+        );
         assert_eq!(queue.current_index(), Some(2));
         assert!(ctrl.pending.is_none(), "it started without waiting");
     }
@@ -1579,7 +1655,10 @@ mod tests {
         assert_eq!(ctrl.after_advance(&b, &mut queue), AfterAdvance::Stop);
 
         let mut changed = queue_of(&["a", "x"], 0);
-        assert!(matches!(ctrl.after_advance(&b, &mut changed), AfterAdvance::Play(_)));
+        assert!(matches!(
+            ctrl.after_advance(&b, &mut changed),
+            AfterAdvance::Play(_)
+        ));
     }
 
     #[test]
@@ -1590,7 +1669,10 @@ mod tests {
         ctrl.start_at = Some(Duration::from_secs(60));
         assert!(ctrl.on_resolved(resumed));
         let chosen = ctrl.begin(track, None);
-        assert!(!ctrl.on_loaded(resumed), "the paused load is not the one wanted");
+        assert!(
+            !ctrl.on_loaded(resumed),
+            "the paused load is not the one wanted"
+        );
         assert!(ctrl.on_resolved(chosen));
         assert!(ctrl.on_loaded(chosen));
     }
@@ -1619,12 +1701,24 @@ mod tests {
         for (error, reason, skip) in [
             (Error::AgeRestricted, t.fail_age, true),
             (Error::Protected, t.fail_protected, true),
-            (Error::Unavailable("removed".into()), t.fail_unavailable, true),
+            (
+                Error::Unavailable("removed".into()),
+                t.fail_unavailable,
+                true,
+            ),
             (Error::Media("HTTP status 418".into()), t.fail_generic, true),
             (Error::Offline("unreachable".into()), t.fail_offline, false),
-            (Error::Output("busy".into()), "audio output error: busy", false),
+            (
+                Error::Output("busy".into()),
+                "audio output error: busy",
+                false,
+            ),
         ] {
-            assert_eq!(failure_reason(&error, t), (reason.to_string(), skip), "{error}");
+            assert_eq!(
+                failure_reason(&error, t),
+                (reason.to_string(), skip),
+                "{error}"
+            );
         }
     }
 

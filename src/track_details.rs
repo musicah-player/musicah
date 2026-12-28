@@ -77,11 +77,14 @@ fn fetch_youtube_details(video_id: &str) -> crate::Result<TrackDetails> {
         .header("User-Agent", "Mozilla/5.0")
         .header("Origin", "https://www.youtube.com")
         .send(payload.to_string())
-        .map_err(|err| crate::Error::Io(std::io::Error::other(format!("innertube player: {err}"))))?;
-    let body = response
-        .body_mut()
-        .read_to_string()
-        .map_err(|err| crate::Error::Io(std::io::Error::other(format!("innertube player body: {err}"))))?;
+        .map_err(|err| {
+            crate::Error::Io(std::io::Error::other(format!("innertube player: {err}")))
+        })?;
+    let body = response.body_mut().read_to_string().map_err(|err| {
+        crate::Error::Io(std::io::Error::other(format!(
+            "innertube player body: {err}"
+        )))
+    })?;
     let root: Value = serde_json::from_str(&body)
         .map_err(|err| crate::Error::Media(format!("invalid innertube player JSON: {err}")))?;
     Ok(parse_youtube_player_json(&root))
@@ -104,12 +107,8 @@ pub fn parse_youtube_player_json(root: &Value) -> TrackDetails {
         .filter(|s| !s.is_empty())
         .map(ToOwned::to_owned);
 
-    d.view_count = vd
-        .and_then(|v| v.get("viewCount"))
-        .and_then(json_u64);
-    d.like_count = mf
-        .and_then(|m| m.get("likeCount"))
-        .and_then(json_u64);
+    d.view_count = vd.and_then(|v| v.get("viewCount")).and_then(json_u64);
+    d.like_count = mf.and_then(|m| m.get("likeCount")).and_then(json_u64);
     d.genre = mf
         .and_then(|m| m.get("category"))
         .and_then(Value::as_str)
@@ -240,7 +239,10 @@ fn split_credit_line(line: &str) -> Option<(&str, &str)> {
 }
 
 fn fetch_soundcloud_details(url: &str) -> crate::Result<TrackDetails> {
-    let ytdlp = YtDlp { timeout: YTDLP_TIMEOUT, ..YtDlp::default() };
+    let ytdlp = YtDlp {
+        timeout: YTDLP_TIMEOUT,
+        ..YtDlp::default()
+    };
     let json = ytdlp.run_json(&["-J", "--no-warnings", url])?;
     let root: Value = serde_json::from_str(&json)
         .map_err(|err| crate::Error::Media(format!("invalid SoundCloud JSON: {err}")))?;
@@ -297,16 +299,13 @@ pub fn read_local_details(path: &Path) -> crate::Result<TrackDetails> {
             .genre()
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
-        d.release_date = tag
-            .date()
-            .map(|dt| dt.year.to_string())
-            .or_else(|| {
-                tag.get_string(ItemKey::Year)
-                    .or_else(|| tag.get_string(ItemKey::RecordingDate))
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(ToOwned::to_owned)
-            });
+        d.release_date = tag.date().map(|dt| dt.year.to_string()).or_else(|| {
+            tag.get_string(ItemKey::Year)
+                .or_else(|| tag.get_string(ItemKey::RecordingDate))
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+        });
         d.label = tag
             .get_string(ItemKey::Publisher)
             .or_else(|| tag.get_string(ItemKey::Label))
@@ -398,12 +397,18 @@ mod tests {
         assert_eq!(d.genre.as_deref(), Some("Music"));
         assert_eq!(d.release_date.as_deref(), Some("2014-11-07"));
         assert_eq!(d.label.as_deref(), Some("Rhino"));
-        assert_eq!(d.copyright.as_deref(), Some("℗ 2000 Maverick Recording Company"));
+        assert_eq!(
+            d.copyright.as_deref(),
+            Some("℗ 2000 Maverick Recording Company")
+        );
         assert_eq!(
             d.credits,
             vec![
                 ("Producer".to_string(), "Terry Date".to_string()),
-                ("Writer".to_string(), "Abe Cunningham, Chino Moreno".to_string()),
+                (
+                    "Writer".to_string(),
+                    "Abe Cunningham, Chino Moreno".to_string()
+                ),
             ]
         );
         assert!(d.description.is_none());

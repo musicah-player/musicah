@@ -57,8 +57,7 @@ pub enum NavItem {
     Playlist(PlaylistSummary),
 }
 
-impl NavItem {
-}
+impl NavItem {}
 
 /// Search backend selected inside the `/` search modal.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -168,8 +167,12 @@ impl ArtistEntry {
 
 /// Flattens an artist page into selectable rows, in section order.
 pub fn artist_entries(page: &ArtistPage) -> Vec<ArtistEntry> {
-    let mut entries: Vec<ArtistEntry> =
-        page.top_songs.iter().cloned().map(ArtistEntry::Song).collect();
+    let mut entries: Vec<ArtistEntry> = page
+        .top_songs
+        .iter()
+        .cloned()
+        .map(ArtistEntry::Song)
+        .collect();
     if page.more_songs.is_some() {
         entries.push(ArtistEntry::ShowAll(ArtistSection::TopSongs));
     }
@@ -177,7 +180,12 @@ pub fn artist_entries(page: &ArtistPage) -> Vec<ArtistEntry> {
         (&page.albums, &page.more_albums, ArtistSection::Albums),
         (&page.singles, &page.more_singles, ArtistSection::Singles),
     ] {
-        entries.extend(albums.iter().cloned().map(|info| ArtistEntry::Album { info, section }));
+        entries.extend(
+            albums
+                .iter()
+                .cloned()
+                .map(|info| ArtistEntry::Album { info, section }),
+        );
         if more.is_some() {
             entries.push(ArtistEntry::ShowAll(section));
         }
@@ -194,7 +202,9 @@ pub enum TrackListKind {
     LocalFiles,
     RecentlyPlayed,
     MostPlayed,
-    Playlist { id: i64 },
+    Playlist {
+        id: i64,
+    },
     /// An album tracklist; carries the album so `[b]` can save/unsave it.
     Album(AlbumInfo),
     /// Search results (online, best-of or library search) and imports.
@@ -616,11 +626,7 @@ impl AppState {
             pane: Pane::Library,
             nav_items: Vec::new(),
             nav_selected: 0,
-            main_view: MainView::track_list(
-                t.nav_favorites,
-                TrackListKind::Favorites,
-                Vec::new(),
-            ),
+            main_view: MainView::track_list(t.nav_favorites, TrackListKind::Favorites, Vec::new()),
             main_selected: 0,
             nav_stack: Vec::new(),
             view_sorts: HashMap::new(),
@@ -675,7 +681,9 @@ impl AppState {
             })
         });
         self.nav_items = items;
-        self.nav_selected = selected.unwrap_or(self.nav_selected).min(self.nav_items.len() - 1);
+        self.nav_selected = selected
+            .unwrap_or(self.nav_selected)
+            .min(self.nav_items.len() - 1);
     }
 
     /// Announces a background activity. The returned id goes with its job.
@@ -686,19 +694,27 @@ impl AppState {
             ActivityKind::Library | ActivityKind::Background => {}
         }
         self.last_activity += 1;
-        self.activities.push(Activity { id: self.last_activity, kind, message });
+        self.activities.push(Activity {
+            id: self.last_activity,
+            kind,
+            message,
+        });
         self.last_activity
     }
 
     /// Ends an activity. `None` if the user gave up on it.
     pub fn finish_activity(&mut self, id: u64) -> Option<ActivityKind> {
-        let index = self.activities.iter().position(|activity| activity.id == id)?;
+        let index = self
+            .activities
+            .iter()
+            .position(|activity| activity.id == id)?;
         Some(self.activities.remove(index).kind)
     }
 
     /// The user moved on: nothing in progress may change the view any more.
     pub fn abandon_page(&mut self) {
-        self.activities.retain(|activity| activity.kind != ActivityKind::Page);
+        self.activities
+            .retain(|activity| activity.kind != ActivityKind::Page);
         for activity in &mut self.activities {
             if activity.kind == ActivityKind::Library {
                 activity.kind = ActivityKind::Background;
@@ -708,12 +724,15 @@ impl AppState {
 
     /// The user chose what to play: nothing in progress may replace it.
     pub fn abandon_play(&mut self) {
-        self.activities.retain(|activity| activity.kind != ActivityKind::Play);
+        self.activities
+            .retain(|activity| activity.kind != ActivityKind::Play);
     }
 
     /// The latest activity in progress.
     pub fn busy_message(&self) -> Option<&str> {
-        self.activities.last().map(|activity| activity.message.as_str())
+        self.activities
+            .last()
+            .map(|activity| activity.message.as_str())
     }
 
     pub fn set_playlists(&mut self, playlists: Vec<PlaylistSummary>) {
@@ -722,7 +741,11 @@ impl AppState {
             *selected = self
                 .playlists
                 .get(*selected)
-                .and_then(|chosen| playlists.iter().position(|playlist| playlist.id == chosen.id))
+                .and_then(|chosen| {
+                    playlists
+                        .iter()
+                        .position(|playlist| playlist.id == chosen.id)
+                })
                 .unwrap_or(playlists.len());
         }
         self.playlists = playlists;
@@ -1081,9 +1104,9 @@ impl AppState {
                 *rows = filtered;
 
                 if let Some(ViewAnchor::Track(ref_prev, pos_prev)) = anchor
-                    && let Some(idx) = rows
-                        .iter()
-                        .position(|r| r.info.track_ref == ref_prev && r.playlist_position == pos_prev)
+                    && let Some(idx) = rows.iter().position(|r| {
+                        r.info.track_ref == ref_prev && r.playlist_position == pos_prev
+                    })
                 {
                     self.main_selected = idx;
                 } else {
@@ -1114,7 +1137,10 @@ impl AppState {
                                 .artist
                                 .as_deref()
                                 .is_some_and(|a| a.to_lowercase().contains(&needle))
-                            || al.info.year.is_some_and(|y| y.to_string().contains(&needle))
+                            || al
+                                .info
+                                .year
+                                .is_some_and(|y| y.to_string().contains(&needle))
                     })
                     .cloned()
                     .collect();
@@ -1290,16 +1316,22 @@ impl AppState {
         section: ArtistSection,
         update: impl FnOnce(&mut ArtistPage),
     ) {
-        let history = self.nav_stack.iter_mut().rev().map(|snapshot| &mut snapshot.view);
-        let page = std::iter::once(&mut self.main_view).chain(history).find_map(|view| match view {
-            MainView::Artist { page, loading, .. }
-                if page.artist.id == artist_id && *loading == Some(section) =>
-            {
-                *loading = None;
-                Some(page)
-            }
-            _ => None,
-        });
+        let history = self
+            .nav_stack
+            .iter_mut()
+            .rev()
+            .map(|snapshot| &mut snapshot.view);
+        let page = std::iter::once(&mut self.main_view)
+            .chain(history)
+            .find_map(|view| match view {
+                MainView::Artist { page, loading, .. }
+                    if page.artist.id == artist_id && *loading == Some(section) =>
+                {
+                    *loading = None;
+                    Some(page)
+                }
+                _ => None,
+            });
         if let Some(page) = page {
             update(page);
             self.apply_view_transform_with(None);
@@ -1421,7 +1453,10 @@ impl AppState {
 
     /// Returns the track that should be inspected by the Track Info (`i`) modal:
     /// the highlighted track in Main/Queue, falling back to the playing track.
-    pub fn inspectable_track<'a>(&'a self, playing: Option<&'a TrackInfo>) -> Option<&'a TrackInfo> {
+    pub fn inspectable_track<'a>(
+        &'a self,
+        playing: Option<&'a TrackInfo>,
+    ) -> Option<&'a TrackInfo> {
         self.selected_track().or(playing)
     }
 
@@ -1442,27 +1477,29 @@ impl AppState {
                 MainView::TrackList { rows, .. } => rows
                     .get(self.main_selected)
                     .map(|r| PreviewTarget::Track(Box::new(r.info.clone()))),
-                MainView::AlbumList { albums, .. } => albums
-                    .get(self.main_selected)
-                    .and_then(|a| {
+                MainView::AlbumList { albums, .. } => {
+                    albums.get(self.main_selected).and_then(|a| {
                         a.info.cover.as_ref().map(|url| PreviewTarget::Album {
                             title: a.info.title.clone(),
                             artist: a.info.artist.clone(),
                             cover_url: url.clone(),
                         })
-                    }),
-                MainView::ArtistList { artists, .. } => artists
-                    .get(self.main_selected)
-                    .and_then(|a| {
+                    })
+                }
+                MainView::ArtistList { artists, .. } => {
+                    artists.get(self.main_selected).and_then(|a| {
                         a.cover.as_ref().map(|url| PreviewTarget::Album {
                             title: a.name.clone(),
                             artist: a.subtitle.clone(),
                             cover_url: url.clone(),
                         })
-                    }),
+                    })
+                }
                 MainView::Artist { page, entries, .. } => {
                     let from_entry = match entries.get(self.main_selected) {
-                        Some(ArtistEntry::Song(t)) => Some(PreviewTarget::Track(Box::new(t.clone()))),
+                        Some(ArtistEntry::Song(t)) => {
+                            Some(PreviewTarget::Track(Box::new(t.clone())))
+                        }
                         Some(ArtistEntry::Album { info, .. }) => {
                             info.cover.as_ref().map(|url| PreviewTarget::Album {
                                 title: info.title.clone(),
@@ -1473,12 +1510,12 @@ impl AppState {
                         _ => None,
                     };
                     from_entry.or_else(|| {
-                            page.artist.cover.as_ref().map(|url| PreviewTarget::Album {
-                                title: page.artist.name.clone(),
-                                artist: page.artist.subtitle.clone(),
-                                cover_url: url.clone(),
-                            })
+                        page.artist.cover.as_ref().map(|url| PreviewTarget::Album {
+                            title: page.artist.name.clone(),
+                            artist: page.artist.subtitle.clone(),
+                            cover_url: url.clone(),
                         })
+                    })
                 }
             },
         }
@@ -1532,12 +1569,7 @@ impl AppState {
         };
     }
 
-    pub fn open_track_info(
-        &mut self,
-        track: TrackInfo,
-        play_count: u64,
-        is_favorite: bool,
-    ) {
+    pub fn open_track_info(&mut self, track: TrackInfo, play_count: u64, is_favorite: bool) {
         self.overlay = Overlay::TrackInfo {
             track: Box::new(track),
             play_count,
@@ -1554,9 +1586,15 @@ impl AppState {
     pub fn filtered_help(lang: Language, filter: &str, pane: Pane) -> Vec<&'static HelpEntry> {
         use HelpScope::{General, List, Navigation, Playback, Playlist, Queue, Search, Track};
         let order = match pane {
-            Pane::Library => [Navigation, Playlist, Search, Playback, Track, List, Queue, General],
-            Pane::Main => [Track, List, Search, Playback, Navigation, Playlist, Queue, General],
-            Pane::Queue => [Queue, Track, Playback, Search, Navigation, List, Playlist, General],
+            Pane::Library => [
+                Navigation, Playlist, Search, Playback, Track, List, Queue, General,
+            ],
+            Pane::Main => [
+                Track, List, Search, Playback, Navigation, Playlist, Queue, General,
+            ],
+            Pane::Queue => [
+                Queue, Track, Playback, Search, Navigation, List, Playlist, General,
+            ],
         };
         let text = i18n::text(lang);
         let needle = filter.trim().to_lowercase();
@@ -1648,7 +1686,9 @@ fn sort_album_summaries(albums: &mut [AlbumSummary], spec: SortSpec) {
 }
 
 fn cmp_ci(a: &str, b: &str) -> std::cmp::Ordering {
-    a.to_lowercase().cmp(&b.to_lowercase()).then_with(|| a.cmp(b))
+    a.to_lowercase()
+        .cmp(&b.to_lowercase())
+        .then_with(|| a.cmp(b))
 }
 
 fn cmp_opt_ci(a: Option<&str>, b: Option<&str>) -> std::cmp::Ordering {
@@ -1865,7 +1905,10 @@ mod tests {
             }
         }
         assert_eq!(SearchMode::BestAll.prev(), SearchMode::Library);
-        assert_eq!(SearchMode::YouTubeMusicAlbums.next(), SearchMode::YouTubeMusicArtists);
+        assert_eq!(
+            SearchMode::YouTubeMusicAlbums.next(),
+            SearchMode::YouTubeMusicArtists
+        );
     }
 
     #[test]
@@ -1893,7 +1936,11 @@ mod tests {
         state.browse_search_history(false);
         assert_eq!(query(&state).0, "deftones");
         state.browse_search_history(false);
-        assert_eq!(query(&state).0, "", "past the newest entry clears the field");
+        assert_eq!(
+            query(&state).0,
+            "",
+            "past the newest entry clears the field"
+        );
     }
 
     #[test]
@@ -1923,7 +1970,10 @@ mod tests {
                 subtitle: None,
                 cover: None,
             },
-            top_songs: vec![track("aaaaaaaaaaa", "Change"), track("bbbbbbbbbbb", "Be Quiet")],
+            top_songs: vec![
+                track("aaaaaaaaaaa", "Change"),
+                track("bbbbbbbbbbb", "Be Quiet"),
+            ],
             albums: vec![album("ytm:A1")],
             singles: vec![album("ytm:S1")],
             more_songs: Some(ArtistMoreRef {
@@ -1996,13 +2046,20 @@ mod tests {
         let mut state = AppState::new(DefaultSearchSource::YouTubeMusic, Language::En);
         state.push_view(MainView::artist(page()));
         expand(&mut state);
-        state.push_view(MainView::album_list("Albums", AlbumListKind::Results, Vec::new()));
+        state.push_view(MainView::album_list(
+            "Albums",
+            AlbumListKind::Results,
+            Vec::new(),
+        ));
         state.update_artist_page("ytm:UC1", ArtistSection::TopSongs, |p| {
             p.top_songs.push(track("ccccccccccc", "Digital Bath"));
         });
         assert!(state.pop_view());
         assert_eq!(state.current_track_infos().len(), 3);
-        assert!(matches!(state.main_view, MainView::Artist { loading: None, .. }));
+        assert!(matches!(
+            state.main_view,
+            MainView::Artist { loading: None, .. }
+        ));
     }
 
     #[test]
@@ -2010,7 +2067,11 @@ mod tests {
         let mut state = AppState::new(DefaultSearchSource::YouTubeMusic, Language::En);
         let old = state.begin_activity(ActivityKind::Page, "first search".into());
         let new = state.begin_activity(ActivityKind::Page, "second search".into());
-        assert_eq!(state.finish_activity(old), None, "replaced by the second one");
+        assert_eq!(
+            state.finish_activity(old),
+            None,
+            "replaced by the second one"
+        );
         assert_eq!(state.busy_message(), Some("second search"));
 
         state.push_view(MainView::artist(page()));
@@ -2029,7 +2090,11 @@ mod tests {
     #[test]
     fn sidebar_keeps_its_playlist_when_the_order_changes() {
         let mut state = AppState::new(DefaultSearchSource::YouTubeMusic, Language::En);
-        let playlist = |id, name: &str| PlaylistSummary { id, name: name.into(), track_count: 0 };
+        let playlist = |id, name: &str| PlaylistSummary {
+            id,
+            name: name.into(),
+            track_count: 0,
+        };
         state.set_playlists(vec![playlist(1, "A"), playlist(2, "B")]);
         state.nav_selected = state.nav_items.len() - 2;
         state.set_playlists(vec![playlist(2, "B"), playlist(1, "Z")]);
@@ -2176,7 +2241,9 @@ mod tests {
     fn sidebar_follows_the_view_and_searches_start_unsorted() {
         let mut state = AppState::new(DefaultSearchSource::YouTubeMusic, Language::En);
         let kind = TrackListKind::Results;
-        state.view_sorts.insert(kind.sort_bucket().to_string(), Default::default());
+        state
+            .view_sorts
+            .insert(kind.sort_bucket().to_string(), Default::default());
         let bucket = kind.sort_bucket();
         state.show_tracks("Results", kind, Vec::new());
         assert!(!state.view_sorts.contains_key(bucket));
@@ -2209,7 +2276,11 @@ mod tests {
         let tracks = || vec![TrackInfo::new(TrackRef::YouTube("a".into()), "A")];
         let album = state.begin_activity(ActivityKind::Play, "album".into());
         state.abandon_page();
-        assert_eq!(state.finish_activity(album), Some(ActivityKind::Play), "only the view changed");
+        assert_eq!(
+            state.finish_activity(album),
+            Some(ActivityKind::Play),
+            "only the view changed"
+        );
         let album = state.begin_activity(ActivityKind::Play, "album".into());
         state.replace_queue(tracks(), 0);
         assert_eq!(state.finish_activity(album), None);
@@ -2217,7 +2288,11 @@ mod tests {
 
     #[test]
     fn a_new_playlist_does_not_move_the_choice() {
-        let playlist = |id, name: &str| PlaylistSummary { id, name: name.into(), track_count: 0 };
+        let playlist = |id, name: &str| PlaylistSummary {
+            id,
+            name: name.into(),
+            track_count: 0,
+        };
         let mut state = AppState::new(DefaultSearchSource::YouTubeMusic, Language::En);
         state.set_playlists(vec![playlist(1, "B"), playlist(2, "C")]);
         let mut choose = |row: usize, playlists| {

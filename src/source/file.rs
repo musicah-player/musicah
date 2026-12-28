@@ -14,5 +14,10 @@ pub(super) fn open(path: &Path) -> Result<OpenedInput> {
     if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
         hint.with_extension(ext);
     }
-    Ok(OpenedInput { stream, hint, net: None, duration_hint: None })
+    Ok(OpenedInput {
+        stream,
+        hint,
+        net: None,
+        duration_hint: None,
+    })
 }

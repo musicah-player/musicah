@@ -19,8 +19,8 @@ use crate::dsp::gain::Normalization;
 use crate::source::{NetSource, StreamRefresh};
 use crate::types::{GainInfo, MediaRequest, StreamFormat, TrackInfo, TrackRef};
 use output::OutputBackend;
-use render::Controls;
 pub use render::AudioMeters;
+use render::Controls;
 use ring::RingShared;
 
 /// Length of the PCM ring between decoder and callback. Small on purpose:
@@ -35,7 +35,11 @@ pub enum Command {
     /// If it is the preloaded track, it starts at once. Any other preload is
     /// discarded: send `Preload` again for the new successor. `id` comes
     /// back in [`Event::LoadFailed`].
-    Load { id: u64, request: Box<MediaRequest>, paused: bool },
+    Load {
+        id: u64,
+        request: Box<MediaRequest>,
+        paused: bool,
+    },
     /// Opens the next track in the background (download, probe, decoder) so
     /// it starts without waiting: gapless when its sample rate and channels
     /// match the current track, otherwise right after it. Replaces any
@@ -61,9 +65,18 @@ pub enum Command {
 #[derive(Debug)]
 pub enum Event {
     /// The track of `Command::Load { id, .. }` plays.
-    Loaded { id: u64, info: Box<TrackInfo>, format: StreamFormat, duration: Option<Duration>, gain_db: f32 },
+    Loaded {
+        id: u64,
+        info: Box<TrackInfo>,
+        format: StreamFormat,
+        duration: Option<Duration>,
+        gain_db: f32,
+    },
     /// The track of `Command::Load { id, .. }` could not be started.
-    LoadFailed { id: u64, error: crate::Error },
+    LoadFailed {
+        id: u64,
+        error: crate::Error,
+    },
     /// Seek done; the position is the one requested (sample-accurate).
     Seeked(Duration),
     /// The track cannot be moved there. It goes on, if it still can.
@@ -72,16 +85,30 @@ pub enum Event {
     /// buffer and then waits: resolve the track again and call
     /// `refresh.refresh(new_stream)` (from any thread) to resume at the same
     /// byte, keeping what was already downloaded, or `refresh.give_up(..)`.
-    StreamExpired { track_ref: TrackRef, refresh: StreamRefresh },
+    StreamExpired {
+        track_ref: TrackRef,
+        refresh: StreamRefresh,
+    },
     /// The engine moved on to the preloaded track by itself (sent when its
     /// first sample is heard). The previous track ended normally.
-    Advanced { info: Box<TrackInfo>, format: StreamFormat, duration: Option<Duration>, gain_db: f32 },
+    Advanced {
+        info: Box<TrackInfo>,
+        format: StreamFormat,
+        duration: Option<Duration>,
+        gain_db: f32,
+    },
     /// The preloaded track could not be opened; it can still be loaded
     /// normally when the current one ends.
-    PreloadFailed { track_ref: TrackRef, error: crate::Error },
+    PreloadFailed {
+        track_ref: TrackRef,
+        error: crate::Error,
+    },
     /// Loudness measured (EBU R128) over a whole play of a track that had
     /// none: store it, so the next play is normalized accurately.
-    LoudnessMeasured { track_ref: TrackRef, gain: GainInfo },
+    LoudnessMeasured {
+        track_ref: TrackRef,
+        gain: GainInfo,
+    },
     /// The track played to its end and nothing was preloaded.
     Ended,
     Stopped,
@@ -222,7 +249,9 @@ impl Shared {
         use std::sync::atomic::Ordering::Relaxed;
         match (&self.ring, &self.format) {
             (Some(ring), Some(format)) => {
-                let frame = self.timeline.frame_at(ring.read_total(), u64::from(format.channels));
+                let frame = self
+                    .timeline
+                    .frame_at(ring.read_total(), u64::from(format.channels));
                 (
                     Duration::from_secs_f64(frame as f64 / f64::from(format.sample_rate)),
                     ring.underruns.load(Relaxed),
@@ -237,7 +266,8 @@ impl Shared {
     fn set_ring(&mut self, ring: Option<Arc<RingShared>>) {
         if let Some(old) = self.ring.take() {
             self.underruns_before += old.underruns.load(std::sync::atomic::Ordering::Relaxed);
-            self.output_errors_before += old.output_errors.load(std::sync::atomic::Ordering::Relaxed);
+            self.output_errors_before +=
+                old.output_errors.load(std::sync::atomic::Ordering::Relaxed);
         }
         self.ring = ring;
     }
@@ -267,7 +297,15 @@ impl Engine {
                 .spawn(move || decoder::run(rx, inbox, events_tx, backend, shared, controls))
                 .expect("spawn engine thread")
         };
-        (Engine { tx, shared, controls, thread: Some(thread) }, events_rx)
+        (
+            Engine {
+                tx,
+                shared,
+                controls,
+                thread: Some(thread),
+            },
+            events_rx,
+        )
     }
 
     /// Sends a command; ignored if the engine has stopped.
@@ -286,7 +324,11 @@ impl Engine {
     }
 
     pub fn load(&self, request: MediaRequest) {
-        self.send(Command::Load { id: 0, request: Box::new(request), paused: false });
+        self.send(Command::Load {
+            id: 0,
+            request: Box::new(request),
+            paused: false,
+        });
     }
 
     pub fn meters(&self) -> AudioMeters {

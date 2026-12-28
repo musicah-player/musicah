@@ -17,7 +17,13 @@ use musicah::types::{HttpStream, MediaInput, MediaRequest, TrackInfo, TrackRef};
 const RATE: f64 = 44_100.0;
 
 fn stream(url: String) -> HttpStream {
-    HttpStream { url, headers: vec![], content_length: None, container_hint: None, expires_at: None }
+    HttpStream {
+        url,
+        headers: vec![],
+        content_length: None,
+        container_hint: None,
+        expires_at: None,
+    }
 }
 
 macro_rules! fixture_or_skip {
@@ -46,10 +52,17 @@ fn concat(files: &[(String, Vec<u8>)]) -> Vec<u8> {
 }
 
 /// Plays through the engine; returns (frames played, events seen).
-fn play(engine: &Engine, events: &std::sync::mpsc::Receiver<Event>, on_expired: impl Fn()) -> Vec<String> {
+fn play(
+    engine: &Engine,
+    events: &std::sync::mpsc::Receiver<Event>,
+    on_expired: impl Fn(),
+) -> Vec<String> {
     let mut seen = Vec::new();
     loop {
-        match events.recv_timeout(Duration::from_secs(20)).expect("engine event") {
+        match events
+            .recv_timeout(Duration::from_secs(20))
+            .expect("engine event")
+        {
             Event::Ended => return seen,
             ev @ (Event::Error(_) | Event::LoadFailed { .. }) => panic!("{ev:?}"),
             Event::StreamExpired { refresh, .. } => {
@@ -64,9 +77,15 @@ fn play(engine: &Engine, events: &std::sync::mpsc::Receiver<Event>, on_expired: 
     }
 }
 
-fn engine() -> (Engine, std::sync::mpsc::Receiver<Event>, Arc<Mutex<Vec<f32>>>) {
+fn engine() -> (
+    Engine,
+    std::sync::mpsc::Receiver<Event>,
+    Arc<Mutex<Vec<f32>>>,
+) {
     let capture = Arc::new(Mutex::new(Vec::new()));
-    let (engine, events) = Engine::spawn(Box::new(NullOutput::new(Pace::Fast).capturing(capture.clone())));
+    let (engine, events) = Engine::spawn(Box::new(
+        NullOutput::new(Pace::Fast).capturing(capture.clone()),
+    ));
     (engine, events, capture)
 }
 
@@ -76,10 +95,18 @@ fn source_concatenates_init_and_segments() {
     let expected = concat(&files);
     let server = serve_files(files, ServerOpts::default());
     let (mut src, duration) = hls::open(&stream(format!("{}/list.m3u8", server.url))).unwrap();
-    assert!((duration.as_secs_f64() - 12.03).abs() < 0.05, "{duration:?}");
+    assert!(
+        (duration.as_secs_f64() - 12.03).abs() < 0.05,
+        "{duration:?}"
+    );
     let mut got = Vec::new();
     src.read_to_end(&mut got).unwrap();
-    assert!(got == expected, "content differs ({} vs {} bytes)", got.len(), expected.len());
+    assert!(
+        got == expected,
+        "content differs ({} vs {} bytes)",
+        got.len(),
+        expected.len()
+    );
 }
 
 #[test]
@@ -91,7 +118,10 @@ fn engine_plays_and_seeks_hls() {
     let request = |paused| Command::Load {
         id: 0,
         request: Box::new(MediaRequest {
-            info: TrackInfo::new(TrackRef::SoundCloud("https://soundcloud.com/test/sine".into()), "sine"),
+            info: TrackInfo::new(
+                TrackRef::SoundCloud("https://soundcloud.com/test/sine".into()),
+                "sine",
+            ),
             input: MediaInput::Hls(stream(url.clone())),
         }),
         paused,
@@ -100,7 +130,10 @@ fn engine_plays_and_seeks_hls() {
     engine.send(request(false));
     let seen = play(&engine, &events, || {});
     // Duration from the playlist (EXTINF sum), not from the first fragment.
-    assert!(seen.iter().any(|e| e.starts_with("loaded Some(12.0")), "{seen:?}");
+    assert!(
+        seen.iter().any(|e| e.starts_with("loaded Some(12.0")),
+        "{seen:?}"
+    );
     let full = capture.lock().unwrap().len() as f64 / 2.0 / RATE;
     assert!((full - 12.0).abs() < 0.1, "played {full:.3}s");
 
@@ -110,13 +143,22 @@ fn engine_plays_and_seeks_hls() {
     engine.send(Command::Play);
     play(&engine, &events, || {});
     let rest = capture.lock().unwrap().len() as f64 / 2.0 / RATE;
-    assert!((rest - (full - 9.0)).abs() < 0.03, "after seek played {rest:.3}s of {full:.3}s");
+    assert!(
+        (rest - (full - 9.0)).abs() < 0.03,
+        "after seek played {rest:.3}s of {full:.3}s"
+    );
 }
 
 #[test]
 fn expired_playlist_on_open_is_a_distinct_error() {
     let files = fixture_or_skip!(4);
-    let server = serve_files(files, ServerOpts { forbid_from: Some(0), ..Default::default() });
+    let server = serve_files(
+        files,
+        ServerOpts {
+            forbid_from: Some(0),
+            ..Default::default()
+        },
+    );
     match hls::open(&stream(format!("{}/list.m3u8", server.url))) {
         Err(musicah::Error::StreamExpired) => {}
         Err(e) => panic!("unexpected error: {e}"),
@@ -128,7 +170,13 @@ fn expired_playlist_on_open_is_a_distinct_error() {
 fn expired_segment_fails_the_load_with_stream_expired() {
     let files = fixture_or_skip!(12);
     // Playlist and init succeed, then segments get 403.
-    let server = serve_files(files, ServerOpts { forbid_from: Some(3), ..Default::default() });
+    let server = serve_files(
+        files,
+        ServerOpts {
+            forbid_from: Some(3),
+            ..Default::default()
+        },
+    );
     match hls::open(&stream(format!("{}/list.m3u8", server.url))) {
         Err(musicah::Error::StreamExpired) => {}
         Err(e) => panic!("unexpected error: {e}"),
@@ -137,11 +185,19 @@ fn expired_segment_fails_the_load_with_stream_expired() {
     // Through the engine, the client sees a load error and re-resolves.
     let (engine, events, _capture) = engine();
     engine.load(MediaRequest {
-        info: TrackInfo::new(TrackRef::SoundCloud("https://soundcloud.com/test/sine".into()), "sine"),
+        info: TrackInfo::new(
+            TrackRef::SoundCloud("https://soundcloud.com/test/sine".into()),
+            "sine",
+        ),
         input: MediaInput::Hls(stream(format!("{}/list.m3u8", server.url))),
     });
-    match events.recv_timeout(Duration::from_secs(20)).expect("engine event") {
-        Event::LoadFailed { error, .. } => assert!(matches!(error, Error::StreamExpired), "{error}"),
+    match events
+        .recv_timeout(Duration::from_secs(20))
+        .expect("engine event")
+    {
+        Event::LoadFailed { error, .. } => {
+            assert!(matches!(error, Error::StreamExpired), "{error}")
+        }
         other => panic!("expected an error, got {other:?}"),
     }
 }

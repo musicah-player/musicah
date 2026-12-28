@@ -19,13 +19,19 @@ impl LoudnessMeter {
     /// Creates a new meter for the given sample rate and channel count (`>= 1`).
     pub fn new(sample_rate: u32, channels: u16) -> crate::Result<Self> {
         if sample_rate == 0 {
-            return Err(crate::Error::Media("ebur128: sample_rate must be > 0".into()));
+            return Err(crate::Error::Media(
+                "ebur128: sample_rate must be > 0".into(),
+            ));
         }
         if channels == 0 {
             return Err(crate::Error::Media("ebur128: channels must be > 0".into()));
         }
-        let meter = EbuR128::new(u32::from(channels), sample_rate, Mode::I | Mode::SAMPLE_PEAK)
-            .map_err(|err| crate::Error::Media(format!("ebur128: {err}")))?;
+        let meter = EbuR128::new(
+            u32::from(channels),
+            sample_rate,
+            Mode::I | Mode::SAMPLE_PEAK,
+        )
+        .map_err(|err| crate::Error::Media(format!("ebur128: {err}")))?;
         Ok(Self {
             meter,
             channels: usize::from(channels),

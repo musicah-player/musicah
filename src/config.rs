@@ -573,9 +573,17 @@ mod tests {
 
     #[test]
     fn non_finite_normalization_falls_back_to_defaults() {
-        let config = Config::from_toml_str("[normalization]\ntarget_lufs = nan\nmax_boost_db = inf").unwrap();
-        assert_eq!(config.normalization.target_lufs, Normalization::default().target_lufs);
-        assert_eq!(config.normalization.max_boost_db, Normalization::default().max_boost_db);
+        let config =
+            Config::from_toml_str("[normalization]\ntarget_lufs = nan\nmax_boost_db = inf")
+                .unwrap();
+        assert_eq!(
+            config.normalization.target_lufs,
+            Normalization::default().target_lufs
+        );
+        assert_eq!(
+            config.normalization.max_boost_db,
+            Normalization::default().max_boost_db
+        );
         let config = Config::from_toml_str("[normalization]\nmax_boost_db = -3.0").unwrap();
         assert_eq!(config.normalization.max_boost_db, 0.0);
     }
@@ -605,7 +613,11 @@ mod tests {
                 music_dir: PathBuf::from("/srv/music"),
                 audio_device: Some("pipewire-alsa".to_owned()),
                 volume: 0.5,
-                normalization: Normalization { enabled: false, target_lufs: -18.0, max_boost_db: 3.0 },
+                normalization: Normalization {
+                    enabled: false,
+                    target_lufs: -18.0,
+                    max_boost_db: 3.0
+                },
                 default_source: DefaultSearchSource::SoundCloud,
                 language: Language::It,
                 download_parallel: 6,

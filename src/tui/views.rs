@@ -51,11 +51,7 @@ pub(super) fn refresh_favorites_view(library: &Library, state: &mut AppState) {
     } = &state.main_view
     {
         let title = title.clone();
-        state.refresh_view(MainView::track_list(
-            title,
-            TrackListKind::Favorites,
-            rows,
-        ));
+        state.refresh_view(MainView::track_list(title, TrackListKind::Favorites, rows));
     }
 }
 
@@ -74,7 +70,10 @@ pub(super) fn load_saved_albums_view(library: &Library, state: &mut AppState) {
 
 fn saved_album_summaries(library: &Library) -> crate::Result<Vec<AlbumSummary>> {
     let albums = library.list_saved_albums()?;
-    Ok(albums.into_iter().map(|info| AlbumSummary { info, tracks: None }).collect())
+    Ok(albums
+        .into_iter()
+        .map(|info| AlbumSummary { info, tracks: None })
+        .collect())
 }
 
 pub(super) fn load_library_artists_view(library: &Library, state: &mut AppState) {
@@ -214,7 +213,10 @@ pub(super) fn go_back(library: &Library, state: &mut AppState) {
         return;
     }
     let result = match &state.main_view {
-        MainView::TrackList { kind: TrackListKind::Playlist { .. }, .. } => {
+        MainView::TrackList {
+            kind: TrackListKind::Playlist { .. },
+            ..
+        } => {
             let selected = state.selected_row().map(|row| row.info.track_ref.clone());
             refresh_playlist_view(library, state).map(|()| {
                 if let Some(track_ref) = selected {
@@ -222,17 +224,24 @@ pub(super) fn go_back(library: &Library, state: &mut AppState) {
                 }
             })
         }
-        MainView::TrackList { kind: TrackListKind::Favorites, .. } => {
+        MainView::TrackList {
+            kind: TrackListKind::Favorites,
+            ..
+        } => {
             refresh_favorites_view(library, state);
             Ok(())
         }
-        MainView::TrackList { kind: TrackListKind::LocalFiles, .. } => {
+        MainView::TrackList {
+            kind: TrackListKind::LocalFiles,
+            ..
+        } => {
             refresh_local_files_view(library, state);
             Ok(())
         }
-        MainView::AlbumList { kind: AlbumListKind::Saved, .. } => {
-            refresh_saved_albums_view(library, state)
-        }
+        MainView::AlbumList {
+            kind: AlbumListKind::Saved,
+            ..
+        } => refresh_saved_albums_view(library, state),
         _ => Ok(()),
     };
     if let Err(err) = result {
@@ -243,7 +252,11 @@ pub(super) fn go_back(library: &Library, state: &mut AppState) {
 fn refresh_saved_albums_view(library: &Library, state: &mut AppState) -> crate::Result<()> {
     let t = i18n::text(state.language);
     let albums = saved_album_summaries(library)?;
-    state.refresh_view(MainView::album_list(t.nav_saved_albums, AlbumListKind::Saved, albums));
+    state.refresh_view(MainView::album_list(
+        t.nav_saved_albums,
+        AlbumListKind::Saved,
+        albums,
+    ));
     Ok(())
 }
 

@@ -69,7 +69,8 @@ pub fn run(chosen: Option<&'static Logo>) -> ExitCode {
 
 fn show(logo: Option<&Logo>, t: &Text) -> io::Result<()> {
     let mut out = io::stdout().lock();
-    let plain = !out.is_terminal() || std::env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty());
+    let plain =
+        !out.is_terminal() || std::env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty());
     #[cfg(windows)]
     let plain = plain || !crossterm::ansi_support::supports_ansi();
     let Some(logo) = logo.filter(|_| !plain) else {
@@ -79,24 +80,31 @@ fn show(logo: Option<&Logo>, t: &Text) -> io::Result<()> {
         return Ok(());
     };
 
-    let (columns, rows) = crossterm::terminal::size().map_or((80, 24), |(w, h)| (w as usize, h as usize));
+    let (columns, rows) =
+        crossterm::terminal::size().map_or((80, 24), |(w, h)| (w as usize, h as usize));
     let (sender, receiver) = mpsc::channel();
     thread::spawn(move || sender.send(gather()));
 
     writeln!(out)?;
     let mut text: Option<Vec<Line>> = None;
     let mut drawn = 0;
-    let mut draw = |frame: Vec<Line<'static>>, text: Option<&Vec<Line<'static>>>| -> io::Result<()> {
-        let block = side_by_side(frame, logo.width(), text.map_or(&[], Vec::as_slice), columns);
-        if drawn > 0 {
-            write!(out, "\x1b[{drawn}A")?;
-        }
-        for line in &block {
-            writeln!(out, "{}\x1b[K", ansi(line))?;
-        }
-        drawn = block.len();
-        out.flush()
-    };
+    let mut draw =
+        |frame: Vec<Line<'static>>, text: Option<&Vec<Line<'static>>>| -> io::Result<()> {
+            let block = side_by_side(
+                frame,
+                logo.width(),
+                text.map_or(&[], Vec::as_slice),
+                columns,
+            );
+            if drawn > 0 {
+                write!(out, "\x1b[{drawn}A")?;
+            }
+            for line in &block {
+                writeln!(out, "{}\x1b[K", ansi(line))?;
+            }
+            drawn = block.len();
+            out.flush()
+        };
     let describe = |info: Info| describe(&info, t, text_width(logo.width(), columns), true);
 
     let mut frames = logo.frames().into_iter();
@@ -112,7 +120,10 @@ fn show(logo: Option<&Logo>, t: &Text) -> io::Result<()> {
         if text.is_none() {
             text = receiver.try_recv().ok().map(describe);
             // Moving back up only works for what fits in the window.
-            if text.as_ref().is_some_and(|text| text.len() + logo.height() + 2 > rows) {
+            if text
+                .as_ref()
+                .is_some_and(|text| text.len() + logo.height() + 2 > rows)
+            {
                 break;
             }
         }
@@ -132,14 +143,29 @@ fn gather() -> Info {
     let system = system_name();
     let path = default_data_dir().join("library.db");
     // Opening creates it: do not, just to say that it is empty.
-    let stats = path.exists().then(|| Library::open(&path).and_then(|library| library.stats()).ok()).flatten();
-    let missing = |name| Installed { name, version: None, managed: false };
+    let stats = path
+        .exists()
+        .then(|| {
+            Library::open(&path)
+                .and_then(|library| library.stats())
+                .ok()
+        })
+        .flatten();
+    let missing = |name| Installed {
+        name,
+        version: None,
+        managed: false,
+    };
     Info {
         system,
-        tools: tools.join().unwrap_or_else(|_| [missing("yt-dlp"), missing("Deno")]),
+        tools: tools
+            .join()
+            .unwrap_or_else(|_| [missing("yt-dlp"), missing("Deno")]),
         outputs: outputs.join().unwrap_or_default(),
         stats,
-        update: update.recv_timeout(UPDATE_TIMEOUT).unwrap_or(Update::Unknown),
+        update: update
+            .recv_timeout(UPDATE_TIMEOUT)
+            .unwrap_or(Update::Unknown),
     }
 }
 
@@ -169,10 +195,14 @@ fn system_name() -> String {
             .ok()
             .and_then(|output| windows_name(&String::from_utf8_lossy(&output.stdout)))
     } else {
-        std::fs::read_to_string("/etc/os-release").ok().and_then(|text| {
-            let value = text.lines().find_map(|line| line.strip_prefix("PRETTY_NAME="))?;
-            Some(value.trim_matches(['"', '\'']).to_string())
-        })
+        std::fs::read_to_string("/etc/os-release")
+            .ok()
+            .and_then(|text| {
+                let value = text
+                    .lines()
+                    .find_map(|line| line.strip_prefix("PRETTY_NAME="))?;
+                Some(value.trim_matches(['"', '\'']).to_string())
+            })
     };
     name.unwrap_or_else(|| std::env::consts::OS.to_string())
 }
@@ -182,7 +212,11 @@ fn system_name() -> String {
 fn windows_name(ver: &str) -> Option<String> {
     let inside = ver.split_once('[')?.1.split_once(']')?.0;
     let build = inside.split_whitespace().last()?.split('.').nth(2)?;
-    let release = if build.parse::<u32>().ok()? >= 22_000 { 11 } else { 10 };
+    let release = if build.parse::<u32>().ok()? >= 22_000 {
+        11
+    } else {
+        10
+    };
     Some(format!("Windows {release} (build {build})"))
 }
 
@@ -193,19 +227,34 @@ fn describe(info: &Info, t: &Text, width: usize, colors: bool) -> Vec<Line<'stat
     let a = &t.about;
     let title = format!("musicah {VERSION}");
     let mut lines = vec![
-        Line::from(Span::styled(title.clone(), Style::new().add_modifier(Modifier::BOLD))),
-        Line::from(Span::styled("─".repeat(title.len()), Style::new().fg(Color::DarkGray))),
+        Line::from(Span::styled(
+            title.clone(),
+            Style::new().add_modifier(Modifier::BOLD),
+        )),
+        Line::from(Span::styled(
+            "─".repeat(title.len()),
+            Style::new().fg(Color::DarkGray),
+        )),
     ];
 
     let mut rows: Vec<(&str, Vec<Span<'static>>)> = Vec::new();
     if !AUTHORS.is_empty() {
         rows.push((a.author, vec![AUTHORS.replace(':', ", ").into()]));
     }
-    let build = [env!("MUSICAH_BUILD_DATE"), env!("MUSICAH_COMMIT"), std::env::consts::ARCH];
+    let build = [
+        env!("MUSICAH_BUILD_DATE"),
+        env!("MUSICAH_COMMIT"),
+        std::env::consts::ARCH,
+    ];
     rows.push((a.build, vec![join(build.map(str::to_string)).into()]));
     rows.push((a.system, vec![info.system.clone().into()]));
     for tool in &info.tools {
-        let mut value = vec![tool.version.clone().unwrap_or_else(|| a.missing.to_string()).into()];
+        let mut value = vec![
+            tool.version
+                .clone()
+                .unwrap_or_else(|| a.missing.to_string())
+                .into(),
+        ];
         if tool.managed {
             value.push(dim(format!(" · {}", a.managed)));
         }
@@ -221,7 +270,10 @@ fn describe(info: &Info, t: &Text, width: usize, colors: bool) -> Vec<Line<'stat
         } else {
             dim("○ ".to_string())
         };
-        rows.push((if i == 0 { a.audio } else { "" }, vec![mark, output.name.clone().into()]));
+        rows.push((
+            if i == 0 { a.audio } else { "" },
+            vec![mark, output.name.clone().into()],
+        ));
         let details = output_details(output, a);
         if !details.is_empty() {
             rows.push(("", vec![dim(format!("  {details}"))]));
@@ -229,11 +281,17 @@ fn describe(info: &Info, t: &Text, width: usize, colors: bool) -> Vec<Line<'stat
     }
 
     if let Some(stats) = &info.stats {
-        rows.push((a.library, vec![join([
-            counted(stats.favorites, a.favorite_one, a.favorites),
-            counted(stats.playlists, a.playlist_one, a.playlists),
-            t.albums(stats.albums),
-        ]).into()]));
+        rows.push((
+            a.library,
+            vec![
+                join([
+                    counted(stats.favorites, a.favorite_one, a.favorites),
+                    counted(stats.playlists, a.playlist_one, a.playlists),
+                    t.albums(stats.albums),
+                ])
+                .into(),
+            ],
+        ));
         if stats.plays > 0 {
             let time = if stats.listened >= Duration::from_secs(60) {
                 format!("{} {}", a.about_time, hours(stats.listened))
@@ -242,7 +300,10 @@ fn describe(info: &Info, t: &Text, width: usize, colors: bool) -> Vec<Line<'stat
             };
             rows.push((a.plays, vec![join([stats.plays.to_string(), time]).into()]));
         }
-        for (label, top) in [(a.top_artist, &stats.top_artist), (a.top_track, &stats.top_track)] {
+        for (label, top) in [
+            (a.top_artist, &stats.top_artist),
+            (a.top_track, &stats.top_track),
+        ] {
             if let Some((name, plays)) = top {
                 let plays = counted(*plays, a.play_one, a.play_many);
                 rows.push((label, vec![name.clone().into(), dim(format!(" · {plays}"))]));
@@ -250,10 +311,18 @@ fn describe(info: &Info, t: &Text, width: usize, colors: bool) -> Vec<Line<'stat
         }
     }
 
-    let label_width = rows.iter().map(|(label, _)| Span::raw(*label).width()).max().unwrap_or(0) + 2;
+    let label_width = rows
+        .iter()
+        .map(|(label, _)| Span::raw(*label).width())
+        .max()
+        .unwrap_or(0)
+        + 2;
     for (label, value) in rows {
         let pad = " ".repeat(label_width - Span::raw(label).width());
-        let mut spans = vec![Span::styled(format!("{label}{pad}"), Style::new().fg(Color::Cyan))];
+        let mut spans = vec![Span::styled(
+            format!("{label}{pad}"),
+            Style::new().fg(Color::Cyan),
+        )];
         spans.extend(value);
         lines.push(Line::from(spans));
     }
@@ -261,14 +330,23 @@ fn describe(info: &Info, t: &Text, width: usize, colors: bool) -> Vec<Line<'stat
     let (mark, message, background) = match &info.update {
         Update::Development => ("◆", a.development.to_string(), Color::Cyan),
         Update::Current => ("✓", a.up_to_date.to_string(), Color::Green),
-        Update::Available(version) => ("↑", format!("{} {version}", a.update_available), Color::Yellow),
+        Update::Available(version) => (
+            "↑",
+            format!("{} {version}", a.update_available),
+            Color::Yellow,
+        ),
         Update::Unknown => ("?", a.update_unknown.to_string(), Color::Gray),
     };
     lines.push(Line::default());
     let bar = format!(" {mark} {message} ");
-    let pad = width.min(MAX_BAR_WIDTH).saturating_sub(Span::raw(bar.as_str()).width());
+    let pad = width
+        .min(MAX_BAR_WIDTH)
+        .saturating_sub(Span::raw(bar.as_str()).width());
     lines.push(Line::from(if colors {
-        Span::styled(bar + &" ".repeat(pad), Style::new().fg(Color::Black).bg(background))
+        Span::styled(
+            bar + &" ".repeat(pad),
+            Style::new().fg(Color::Black).bg(background),
+        )
     } else {
         Span::raw(bar.trim().to_string())
     }));
@@ -307,7 +385,10 @@ fn output_details(output: &OutputDevice, a: &AboutText) -> String {
             2 => a.stereo.to_string(),
             n => format!("{n} {}", a.channels),
         };
-        (format!("{} kHz", f64::from(format.sample_rate) / 1000.0), channels)
+        (
+            format!("{} kHz", f64::from(format.sample_rate) / 1000.0),
+            channels,
+        )
     });
     join([kind.to_string(), connection.to_string(), rate, channels])
 }
@@ -337,7 +418,11 @@ fn beside(logo_width: usize, columns: usize) -> bool {
 }
 
 fn text_width(logo_width: usize, columns: usize) -> usize {
-    let taken = if beside(logo_width, columns) { 2 + logo_width + GAP } else { 2 };
+    let taken = if beside(logo_width, columns) {
+        2 + logo_width + GAP
+    } else {
+        2
+    };
     // The last column stays free: some terminals wrap when it is filled.
     columns.saturating_sub(taken + 1)
 }
@@ -354,7 +439,12 @@ fn side_by_side(
     };
     if !beside(logo_width, columns) {
         let gap = (!text.is_empty()).then(Line::default);
-        return logo.into_iter().chain(gap).chain(text.iter().cloned()).map(indent).collect();
+        return logo
+            .into_iter()
+            .chain(gap)
+            .chain(text.iter().cloned())
+            .map(indent)
+            .collect();
     }
     let height = logo.len().max(text.len());
     let mut logo = logo.into_iter();
@@ -362,7 +452,8 @@ fn side_by_side(
         .map(|row| {
             let mut line = logo.next().unwrap_or_default();
             if let Some(text) = text.get(row) {
-                line.spans.push(" ".repeat(logo_width + GAP - line.width()).into());
+                line.spans
+                    .push(" ".repeat(logo_width + GAP - line.width()).into());
                 line.spans.extend(text.spans.iter().cloned());
             }
             indent(line)
@@ -444,15 +535,26 @@ mod tests {
         Info {
             system: "Gentoo Linux".into(),
             tools: [
-                Installed { name: "yt-dlp", version: Some("2026.12.12".into()), managed: true },
-                Installed { name: "Deno", version: None, managed: false },
+                Installed {
+                    name: "yt-dlp",
+                    version: Some("2026.12.12".into()),
+                    managed: true,
+                },
+                Installed {
+                    name: "Deno",
+                    version: None,
+                    managed: false,
+                },
             ],
             outputs: vec![
                 OutputDevice {
                     name: "Ryzen Analog Stereo".into(),
                     kind: DeviceType::Headphones,
                     connection: InterfaceType::BuiltIn,
-                    format: Some(StreamSpec { sample_rate: 44_100, channels: 2 }),
+                    format: Some(StreamSpec {
+                        sample_rate: 44_100,
+                        channels: 2,
+                    }),
                     in_use: true,
                 },
                 OutputDevice {
@@ -502,9 +604,16 @@ mod tests {
 
     #[test]
     fn works_before_the_first_use() {
-        let info = Info { outputs: Vec::new(), stats: None, ..sample(Update::Unknown) };
+        let info = Info {
+            outputs: Vec::new(),
+            stats: None,
+            ..sample(Update::Unknown)
+        };
         let text = plain(&info, Language::En);
-        assert!(text.contains("no output found") && !text.contains("Library"), "{text}");
+        assert!(
+            text.contains("no output found") && !text.contains("Library"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -512,7 +621,12 @@ mod tests {
         let logo = logo::find(logo::DEFAULT).unwrap();
         for columns in [20, 30, 59, 60, 61, 80, 200] {
             let width = text_width(logo.width(), columns);
-            let text = describe(&sample(Update::Development), i18n::text(Language::It), width, true);
+            let text = describe(
+                &sample(Update::Development),
+                i18n::text(Language::It),
+                width,
+                true,
+            );
             for line in side_by_side(logo.lines(), logo.width(), &text, columns) {
                 assert!(line.width() < columns, "{} columns: {line}", columns);
             }
@@ -526,13 +640,19 @@ mod tests {
             name("\r\nMicrosoft Windows [Versione 10.0.26300.10253]\r\n").as_deref(),
             Some("Windows 11 (build 26300)")
         );
-        assert_eq!(name("Microsoft Windows [Version 10.0.19045.1]").as_deref(), Some("Windows 10 (build 19045)"));
+        assert_eq!(
+            name("Microsoft Windows [Version 10.0.19045.1]").as_deref(),
+            Some("Windows 10 (build 19045)")
+        );
         assert_eq!(name("something else"), None);
     }
 
     #[test]
     fn colors_become_terminal_codes() {
-        let line = Line::from(Span::styled("x", Style::new().fg(Color::Reset).bg(Color::Cyan)));
+        let line = Line::from(Span::styled(
+            "x",
+            Style::new().fg(Color::Reset).bg(Color::Cyan),
+        ));
         assert_eq!(ansi(&line), "\x1b[0;39;46mx\x1b[0m");
         let line = Line::from(Span::styled("x", Style::new().bg(Color::Indexed(9))));
         assert_eq!(ansi(&line), "\x1b[0;101mx\x1b[0m");
