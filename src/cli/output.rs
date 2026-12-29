@@ -1,8 +1,10 @@
 //! What the commands print, and the raw mode of the terminal.
 
 use std::io;
+use std::path::Path;
 
 use crossterm::terminal;
+use serde_json::json;
 
 use crate::engine::{PlaybackState, Status};
 use crate::types::{StreamFormat, TrackInfo, format_duration};
@@ -18,6 +20,31 @@ pub(super) fn format_track(info: &TrackInfo) -> String {
         line.push_str(album);
     }
     printable(&line).replace('\n', " ")
+}
+
+/// Windows spells the full path of a file as `\\?\C:\…`, which many programs
+/// do not accept.
+pub(super) fn format_path(path: &Path) -> String {
+    let text = path.display().to_string();
+    match text.strip_prefix(r"\\?\") {
+        Some(plain) if !plain.starts_with("UNC") => plain.to_owned(),
+        _ => text,
+    }
+}
+
+/// The tracks found, for other programs to read.
+pub(super) fn tracks_json(tracks: &[TrackInfo]) -> serde_json::Value {
+    let track = |info: &TrackInfo| {
+        json!({
+            "title": info.title,
+            "artist": info.artist,
+            "album": info.album,
+            "duration": info.duration.map(|duration| duration.as_secs()),
+            "plays": info.online_plays,
+            "url": info.track_ref.link(),
+        })
+    };
+    tracks.iter().map(track).collect()
 }
 
 fn state_icon(state: PlaybackState) -> &'static str {

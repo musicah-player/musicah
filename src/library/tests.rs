@@ -512,6 +512,46 @@ fn search_matches_title_artist_and_album_case_insensitively() {
 }
 
 #[test]
+fn a_local_album_is_found_across_folders_and_artists() {
+    let library = Library::open_in_memory().expect("open library");
+    let file = |path: &str, artist: &str, album: &str, number: u32| {
+        let mut info = track(TrackRef::Local(PathBuf::from(path)), path);
+        info.artist = Some(artist.to_owned());
+        info.album = Some(album.to_owned());
+        info.track_number = Some(number);
+        info
+    };
+    let tracks = [
+        file("/m/ferry/cd2/1", "Nightbus", "Slow Ferry", 1),
+        file("/m/ferry/cd1/2", "Nightbus", "Slow Ferry", 2),
+        file("/m/ferry/cd1/1", "nightbus", "slow ferry", 1),
+        file("/m/ferry/cd1/3", "A Guest", "Slow Ferry", 3),
+        file("/m/other/1", "Nightbus", "Another", 1),
+        file("/m/else/1", "Vetro", "Slow Ferry", 1),
+    ];
+    library
+        .record_scan(&tracks, &HashSet::new())
+        .expect("record the files");
+    let mut online = track(youtube("lantern0001"), "Lantern");
+    online.artist = Some("Nightbus".to_owned());
+    online.album = Some("Slow Ferry".to_owned());
+    library.upsert_track(&online).expect("insert");
+
+    let album = library.list_local_album(&tracks[1]).expect("album");
+    assert_eq!(
+        titles(&album),
+        [
+            "/m/ferry/cd1/1",
+            "/m/ferry/cd1/2",
+            "/m/ferry/cd1/3",
+            "/m/ferry/cd2/1"
+        ]
+    );
+    assert_eq!(library.list_local_album(&tracks[5]).unwrap().len(), 1);
+    assert!(library.list_local_album(&online).unwrap().is_empty());
+}
+
+#[test]
 fn local_tracks_are_filtered_and_sorted() {
     let library = Library::open_in_memory().expect("open library");
     let mut beta = track(TrackRef::Local(PathBuf::from("/music/beta.flac")), "Zulu");

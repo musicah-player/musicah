@@ -19,6 +19,7 @@ mod toolbox;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::OnceLock;
+use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -94,6 +95,7 @@ pub fn prepare(root: PathBuf, update: bool) {
     if !update {
         return;
     }
+    toolbox.shows_progress.store(true, Ordering::Relaxed);
     if ytdlp_asset().is_some() && toolbox.lock().ranked().is_empty() {
         eprintln!("getting yt-dlp (first time only) …");
         if let Err(err) = toolbox.update_ytdlp() {

@@ -1,7 +1,7 @@
 //! Actions on the selected track.
 
 use crate::i18n;
-use crate::library::Library;
+use crate::library::{AlbumInfo, Library};
 use crate::tui::library_views::refresh_current_view;
 use crate::tui::playback::attach_stored_gain;
 use crate::tui::state::{ActivityKind, AppState, TrackListKind};
@@ -98,10 +98,31 @@ pub(in crate::tui) fn go_to_album(state: &mut AppState, ctx: &mut KeyCtx<'_>) {
         state.set_toast(t.toast_no_album_info);
         return;
     };
+    let on_disk = ctx.library.list_local_album(&track).unwrap_or_default();
+    // A single file is more likely a song on its own.
+    if on_disk.len() > 1 {
+        let tracks = on_disk.into_iter().map(|track| track.info).collect();
+        state.enter_album(local_album(ctx.library, &track, title), tracks);
+        return;
+    }
     let message = format!("{} {title}…", t.busy_finding_album);
     let job = Job::GoToAlbum {
         title,
         artist: track.artist,
     };
     ctx.start_job(state, ActivityKind::Page, message, job);
+}
+
+fn local_album(library: &Library, track: &TrackInfo, title: String) -> AlbumInfo {
+    let artist = track.artist.clone();
+    let id = format!("local:{}::{title}", artist.as_deref().unwrap_or_default());
+    let known = library.get_album(&id).ok().flatten();
+    AlbumInfo {
+        id,
+        title,
+        artist,
+        year: None,
+        cover: track.cover.clone(),
+        saved: known.is_some_and(|(album, _)| album.saved),
+    }
 }

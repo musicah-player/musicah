@@ -93,6 +93,6 @@ impl Library {
 }
 
 /// SQLite only ignores the case of ASCII letters.
-fn is_artist(credit: Option<&str>, artist: &str) -> bool {
+pub(super) fn is_artist(credit: Option<&str>, artist: &str) -> bool {
     credit.is_some_and(|credit| credit.trim().to_lowercase() == artist.trim().to_lowercase())
 }

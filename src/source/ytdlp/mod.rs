@@ -8,6 +8,7 @@ pub(crate) mod visitor;
 use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
+use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
@@ -52,6 +53,9 @@ const YOUTUBE_QUICK_ARGS: &str = "youtube:player_client=visionos;skip=hls,dash,t
 
 /// With a visitor number, a single request is enough.
 const YOUTUBE_VISITOR_ARGS: &str = "player_skip=webpage,configs,js,initial_data;visitor_data=";
+
+/// How many times two visitor numbers are tried before the usual way.
+const QUICK_ROUNDS: usize = 2;
 
 /// Format selector for SoundCloud: progressive HTTP if it still exists, then
 /// the AAC HLS renditions (fMP4; the only ones served
@@ -110,8 +114,7 @@ impl YtDlp {
     /// Uses `--print-to-file` to capture the exact final path (and optional
     /// compact metadata JSON) cleanly out-of-band so stdout/progress output
     /// never contaminates path parsing. When `show_progress` is `true` (CLI),
-    /// `stdout` and `stderr` are inherited so the live progress bar renders in
-    /// the terminal.
+    /// everything it says, progress bar included, goes to `stderr`.
     pub fn download(
         &self,
         track_ref: &TrackRef,
@@ -215,30 +218,48 @@ impl YtDlp {
 
     /// The quick way alone, for a YouTube track that may never be played.
     pub fn resolve_only_quickly(&self, track_ref: &TrackRef) -> crate::Result<ResolvedTrack> {
-        // One more number if the first is no good, and no more than that.
-        for _ in 0..2 {
-            let visitor = visitor::current();
-            let resolved = self.ask_quickly(track_ref, visitor.as_ref())?;
-            let (Some(visitor), MediaInput::Http(stream)) = (visitor, &resolved.input) else {
-                return Ok(resolved);
+        for _ in 0..QUICK_ROUNDS {
+            let known = visitor::known();
+            if known.as_ref().is_some_and(|visitor| visitor.proven) {
+                return self.ask_quickly(track_ref, known.as_ref());
+            }
+            // Two numbers at once: trying them in turn takes too long.
+            let attempt = |known: Option<Visitor>, needs_number: bool| {
+                let (ytdlp, track_ref) = (self.clone(), track_ref.clone());
+                move || match known.or_else(visitor::another) {
+                    Some(visitor) => ytdlp.try_number(&track_ref, &visitor),
+                    None if needs_number => Ok(None),
+                    None => ytdlp.ask_quickly(&track_ref, None).map(Some),
+                }
             };
-            if visitor.proven {
+            if let Some(resolved) = first_good([attempt(known, false), attempt(None, true)])? {
                 return Ok(resolved);
             }
+        }
+        Err(crate::Error::YtDlp(
+            "YouTube refuses the audio of the quick way".into(),
+        ))
+    }
+
+    /// `None` if YouTube refuses the audio to this number.
+    fn try_number(
+        &self,
+        track_ref: &TrackRef,
+        visitor: &Visitor,
+    ) -> crate::Result<Option<ResolvedTrack>> {
+        let resolved = self.ask_quickly(track_ref, Some(visitor))?;
+        if let MediaInput::Http(stream) = &resolved.input {
             match http::serves_the_end(stream) {
                 Some(true) => visitor::prove(&visitor.number),
                 Some(false) => {
                     logging::info("yt-dlp", "this visitor number is no good");
                     visitor::forget(&visitor.number);
-                    continue;
+                    return Ok(None);
                 }
                 None => {}
             }
-            return Ok(resolved);
         }
-        Err(crate::Error::YtDlp(
-            "YouTube refuses the audio of the quick way".into(),
-        ))
+        Ok(Some(resolved))
     }
 
     fn ask_quickly(
@@ -386,6 +407,28 @@ impl YtDlp {
         let json = self.run_json(&["--flat-playlist", "--no-warnings", "-J", &search_query])?;
         parse_search_json(&json, source)
     }
+}
+
+/// Runs all the attempts together and returns the first result, without waiting
+/// for the others. An error counts only if no attempt has a result.
+fn first_good<T: Send + 'static, const N: usize>(
+    attempts: [impl FnOnce() -> crate::Result<Option<T>> + Send + 'static; N],
+) -> crate::Result<Option<T>> {
+    let (sender, results) = mpsc::channel();
+    for attempt in attempts {
+        let sender = sender.clone();
+        thread::spawn(move || sender.send(attempt()));
+    }
+    drop(sender);
+    let mut failure = None;
+    for result in results {
+        match result {
+            Ok(None) => {}
+            Ok(good) => return Ok(good),
+            Err(error) => failure = Some(error),
+        }
+    }
+    failure.map_or(Ok(None), Err)
 }
 
 /// To be called when the audio of a track is refused: the quick way must not

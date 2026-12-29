@@ -18,7 +18,7 @@ search, one queue and one library.
 curl -fsSL https://raw.githubusercontent.com/musicah-player/musicah/main/install.sh | sh
 ```
 
-**Windows** 10 or 11 (beta), in PowerShell or Windows Terminal
+**Windows** 10 or 11, in PowerShell or Windows Terminal
 
 ```powershell
 irm https://raw.githubusercontent.com/musicah-player/musicah/main/install.ps1 | iex
@@ -123,10 +123,12 @@ home automation.
 ```sh
 musicah play "artist title"       # search and play, or give it a file or a link
 musicah download "artist title"   # keep a song in your music folder
+musicah search "words" --json     # what it finds, for other programs to read
 musicah --info                    # versions, audio outputs, your statistics
 ```
 
-`play` needs no terminal, ends with the song, and its exit code says whether it worked. On
+`play` needs no terminal, ends with the song, and its exit code says whether it worked.
+`download` writes only the path of the file to standard output. On
 Linux, other programs can also control the interface through MPRIS, for example with
 `playerctl`.
 
@@ -274,8 +276,7 @@ license, the MPL 2.0.
 The artists and songs in the pictures are invented; the online delays in the animations are
 the measured ones. The numbers come from a laptop with an AMD Ryzen 7 4800H and Linux, with
 local files; on battery musicah opens in 23 ms. The online times are the median of 8
-searches on a home connection. The Windows version passes the automatic tests, but has not
-been tried by hand yet: reports are welcome. The wallpapers are photos from Pexels and
+searches on a home connection. The wallpapers are photos from Pexels and
 Pixabay.
 
 </details>

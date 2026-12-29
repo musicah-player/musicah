@@ -5,6 +5,7 @@ mod download;
 mod info;
 mod output;
 mod play;
+mod search;
 
 use std::process::ExitCode;
 
@@ -19,6 +20,7 @@ use args::{Action, Target, USAGE, parse_args};
 use download::run_download;
 use output::format_track;
 use play::play;
+use search::run_search;
 
 /// Online targets need yt-dlp.
 fn prepare_tools(target: &Target, config: &Config) {
@@ -42,6 +44,7 @@ pub fn run() -> ExitCode {
         Ok(Action::Info(logo)) => info::run(logo),
         Ok(Action::Play(args)) => play(args),
         Ok(Action::Download(args)) => run_download(args),
+        Ok(Action::Search(args)) => run_search(args),
         Err(err) => {
             eprintln!("error: {err}\n\n{USAGE}");
             ExitCode::FAILURE

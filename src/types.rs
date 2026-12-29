@@ -62,6 +62,15 @@ impl TrackRef {
         }
     }
 
+    /// The page or file on the network, `None` for a local file.
+    pub fn link(&self) -> Option<String> {
+        match self {
+            TrackRef::YouTube(id) => Some(format!("https://www.youtube.com/watch?v={id}")),
+            TrackRef::SoundCloud(url) | TrackRef::Http(url) => Some(url.clone()),
+            TrackRef::Local(_) => None,
+        }
+    }
+
     /// Title shown for a track nothing else is known about.
     pub fn placeholder_title(&self) -> String {
         match self {

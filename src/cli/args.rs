@@ -16,6 +16,7 @@ Usage:
   musicah tui                                  Launch the interactive TUI
   musicah play <file | URL | search words> [options]
   musicah download <URL | search words> [--dir <DIR>]
+  musicah search <search words> [--limit <N>] [--json]
   musicah <file | URL | search words> [options]
   musicah --info [--logo <NAME>]               Show versions, audio outputs and statistics
 
@@ -29,6 +30,8 @@ Options:
   --no-norm          Disable loudness normalization
   --paused           Load the track paused
   --dir <DIR>        Destination folder for `download` (default: config music_dir)
+  --limit <1..50>    How many songs `search` shows (default: 10)
+  --json             Print what `search` finds as JSON, for other programs
   -h, --help         Show this help
   -V, --version      Show the version
 
@@ -51,6 +54,14 @@ pub(super) enum Action {
     Info(Option<&'static Logo>),
     Play(PlayArgs),
     Download(DownloadArgs),
+    Search(SearchArgs),
+}
+
+#[derive(Debug, PartialEq)]
+pub(super) struct SearchArgs {
+    pub(super) query: OsString,
+    pub(super) limit: usize,
+    pub(super) json: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -104,6 +115,7 @@ pub(super) enum CliError {
     UnknownOption(String),
     MissingValue(&'static str),
     InvalidVolume(String),
+    InvalidLimit(String),
     UnknownLogo(String),
 }
 
@@ -121,6 +133,12 @@ impl std::fmt::Display for CliError {
                     f,
                     "unknown logo `{name}`: choose one of {}",
                     names.join(", ")
+                )
+            }
+            CliError::InvalidLimit(value) => {
+                write!(
+                    f,
+                    "invalid limit `{value}`: expected an integer from 1 to 50"
                 )
             }
             CliError::InvalidVolume(value) => {
@@ -153,6 +171,7 @@ where
         Some("--info") => parse_info(&rest[1..]),
         Some("play") => parse_play(&rest[1..]),
         Some("download") => parse_download(&rest[1..]),
+        Some("search") => parse_search(&rest[1..]),
         Some(option) if option.starts_with('-') => Err(CliError::UnknownOption(option.to_owned())),
         _ => parse_play(&rest),
     }
@@ -242,6 +261,38 @@ fn parse_download(args: &[OsString]) -> Result<Action, CliError> {
     }
     let target = target.ok_or(CliError::MissingTarget)?;
     Ok(Action::Download(DownloadArgs { target, dir }))
+}
+
+fn parse_search(args: &[OsString]) -> Result<Action, CliError> {
+    let mut query = None;
+    let mut limit = 10;
+    let mut json = false;
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("-h" | "--help") => return Ok(Action::Help),
+            Some("-V" | "--version") => return Ok(Action::Version),
+            Some("--limit") => {
+                let value = args.next().ok_or(CliError::MissingValue("--limit"))?;
+                let value = value.to_string_lossy();
+                limit = value
+                    .parse()
+                    .ok()
+                    .filter(|limit| (1..=50).contains(limit))
+                    .ok_or_else(|| CliError::InvalidLimit(value.into_owned()))?;
+            }
+            Some("--json") => json = true,
+            Some("--") => args
+                .by_ref()
+                .for_each(|extra| set_target(&mut query, extra)),
+            Some(option) if option.starts_with('-') => {
+                return Err(CliError::UnknownOption(option.to_owned()));
+            }
+            _ => set_target(&mut query, arg),
+        }
+    }
+    let query = query.ok_or(CliError::MissingTarget)?;
+    Ok(Action::Search(SearchArgs { query, limit, json }))
 }
 
 /// Adds a positional argument: several words form one search query.

@@ -1,9 +1,9 @@
 use std::ffi::{OsStr, OsString};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use super::args::{Action, CliError, PlayArgs, Target, classify, parse_args};
-use super::output::{format_status_line, format_track};
+use super::args::{Action, CliError, PlayArgs, SearchArgs, Target, classify, parse_args};
+use super::output::{format_path, format_status_line, format_track, tracks_json};
 use crate::engine::{PlaybackState, Status};
 use crate::logo;
 use crate::types::format_duration;
@@ -76,6 +76,49 @@ fn parses_download_subcommand() {
         Err(CliError::MissingValue("--dir"))
     );
     assert_eq!(parse(&["musicah", "download", "--help"]), Ok(Action::Help));
+}
+
+#[test]
+fn parses_search_subcommand() {
+    let search = |args: &[&str]| parse(&[&["musicah", "search"], args].concat());
+    assert_eq!(
+        search(&["Nightbus", "Lantern", "--limit", "3", "--json"]),
+        Ok(Action::Search(SearchArgs {
+            query: OsString::from("Nightbus Lantern"),
+            limit: 3,
+            json: true,
+        }))
+    );
+    assert_eq!(search(&["--json"]), Err(CliError::MissingTarget));
+    for limit in ["0", "51", "many"] {
+        assert_eq!(
+            search(&["Nightbus", "--limit", limit]),
+            Err(CliError::InvalidLimit(limit.into()))
+        );
+    }
+}
+
+#[test]
+fn prints_what_other_programs_can_read() {
+    let plain = |path: &str| format_path(Path::new(path));
+    assert_eq!(plain(r"\\?\C:\Music\a.webm"), r"C:\Music\a.webm");
+    let shared = r"\\?\UNC\nas\a.webm";
+    assert_eq!(plain(shared), shared);
+    assert_eq!(plain("/music/a.webm"), "/music/a.webm");
+
+    let mut track = TrackInfo::new(TrackRef::YouTube("aB3-xY_7zQ9".into()), "Lantern");
+    track.duration = Some(Duration::from_millis(61_500));
+    assert_eq!(
+        tracks_json(&[track]),
+        serde_json::json!([{
+            "title": "Lantern",
+            "artist": null,
+            "album": null,
+            "duration": 61,
+            "plays": null,
+            "url": "https://www.youtube.com/watch?v=aB3-xY_7zQ9",
+        }])
+    );
 }
 
 #[test]

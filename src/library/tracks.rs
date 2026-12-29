@@ -1,13 +1,14 @@
 //! Tracks, favorites, downloads and gain values.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::types::{GainInfo, GainOrigin, TrackInfo, TrackRef};
 use crate::{Error, Result};
 
+use super::artists::is_artist;
 use super::rows::{
     IN_LIBRARY, TRACK_COLUMNS, gain_origin_key, query_tracks, row_to_track, track_ref_from_parts,
     track_ref_parts,
@@ -167,6 +168,27 @@ impl Library {
                       t.title COLLATE NOCASE ASC, t.id ASC"
         );
         query_tracks(&self.conn, &sql, [])
+    }
+
+    /// The files of the same album as a local track, in album order. A folder
+    /// can hold several artists, and an album several folders.
+    pub fn list_local_album(&self, track: &TrackInfo) -> Result<Vec<LibraryTrack>> {
+        let folder = |info: &TrackInfo| match &info.track_ref {
+            TrackRef::Local(path) => path.parent().map(Path::to_path_buf),
+            _ => None,
+        };
+        let (Some(home), Some(title)) = (folder(track), track.album.as_deref()) else {
+            return Ok(Vec::new());
+        };
+        let mut tracks = self.list_local_tracks()?;
+        tracks.retain(|LibraryTrack { info, .. }| {
+            let same_artist = (track.artist.as_deref())
+                .is_some_and(|name| is_artist(info.artist.as_deref(), name));
+            is_artist(info.album.as_deref(), title)
+                && (same_artist || folder(info).as_ref() == Some(&home))
+        });
+        tracks.sort_by_cached_key(|track| (folder(&track.info), track.info.track_number));
+        Ok(tracks)
     }
 
     /// Update the cached loudness information of an existing track.

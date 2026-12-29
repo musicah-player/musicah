@@ -622,6 +622,31 @@ fn the_quick_way_gives_up_only_when_another_may_work() {
     }
 }
 
+#[test]
+fn the_first_good_attempt_wins() {
+    type Attempt = Box<dyn FnOnce() -> crate::Result<Option<u8>> + Send>;
+    let after = |ms: u64, result: crate::Result<Option<u8>>| -> Attempt {
+        Box::new(move || {
+            std::thread::sleep(Duration::from_millis(ms));
+            result
+        })
+    };
+    let refused = || Err(crate::Error::YtDlp("refused".into()));
+
+    let start = std::time::Instant::now();
+    let first = first_good([after(3000, Ok(Some(1))), after(0, Ok(Some(2)))]);
+    assert_eq!(first.unwrap(), Some(2));
+    assert!(start.elapsed() < Duration::from_secs(2), "waited for both");
+
+    let late = first_good([after(0, refused()), after(50, Ok(Some(3)))]);
+    assert_eq!(late.unwrap(), Some(3));
+    assert!(first_good([after(0, refused()), after(20, Ok(None))]).is_err());
+    assert_eq!(
+        first_good([after(0, Ok(None)), after(0, Ok(None))]).unwrap(),
+        None
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn a_renewed_stream_is_the_same_file() {

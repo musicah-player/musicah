@@ -32,18 +32,20 @@ impl YtDlp {
             cancel,
             written,
         } = options;
-        let stdio = || {
-            if inherit_stdio {
-                Stdio::inherit()
-            } else {
-                Stdio::piped()
-            }
-        };
         let mut child = cmd
             .args(args)
             .stdin(Stdio::null())
-            .stdout(stdio())
-            .stderr(stdio())
+            .stdout(if inherit_stdio {
+                // Only results go to standard output.
+                Stdio::from(io::stderr())
+            } else {
+                Stdio::piped()
+            })
+            .stderr(if inherit_stdio {
+                Stdio::inherit()
+            } else {
+                Stdio::piped()
+            })
             .spawn()
             .map_err(|error| spawn_error(&self.binary, error))?;
         let stdout = child.stdout.take().map(spawn_reader);

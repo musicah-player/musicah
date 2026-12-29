@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- The first song after opening musicah no longer takes much longer than the others from time
+  to time
+- `musicah search` lists what it finds, and with `--json` other programs can read it
+- `musicah download` writes only the path of the file to standard output, on Windows without
+  the `\\?\` in front
+- The command line shows how the first download of yt-dlp and Deno is going
+- `V` on a file of yours opens the album you have on disk, without the network
+
 ## 0.1.1
 
 Online music starts and is found much sooner. Tried on Linux. On Windows it passes the

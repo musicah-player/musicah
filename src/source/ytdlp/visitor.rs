@@ -3,10 +3,10 @@
 //! yt-dlp reads it from the page of each video, which takes longer than all the
 //! rest. Any answer of YouTube carries one, and with it the page is not needed.
 //!
-//! Some numbers are no good: YouTube gives URLs for them, but refuses the audio,
-//! at once or after the first MiB, whatever the track. So the first URL got with
-//! a number is tried, and a good number is kept, in memory only, until YouTube
-//! refuses something.
+//! About one number in four is no good: YouTube gives URLs for it, but refuses
+//! the audio, at once or after the first MiB, whatever the track. So the first
+//! URL got with a number is tried, and a good number is kept, in memory only,
+//! until YouTube refuses something.
 
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
@@ -42,11 +42,15 @@ pub(crate) fn remember(answer: &str) {
     }
 }
 
-/// The number to use now, asking for one if there is none yet.
-pub(super) fn current() -> Option<Visitor> {
-    let known = lock().clone();
-    if known.is_some() || cfg!(test) {
-        return known;
+/// The number in use, proven or not.
+pub(super) fn known() -> Option<Visitor> {
+    lock().clone()
+}
+
+/// Asks YouTube for another number, without putting it in use.
+pub(super) fn another() -> Option<Visitor> {
+    if cfg!(test) {
+        return None;
     }
     let answer = agent_with_timeout(TIMEOUT)
         .post(VISITOR_URL)
@@ -55,15 +59,25 @@ pub(super) fn current() -> Option<Visitor> {
         .send(REQUEST)
         .and_then(|mut response| response.body_mut().read_to_string());
     match answer {
-        Ok(answer) => remember(&answer),
-        Err(error) => logging::info("yt-dlp", &format!("no visitor number: {error}")),
+        Ok(answer) => find(&answer).map(|number| Visitor {
+            number: number.to_owned(),
+            proven: false,
+        }),
+        Err(error) => {
+            logging::info("yt-dlp", &format!("no visitor number: {error}"));
+            None
+        }
     }
-    lock().clone()
 }
 
+/// Puts in use a number seen to work, unless there is one already.
 pub(super) fn prove(number: &str) {
-    if let Some(visitor) = lock().as_mut().filter(|v| v.number == number) {
-        visitor.proven = true;
+    let mut visitor = lock();
+    if !visitor.as_ref().is_some_and(|v| v.proven) {
+        *visitor = Some(Visitor {
+            number: number.to_owned(),
+            proven: true,
+        });
     }
 }
 

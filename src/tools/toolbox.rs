@@ -3,9 +3,10 @@
 
 use std::collections::VecDeque;
 use std::fs;
-use std::io::{self, Read, Write};
+use std::io::{self, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -26,6 +27,8 @@ use super::{
     CHECK_INTERVAL, DENO_CHECK_INTERVAL, DENO_REPO, FIRST_INSTALL_TIMEOUT, MIN_CHECK_GAP,
     MISSING_CHECK_GAP, ToolEvent, YTDLP, YTDLP_REPO,
 };
+
+const MB: u64 = 1024 * 1024;
 
 /// What is remembered between sessions, in `tools.json`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -93,6 +96,8 @@ pub(super) struct Toolbox {
     pub(super) root: PathBuf,
     pub(super) state: Mutex<State>,
     pub(super) changed: Condvar,
+    /// Shows on the terminal how a download is going.
+    pub(super) shows_progress: AtomicBool,
 }
 
 impl Toolbox {
@@ -121,6 +126,7 @@ impl Toolbox {
                 ..State::default()
             }),
             changed: Condvar::new(),
+            shows_progress: AtomicBool::new(false),
         }
     }
 
@@ -466,14 +472,15 @@ impl Toolbox {
 
     /// Saves `url` to `path` and returns its SHA-256 in hexadecimal.
     fn download(&self, url: &str, path: &Path) -> crate::Result<String> {
-        let mut body = get(url)?
-            .into_body()
-            .into_with_config()
-            .limit(MAX_DOWNLOAD)
-            .reader();
+        let body = get(url)?.into_body();
+        let total = body
+            .content_length()
+            .filter(|_| self.shows_progress.load(Ordering::Relaxed) && io::stderr().is_terminal());
+        let mut body = body.into_with_config().limit(MAX_DOWNLOAD).reader();
         let mut file = fs::File::create(path)?;
         let mut hasher = Sha256::new();
         let mut buffer = vec![0; 64 * 1024];
+        let (mut done, mut shown) = (0, None);
         loop {
             if self.lock().stopping {
                 return Err(failed("interrupted".into()));
@@ -484,6 +491,16 @@ impl Toolbox {
             }
             hasher.update(&buffer[..read]);
             file.write_all(&buffer[..read])?;
+            done += read as u64;
+            if let Some(total) = total
+                && shown != Some(done / MB)
+            {
+                shown = Some(done / MB);
+                eprint!("\r  {} of {} MB\x1b[K", done / MB, total.div_ceil(MB));
+            }
+        }
+        if shown.is_some() {
+            eprint!("\r\x1b[K");
         }
         file.sync_all()?;
         Ok(hasher

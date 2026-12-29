@@ -10,7 +10,7 @@ use crate::paths::{default_library_path, expand_tilde};
 use crate::source::ytdlp::YtDlp;
 
 use super::args::{DownloadArgs, Target, classify};
-use super::output::{format_track, print_error};
+use super::output::{format_path, format_track, print_error};
 use super::{first_result, load_config, prepare_tools};
 
 pub(super) fn run_download(args: DownloadArgs) -> ExitCode {
@@ -67,8 +67,8 @@ pub(super) fn run_download(args: DownloadArgs) -> ExitCode {
     };
 
     if let Ok(Some(path)) = library.find_downloaded_path(&track_ref) {
-        eprintln!("already downloaded: {}", path.display());
-        println!("{}", path.display());
+        eprintln!("already downloaded");
+        println!("{}", format_path(&path));
         return ExitCode::SUCCESS;
     }
     let stored = library.get_track(&track_ref).ok().flatten();
@@ -95,6 +95,6 @@ pub(super) fn run_download(args: DownloadArgs) -> ExitCode {
     if let Err(err) = library.upsert_downloaded_track(&outcome.local_info, &outcome.origin) {
         eprintln!("warning: downloaded file but failed to register in library: {err}");
     }
-    println!("{}", outcome.path.display());
+    println!("{}", format_path(&outcome.path));
     ExitCode::SUCCESS
 }
