@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use crate::logging;
 use crate::tools;
 
 use super::{PROGRESS_CHECK_INTERVAL, YtDlp};
@@ -143,11 +144,16 @@ pub(super) fn json_output(output: ProcessOutput) -> crate::Result<String> {
 
 pub(super) fn failure(output: &ProcessOutput) -> crate::Error {
     let stderr = String::from_utf8_lossy(&output.stderr);
-    classify_failure(&format!(
+    let error = classify_failure(&format!(
         "yt-dlp exited with {}: {}",
         output.status,
         stderr.trim()
-    ))
+    ));
+    if let crate::Error::Limited(message) = &error {
+        // Always the same words, to find out how often it happens.
+        logging::warn("limits", &format!("a request was refused: {message}"));
+    }
+    error
 }
 
 /// yt-dlp only explains itself in words.
@@ -158,6 +164,15 @@ pub(super) fn classify_failure(message: &str) -> crate::Error {
         crate::Error::YtDlp("no supported audio format for this track".into())
     } else if mentions(&["confirm your age"]) {
         crate::Error::AgeRestricted
+    } else if mentions(&[
+        "not a bot",
+        "captcha",
+        "rate-limited",
+        "rate limit",
+        "http error 429",
+    ]) {
+        // Before the others: YouTube also calls the video "unavailable".
+        crate::Error::Limited(message.into())
     } else if mentions(&["drm protected"]) {
         crate::Error::Protected
     } else if mentions(&[
@@ -179,9 +194,6 @@ pub(super) fn classify_failure(message: &str) -> crate::Error {
         "members-only",
     ]) {
         crate::Error::Unavailable(message.into())
-    } else if mentions(&["http error 429"]) {
-        // Too many requests: a different yt-dlp would be refused as well.
-        crate::Error::Media(message.into())
     } else {
         crate::Error::YtDlp(message.into())
     }

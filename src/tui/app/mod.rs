@@ -16,6 +16,7 @@ use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use ratatui_image::picker::Picker;
 
+use crate::Error;
 use crate::config::Config;
 use crate::covers::{CoverKey, CoverLoaded, CoverLoader, CoverSlot};
 use crate::engine::output::CpalOutput;
@@ -235,6 +236,13 @@ impl App {
     }
 
     fn on_play_failure(&mut self, outcome: FailureOutcome) {
+        if let FailureOutcome::Exhausted {
+            error: error @ Error::Limited(_),
+            ..
+        } = &outcome
+        {
+            self.guess.failed(error, Instant::now());
+        }
         let (mut ctx, state) = self.ctx();
         ctx.on_play_failure(state, outcome);
     }

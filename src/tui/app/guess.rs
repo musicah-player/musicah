@@ -17,6 +17,9 @@ const REST: Duration = Duration::from_millis(400);
 /// No guesses for a while after YouTube refused one.
 const PAUSE: Duration = Duration::from_secs(60);
 
+/// And for longer after it said that there are too many requests.
+const LONG_PAUSE: Duration = Duration::from_secs(600);
+
 pub(super) struct Guess {
     track: Option<TrackRef>,
     since: Instant,
@@ -51,13 +54,13 @@ impl Guess {
     }
 
     pub(super) fn failed(&mut self, error: &Error, now: Instant) {
-        // Those are about the track, not about asking too much.
-        if !matches!(
-            error,
-            Error::AgeRestricted | Error::Protected | Error::Unavailable(_)
-        ) {
-            self.paused_until = Some(now + PAUSE);
-        }
+        let pause = match error {
+            // Those are about the track, not about asking too much.
+            Error::AgeRestricted | Error::Protected | Error::Unavailable(_) => return,
+            Error::Limited(_) => LONG_PAUSE,
+            _ => PAUSE,
+        };
+        self.paused_until = self.paused_until.max(Some(now + pause));
     }
 }
 
@@ -119,6 +122,14 @@ mod tests {
         guess.failed(&Error::YtDlp("refused".into()), start);
         guess.follow(Some(&b), start + REST);
         assert_eq!(guess.follow(Some(&b), start + PAUSE / 2), None);
-        assert_eq!(guess.follow(Some(&b), start + PAUSE), Some(b));
+        assert_eq!(guess.follow(Some(&b), start + PAUSE), Some(b.clone()));
+
+        let mut guess = Guess::new(start);
+        guess.failed(&Error::Limited("not a bot".into()), start);
+        // A lesser refusal does not shorten the pause.
+        guess.failed(&Error::YtDlp("refused".into()), start);
+        guess.follow(Some(&b), start);
+        assert_eq!(guess.follow(Some(&b), start + PAUSE), None);
+        assert_eq!(guess.follow(Some(&b), start + LONG_PAUSE), Some(b));
     }
 }

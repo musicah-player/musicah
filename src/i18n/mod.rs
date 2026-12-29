@@ -321,6 +321,8 @@ pub struct Text {
     pub fail_protected: &'static str,
     pub fail_unavailable: &'static str,
     pub fail_offline: &'static str,
+    /// After the name of the source.
+    pub fail_limited: &'static str,
     pub fail_generic: &'static str,
     pub fail_skipping: &'static str,
     pub tools_installing: &'static str,

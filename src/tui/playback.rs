@@ -7,7 +7,7 @@ use crate::engine::{Command, PlaybackState};
 use crate::i18n;
 use crate::library::Library;
 use crate::logging;
-use crate::types::{TrackInfo, TrackRef};
+use crate::types::{SourceKind, TrackInfo, TrackRef};
 
 use super::FAILURE_TOAST_DURATION;
 use super::actions::KeyCtx;
@@ -92,6 +92,7 @@ impl KeyCtx<'_> {
             FailureOutcome::Exhausted {
                 attempts,
                 title,
+                source,
                 error,
             } => {
                 logging::error(
@@ -109,7 +110,12 @@ impl KeyCtx<'_> {
                 } else {
                     None
                 };
-                let mut toast = format!("\"{title}\": {reason}");
+                let mut toast = match (&error, source) {
+                    // Nothing to do with this track.
+                    (Error::Limited(_), SourceKind::SoundCloud) => format!("SoundCloud {reason}"),
+                    (Error::Limited(_), _) => format!("YouTube {reason}"),
+                    _ => format!("\"{title}\": {reason}"),
+                };
                 match next {
                     Some(next) => {
                         toast.push_str(&format!(", {}", t.fail_skipping));
@@ -131,6 +137,7 @@ fn failure_reason(error: &Error, t: &i18n::Text) -> (String, bool) {
         Error::Output(_) | Error::NoYtDlp(_) => (error.to_string(), false),
         // The next track would fail as well.
         Error::Offline(_) => (t.fail_offline.into(), false),
+        Error::Limited(_) => (t.fail_limited.into(), false),
         Error::AgeRestricted => (t.fail_age.into(), true),
         Error::Protected => (t.fail_protected.into(), true),
         Error::Unavailable(_) => (t.fail_unavailable.into(), true),
@@ -201,6 +208,7 @@ mod tests {
             ),
             (Error::Media("HTTP status 418".into()), t.fail_generic, true),
             (Error::Offline("unreachable".into()), t.fail_offline, false),
+            (Error::Limited("not a bot".into()), t.fail_limited, false),
             (
                 Error::Output("busy".into()),
                 "audio output error: busy",

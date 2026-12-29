@@ -104,6 +104,7 @@ impl From<NetError> for Error {
         match error {
             NetError::Expired => Error::StreamExpired,
             NetError::Network(message) => Error::Offline(message),
+            NetError::Status(429) => Error::Limited(error.to_string()),
             other => Error::Media(other.to_string()),
         }
     }

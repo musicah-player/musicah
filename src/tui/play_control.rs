@@ -8,7 +8,7 @@ use crate::queue::Queue;
 use crate::source::ytdlp::{
     MAX_OFFLINE_ATTEMPTS, stream_retry_backoff, use_fallback_format_for_attempt,
 };
-use crate::types::{TrackInfo, TrackRef};
+use crate::types::{SourceKind, TrackInfo, TrackRef};
 
 use super::worker::Job;
 
@@ -47,6 +47,7 @@ pub(super) enum FailureOutcome {
     Exhausted {
         attempts: u32,
         title: String,
+        source: SourceKind,
         error: Error,
     },
 }
@@ -226,6 +227,7 @@ impl PlayControl {
             let p = self.pending.take().expect("checked pending");
             let outcome = FailureOutcome::Exhausted {
                 attempts: p.attempt,
+                source: track_ref.kind(),
                 title: p.track.title,
                 error,
             };
@@ -385,6 +387,17 @@ mod tests {
     }
 
     #[test]
+    fn a_refusal_for_too_many_requests_is_not_insisted_on() {
+        let mut ctrl = PlayControl::new(5);
+        let generation = ctrl.begin(yt_track("vid00000001", "Test Song"), None);
+        let refused = Error::Limited("not a bot".into());
+        assert!(matches!(
+            ctrl.on_resolve_error(generation, refused, Instant::now()),
+            Some((_, FailureOutcome::Exhausted { attempts: 1, .. }))
+        ));
+    }
+
+    #[test]
     fn online_track_exhausts_after_max_attempts_and_reports_warning() {
         let mut ctrl = PlayControl::new(3);
         let track = yt_track("vid00000002", "Broken Song");
@@ -418,6 +431,7 @@ mod tests {
                     attempts,
                     title,
                     error,
+                    ..
                 },
             )) => {
                 assert_eq!(attempts, 3);

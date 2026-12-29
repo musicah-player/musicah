@@ -242,6 +242,7 @@ pub const IT: Text = Text {
     fail_protected: "protetto, non riproducibile",
     fail_unavailable: "non disponibile",
     fail_offline: "nessuna connessione. Premi Spazio per riprovare",
+    fail_limited: "sta limitando le richieste, riprova tra un attimo",
     fail_generic: "non riproducibile",
     fail_skipping: "passo al successivo",
     tools_installing: "Primo avvio: scarico yt-dlp, serve per la musica online…",

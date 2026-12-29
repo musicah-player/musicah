@@ -20,6 +20,9 @@ pub enum Error {
     NoYtDlp(String),
     /// yt-dlp failed, and it may be its own fault.
     YtDlp(String),
+    /// The source refuses to answer for a while: too many requests, or it takes
+    /// us for a bot. Insisting makes it worse.
+    Limited(String),
     /// YouTube wants to know the age of who listens.
     AgeRestricted,
     /// Protected by DRM.
@@ -35,6 +38,7 @@ impl Error {
             self,
             Error::Output(_)
                 | Error::NoYtDlp(_)
+                | Error::Limited(_)
                 | Error::AgeRestricted
                 | Error::Protected
                 | Error::Unavailable(_)
@@ -54,6 +58,7 @@ impl fmt::Display for Error {
             Error::StreamExpired => write!(f, "stream URL expired"),
             Error::Offline(m) => write!(f, "network error: {m}"),
             Error::NoYtDlp(m) | Error::YtDlp(m) | Error::Unavailable(m) => write!(f, "{m}"),
+            Error::Limited(m) => write!(f, "requests limited: {m}"),
             Error::AgeRestricted => write!(f, "YouTube asks to confirm the age"),
             Error::Protected => write!(f, "protected by DRM"),
         }

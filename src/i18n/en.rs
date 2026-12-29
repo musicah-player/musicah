@@ -242,6 +242,7 @@ pub const EN: Text = Text {
     fail_protected: "protected, cannot be streamed",
     fail_unavailable: "not available",
     fail_offline: "no connection. Press Space to try again",
+    fail_limited: "is limiting requests, try again in a moment",
     fail_generic: "cannot be played",
     fail_skipping: "playing the next one",
     tools_installing: "First start: getting yt-dlp, needed for online music…",

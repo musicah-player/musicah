@@ -197,7 +197,8 @@ impl YtDlp {
     pub fn resolve_quickly(&self, track_ref: &TrackRef) -> crate::Result<ResolvedTrack> {
         if let TrackRef::YouTube(_) = track_ref {
             match self.resolve_only_quickly(track_ref) {
-                // Asking in another way would not help.
+                // Asking in another way would not help. It may, when YouTube
+                // limits us: it does not refuse every way at once.
                 Err(
                     error @ (crate::Error::NoYtDlp(_)
                     | crate::Error::Offline(_)
@@ -262,7 +263,9 @@ impl YtDlp {
                 &url,
             ])
             .and_then(|json| parse_resolved_json(&json));
-        if let Err(crate::Error::YtDlp(_) | crate::Error::Media(_)) = result {
+        if let Err(crate::Error::YtDlp(_) | crate::Error::Media(_) | crate::Error::Limited(_)) =
+            result
+        {
             visitor::forget();
         }
         result

@@ -507,8 +507,19 @@ fn failures_have_a_kind() {
         ),
         (
             "ERROR: HTTP Error 429: Too Many Requests",
-            |e| matches!(e, Error::Media(_)),
-            true,
+            |e| matches!(e, Error::Limited(_)),
+            false,
+        ),
+        (
+            "ERROR: [youtube] x: Sign in to confirm you’re not a bot. Use --cookies",
+            |e| matches!(e, Error::Limited(_)),
+            false,
+        ),
+        (
+            "ERROR: [youtube] x: Video unavailable. This content isn't available, try again \
+             later. The current session has been rate-limited by YouTube for up to an hour",
+            |e| matches!(e, Error::Limited(_)),
+            false,
         ),
     ];
     for (message, kind, retryable) in cases {
