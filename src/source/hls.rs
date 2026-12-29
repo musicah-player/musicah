@@ -14,7 +14,6 @@
 //! Unsupported on purpose (clear `Error::Unsupported`): master playlists,
 //! live playlists, encryption, byte ranges, segments without `EXT-X-MAP`.
 
-use std::io::Cursor;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::thread;
@@ -250,9 +249,9 @@ fn fetch_all(
 }
 
 /// Opens an HLS VOD stream: downloads the playlist and every segment
-/// (blocking) and returns them as one in-memory stream, with the duration
+/// (blocking) and returns them one after the other, with the duration
 /// from `#EXTINF`. An expired URL gives [`Error::StreamExpired`].
-pub fn open(stream: &HttpStream) -> Result<(Cursor<Vec<u8>>, Duration)> {
+pub fn open(stream: &HttpStream) -> Result<(Vec<u8>, Duration)> {
     let agent = agent();
     let text = get(&agent, &stream.url, &stream.headers, 4 * 1024 * 1024)?;
     let text =
@@ -262,7 +261,7 @@ pub fn open(stream: &HttpStream) -> Result<(Cursor<Vec<u8>>, Duration)> {
     urls.push(playlist.init);
     urls.extend(playlist.segments);
     let data = fetch_all(&agent, &urls, &stream.headers)?.concat();
-    Ok((Cursor::new(data), playlist.duration))
+    Ok((data, playlist.duration))
 }
 
 #[cfg(test)]

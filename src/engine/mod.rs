@@ -16,7 +16,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use crate::dsp::gain::Normalization;
-use crate::source::{NetSource, StreamRefresh};
+use crate::source::{Download, NetSource, StreamRefresh};
 use crate::types::{GainInfo, MediaRequest, StreamFormat, TrackInfo, TrackRef};
 use output::OutputBackend;
 pub use render::AudioMeters;
@@ -120,6 +120,8 @@ pub struct Playing {
     pub duration: Option<Duration>,
     /// Normalization gain, in dB (0 = none).
     pub gain_db: f32,
+    /// The audio in memory, for online tracks.
+    pub audio: Option<Download>,
 }
 
 /// Messages to the engine thread: client commands, and the results of the

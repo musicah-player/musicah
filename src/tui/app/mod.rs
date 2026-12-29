@@ -299,7 +299,10 @@ impl App {
             Some(pending) if self.preload_for.as_ref() == Some(&pending.track.track_ref) => {
                 Some(pending.track.clone())
             }
-            None if self.active_ref.is_some() => self.state.queue.peek_next().cloned(),
+            // A track to repeat is ready once it has been downloaded.
+            None if self.active_ref.is_some() => (self.state.queue.peek_next())
+                .filter(|next| !self.worker.is_arriving(&next.track_ref))
+                .cloned(),
             _ => None,
         };
         let wanted_ref = wanted.as_ref().map(|tr| tr.track_ref.clone());

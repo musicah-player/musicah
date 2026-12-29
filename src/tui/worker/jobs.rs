@@ -21,7 +21,7 @@ use crate::types::{MediaRequest, TrackInfo, TrackRef};
 
 use super::ahead::Ahead;
 use super::lookup::{artist_search_queries, pick_album, pick_artist};
-use super::resolve::{Way, is_cached_fresh, lock, resolve_for_play};
+use super::resolve::{Way, lock, resolve_for_play};
 use super::{ArtistMore, Cache, DetailsCache, Job, JobResult, NotFoundKind, Reply, Request};
 
 /// Runs the jobs of one thread.
@@ -257,8 +257,7 @@ impl JobRunner {
 
     fn look_ahead(&self, track_ref: TrackRef) -> crate::Result<()> {
         let streams = lock(&self.cache);
-        let known = is_cached_fresh(&streams.resolved, &track_ref)
-            || streams.age_restricted.contains(&track_ref);
+        let known = streams.at_hand(&track_ref) || streams.age_restricted.contains(&track_ref);
         drop(streams);
         if known || !self.ahead.begin(&track_ref) {
             return Ok(());

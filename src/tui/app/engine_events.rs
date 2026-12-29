@@ -3,13 +3,13 @@
 use std::time::Instant;
 
 use crate::Error;
-use crate::engine::{Command, Event};
+use crate::engine::{Command, Event, Playing};
 use crate::logging;
 use crate::source::StreamRefresh;
 use crate::source::ytdlp;
 use crate::tui::play_control::AfterAdvance;
 use crate::tui::worker::Job;
-use crate::types::{GainInfo, TrackInfo, TrackRef};
+use crate::types::{GainInfo, TrackRef};
 
 use super::{App, MID_STREAM_REFRESH_RESET};
 
@@ -17,11 +17,11 @@ impl App {
     pub(super) fn on_engine_event(&mut self, event: Event) {
         match event {
             Event::Loaded { id, playing } => {
-                self.now_playing_changed(&playing.info);
+                self.now_playing_changed(&playing);
                 self.on_loaded(id);
             }
             Event::Advanced(playing) => {
-                self.now_playing_changed(&playing.info);
+                self.now_playing_changed(&playing);
                 self.on_advanced(&playing.info.track_ref);
             }
             Event::LoudnessMeasured { track_ref, gain } => self.on_loudness(&track_ref, gain),
@@ -58,7 +58,9 @@ impl App {
     }
 
     /// Another track plays, whoever started it.
-    fn now_playing_changed(&mut self, info: &TrackInfo) {
+    fn now_playing_changed(&mut self, playing: &Playing) {
+        let info = &playing.info;
+        self.worker.now_playing(playing);
         let _ = self.library.upsert_track(info);
         let _ = self.library.record_play(&info.track_ref);
         self.active_ref = Some(info.track_ref.clone());
@@ -147,6 +149,9 @@ impl App {
     fn on_engine_error(&mut self, message: &str) {
         logging::error("engine", message);
         self.play_ctrl.broken = true;
+        if let Some(track_ref) = &self.active_ref {
+            self.worker.invalidate_cache(track_ref);
+        }
         if self.play_ctrl.pending.is_none() {
             let msg = format!("{}: {message}", self.text().toast_audio_error);
             self.state.set_toast(msg);

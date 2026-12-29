@@ -27,6 +27,7 @@ use std::thread;
 
 use crate::catalog::{AlbumWithTracks, ArtistMoreRef, ArtistPage, ArtistSummary, Catalog};
 use crate::config::SearchSource;
+use crate::engine::Playing;
 use crate::library::AlbumInfo;
 use crate::source::StreamRefresh;
 use crate::source::ytdlp::YtDlp;
@@ -333,10 +334,20 @@ impl Worker {
             .store(generation, Ordering::Release);
     }
 
-    /// Evicts any cached stream URL for `track_ref` (e.g. after an open or
-    /// preload failure reported HTTP 403 / expired URL).
+    /// Forgets the stream URL and the audio of `track_ref`, after something
+    /// went wrong with them.
     pub fn invalidate_cache(&self, track_ref: &TrackRef) {
-        lock(&self.cache).resolved.remove(track_ref);
+        lock(&self.cache).forget(track_ref);
+    }
+
+    /// Another track plays: keeps its audio, to play it again.
+    pub fn now_playing(&self, playing: &Playing) {
+        lock(&self.cache).now_playing(&playing.info, playing.audio.clone());
+    }
+
+    /// The track that plays is this one, and is still being downloaded.
+    pub fn is_arriving(&self, track_ref: &TrackRef) -> bool {
+        lock(&self.cache).arriving(track_ref)
     }
 
     /// Looks up a YouTube track in the background. Only the last one asked for

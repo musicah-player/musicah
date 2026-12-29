@@ -16,6 +16,8 @@ use symphonia::core::io::MediaSourceStream;
 use crate::error::Result;
 use crate::types::{HttpStream, MediaInput};
 
+use http::{HttpSource, NetBuffer};
+
 /// Download state of a network input, as seen by the engine.
 pub trait NetSource: Send + Sync {
     /// True if a read at the current position will not wait: at least `min`
@@ -67,6 +69,67 @@ impl std::fmt::Debug for StreamRefresh {
     }
 }
 
+/// The audio of an online track, in memory: once complete it can be played
+/// again without the network.
+#[derive(Clone)]
+pub struct Download {
+    buffer: Arc<NetBuffer>,
+    container: Option<String>,
+    duration: Option<Duration>,
+}
+
+impl Download {
+    /// Nothing is missing.
+    pub fn complete(&self) -> bool {
+        self.buffer.complete()
+    }
+
+    /// Not complete yet, but it will be if nothing goes wrong.
+    pub fn arriving(&self) -> bool {
+        self.buffer.arriving()
+    }
+
+    /// Bytes of the whole track.
+    pub fn size(&self) -> u64 {
+        self.buffer.len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn of(data: Vec<u8>) -> Self {
+        Download {
+            buffer: Arc::new(NetBuffer::full(data)),
+            container: None,
+            duration: None,
+        }
+    }
+
+    /// `net` is `None`: only who downloads it has a network to watch.
+    fn open(&self) -> OpenedInput {
+        let source = HttpSource::new(self.buffer.clone());
+        OpenedInput {
+            stream: MediaSourceStream::new(Box::new(source), Default::default()),
+            hint: hint_for(self.container.as_deref()),
+            net: None,
+            duration_hint: self.duration,
+            audio: Some(self.clone()),
+        }
+    }
+}
+
+impl PartialEq for Download {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.buffer, &other.buffer)
+    }
+}
+
+impl Eq for Download {}
+
+impl std::fmt::Debug for Download {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Download({} bytes)", self.size())
+    }
+}
+
 /// An opened input, ready to be probed by Symphonia.
 pub struct OpenedInput {
     pub stream: MediaSourceStream<'static>,
@@ -75,6 +138,8 @@ pub struct OpenedInput {
     pub net: Option<Arc<dyn NetSource>>,
     /// Duration known from the source itself (e.g. HLS `EXTINF` sum).
     pub duration_hint: Option<Duration>,
+    /// What to keep to play the track again (`None` for local files).
+    pub audio: Option<Download>,
 }
 
 fn hint_for(ext: Option<&str>) -> Hint {
@@ -94,26 +159,33 @@ pub fn open(input: &MediaInput) -> Result<OpenedInput> {
             hint: hint_for(path.extension().and_then(|ext| ext.to_str())),
             net: None,
             duration_hint: None,
+            audio: None,
         }),
         MediaInput::Http(stream) => {
-            let (source, net) = http::open(stream)?;
+            let (source, buffer) = http::open(stream)?;
             Ok(OpenedInput {
                 stream: MediaSourceStream::new(Box::new(source), Default::default()),
                 hint: hint_for(stream.container_hint.as_deref()),
-                net: Some(net),
+                net: Some(buffer.clone()),
                 duration_hint: None,
+                audio: Some(Download {
+                    buffer,
+                    container: stream.container_hint.clone(),
+                    duration: None,
+                }),
             })
         }
         MediaInput::Hls(stream) => {
             // Fully downloaded in RAM by `open`: no network state to watch.
             let (data, duration) = hls::open(stream)?;
-            Ok(OpenedInput {
-                stream: MediaSourceStream::new(Box::new(data), Default::default()),
+            let audio = Download {
+                buffer: Arc::new(NetBuffer::full(data)),
                 // Segments are fragmented MP4 (EXT-X-MAP is required).
-                hint: hint_for(Some("mp4")),
-                net: None,
-                duration_hint: Some(duration),
-            })
+                container: Some("mp4".into()),
+                duration: Some(duration),
+            };
+            Ok(audio.open())
         }
+        MediaInput::Downloaded(audio) => Ok(audio.open()),
     }
 }

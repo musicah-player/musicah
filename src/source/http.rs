@@ -137,6 +137,10 @@ impl State {
         u64::from(self.filled[b]) >= self.block_len(b)
     }
 
+    fn all_complete(&self) -> bool {
+        (0..self.filled.len()).all(|b| self.complete(b))
+    }
+
     /// Bytes available contiguously from `pos`.
     fn contiguous_from(&self, pos: u64) -> u64 {
         let len = self.data.len() as u64;
@@ -217,10 +221,22 @@ pub struct NetBuffer {
 impl NetBuffer {
     fn new(len: u64) -> Self {
         let blocks = len.div_ceil(BLOCK_SIZE) as usize;
+        Self::holding(vec![0; len as usize], vec![0; blocks])
+    }
+
+    /// A track downloaded in some other way.
+    pub(super) fn full(data: Vec<u8>) -> Self {
+        let blocks = data.chunks(BLOCK_SIZE as usize);
+        let filled = blocks.map(|block| block.len() as u32).collect();
+        Self::holding(data, filled)
+    }
+
+    fn holding(data: Vec<u8>, filled: Vec<u32>) -> Self {
         NetBuffer {
+            len: data.len() as u64,
             state: Mutex::new(State {
-                data: vec![0; len as usize],
-                filled: vec![0; blocks],
+                data,
+                filled,
                 read_pos: 0,
                 error: None,
                 refreshed: None,
@@ -229,8 +245,19 @@ impl NetBuffer {
                 closed: false,
             }),
             cond: Condvar::new(),
-            len,
         }
+    }
+
+    /// The whole track is here: it can be read again, even once closed.
+    pub(super) fn complete(&self) -> bool {
+        self.lock().all_complete()
+    }
+
+    /// The rest of the track is still on its way.
+    pub(super) fn arriving(&self) -> bool {
+        let s = self.lock();
+        let going_on = !s.closed && matches!(s.error, None | Some(NetError::Expired));
+        going_on && !s.all_complete()
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -305,6 +332,14 @@ pub struct HttpSource {
 }
 
 impl HttpSource {
+    pub(super) fn new(buffer: Arc<NetBuffer>) -> Self {
+        HttpSource {
+            buffer,
+            pos: 0,
+            read_timeout: READ_TIMEOUT,
+        }
+    }
+
     /// How long a read waits for missing data (default [`READ_TIMEOUT`]).
     pub fn set_read_timeout(&mut self, timeout: Duration) {
         self.read_timeout = timeout;
@@ -313,8 +348,11 @@ impl HttpSource {
 
 impl Drop for HttpSource {
     fn drop(&mut self) {
-        // The fetcher notices at its next chunk and exits.
-        self.buffer.close();
+        // The fetcher notices at its next chunk and exits. A complete track may
+        // have another reader.
+        if !self.buffer.complete() {
+            self.buffer.close();
+        }
     }
 }
 
@@ -625,14 +663,7 @@ pub fn open(stream: &HttpStream) -> Result<(HttpSource, Arc<NetBuffer>)> {
             )
         })
         .map_err(Error::Io)?;
-    Ok((
-        HttpSource {
-            buffer: buffer.clone(),
-            pos: 0,
-            read_timeout: READ_TIMEOUT,
-        },
-        buffer,
-    ))
+    Ok((HttpSource::new(buffer.clone()), buffer))
 }
 
 /// Whether the last bytes of a stream can be had, which tells a URL that YouTube

@@ -2,15 +2,19 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use super::Cache;
 use super::jobs::resolve_import_entries;
 use super::lookup::{artist_search_queries, pick_album, pick_artist};
-use super::resolve::{EXPIRY_MARGIN_SECS, Streams, Way, is_cached_fresh, resolve_for_play};
+use super::resolve::{
+    EXPIRY_MARGIN_SECS, MAX_PREVIOUS_SIZE, Streams, Way, is_cached_fresh, lock, resolve_for_play,
+};
 use crate::catalog::ArtistSummary as Artist;
 use crate::import::PlaylistEntry;
 use crate::library::{AlbumInfo, Library};
+use crate::source::Download;
 use crate::source::ytdlp::{ResolvedTrack, YtDlp};
 use crate::temp_dir::TempDir;
-use crate::types::{HttpStream, MediaInput, TrackInfo, TrackRef};
+use crate::types::{HttpStream, MediaInput, MediaRequest, TrackInfo, TrackRef};
 
 fn artist(id: &str, name: &str) -> Artist {
     Artist {
@@ -174,4 +178,58 @@ fn an_age_restricted_track_is_asked_for_once() {
         .unwrap()
         .keep(&track.track_ref, &Err(crate::Error::AgeRestricted));
     assert!(matches!(play(), Err(crate::Error::AgeRestricted)));
+}
+
+#[test]
+fn the_last_two_tracks_are_played_from_memory() {
+    let ytdlp = YtDlp {
+        binary: "/nonexistent/yt-dlp".into(),
+        ..YtDlp::default()
+    };
+    let cache: Cache = Arc::default();
+    let song = |id: &str| TrackInfo::new(TrackRef::YouTube(id.into()), "Song");
+    let (a, b, c) = (
+        song("aaaaaaaaaaa"),
+        song("bbbbbbbbbbb"),
+        song("ccccccccccc"),
+    );
+    let starts = |track: &TrackInfo, size: usize| {
+        let audio = Download::of(vec![0; size]);
+        lock(&cache).now_playing(track, Some(audio));
+    };
+    let from_memory = |track: &TrackInfo| {
+        matches!(
+            resolve_for_play(track, None, Way::Quick, &ytdlp, &cache),
+            Ok(MediaRequest {
+                input: MediaInput::Downloaded(_),
+                ..
+            })
+        )
+    };
+
+    starts(&a, 10);
+    assert!(from_memory(&a) && !from_memory(&b));
+    starts(&b, 10);
+    // Repeating the track does not push out the one before it.
+    starts(&b, 10);
+    assert!(from_memory(&a) && from_memory(&b));
+    starts(&c, MAX_PREVIOUS_SIZE as usize + 1);
+    assert!(!from_memory(&a) && from_memory(&b));
+    // However large, the track that plays is in memory anyway.
+    assert!(from_memory(&c));
+    starts(&b, 10);
+    assert!(!from_memory(&c));
+
+    // After a failure the track starts from nothing.
+    let way = Way::Again {
+        fallback_format: false,
+    };
+    assert!(resolve_for_play(&b, None, way, &ytdlp, &cache).is_err());
+    assert!(!from_memory(&b));
+
+    // A file of the user takes the place of the online track that played.
+    starts(&a, 10);
+    let file = TrackInfo::new(TrackRef::Local("/m/a.flac".into()), "File");
+    lock(&cache).now_playing(&file, None);
+    assert!(from_memory(&a));
 }

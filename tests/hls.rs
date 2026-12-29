@@ -3,7 +3,6 @@
 
 mod common;
 
-use std::io::Read;
 use std::time::Duration;
 
 use common::{ServerOpts, capturing_engine, hls_fixture, serve_files};
@@ -59,14 +58,11 @@ fn source_concatenates_init_and_segments() {
     let files = fixture_or_skip!(12);
     let expected = concat(&files);
     let server = serve_files(files, ServerOpts::default());
-    let (mut src, duration) =
-        hls::open(&HttpStream::new(format!("{}/list.m3u8", server.url))).unwrap();
+    let (got, duration) = hls::open(&HttpStream::new(format!("{}/list.m3u8", server.url))).unwrap();
     assert!(
         (duration.as_secs_f64() - 12.03).abs() < 0.05,
         "{duration:?}"
     );
-    let mut got = Vec::new();
-    src.read_to_end(&mut got).unwrap();
     assert!(
         got == expected,
         "content differs ({} vs {} bytes)",
@@ -115,6 +111,35 @@ fn engine_plays_and_seeks_hls() {
         (rest - (full - 9.0)).abs() < 0.03,
         "after seek played {rest:.3}s of {full:.3}s"
     );
+}
+
+#[test]
+fn a_track_played_again_is_not_downloaded_again() {
+    let server = serve_files(fixture_or_skip!(4), ServerOpts::default());
+    let input = MediaInput::Hls(HttpStream::new(format!("{}/list.m3u8", server.url)));
+    let info = TrackInfo::new(
+        TrackRef::SoundCloud("https://soundcloud.com/test/sine".into()),
+        "sine",
+    );
+    let (engine, events, capture) = capturing_engine();
+    let play = |input| {
+        capture.lock().unwrap().clear();
+        engine.load(MediaRequest {
+            info: info.clone(),
+            input,
+        });
+        let audio = until_ended(&events)
+            .into_iter()
+            .find_map(|event| match event {
+                Event::Loaded { playing, .. } => playing.audio,
+                _ => None,
+            });
+        (audio.expect("its audio"), capture.lock().unwrap().clone())
+    };
+    let (audio, first) = play(input);
+    drop(server);
+    let (_, second) = play(MediaInput::Downloaded(audio));
+    assert!(!first.is_empty() && first == second, "not the same sound");
 }
 
 #[test]

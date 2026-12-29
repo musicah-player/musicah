@@ -12,6 +12,7 @@ use common::{
 };
 use musicah::engine::output::{NullOutput, Pace};
 use musicah::engine::{Command, Engine, Event, PlaybackState};
+use musicah::source::Download;
 use musicah::types::{
     GainInfo, GainOrigin, HttpStream, MediaInput, MediaRequest, TrackInfo, TrackRef,
 };
@@ -217,6 +218,70 @@ fn loudness_is_measured_for_tracks_without_gain() {
             .iter()
             .any(|e| matches!(e, Event::LoudnessMeasured { .. }))
     );
+}
+
+/// Loads an HTTP track without starting it, and waits for all its audio.
+fn downloaded(engine: &Engine, events: &Receiver<Event>, request: MediaRequest) -> Download {
+    engine.send(Command::Load {
+        id: 0,
+        request: Box::new(request),
+        paused: true,
+    });
+    let audio = match events.recv_timeout(Duration::from_secs(5)) {
+        Ok(Event::Loaded { playing, .. }) => playing.audio.expect("its audio"),
+        other => panic!("{other:?}"),
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while audio.arriving() {
+        assert!(std::time::Instant::now() < deadline, "never complete");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(audio.complete());
+    audio
+}
+
+#[test]
+fn a_repeated_track_plays_gapless_from_memory() {
+    let frames = RATE / 2;
+    let opts = ServerOpts {
+        ranges: true,
+        ..Default::default()
+    };
+    let server = serve(ramp_wav_bytes_custom(RATE, 0, frames), opts);
+    let info = TrackInfo::new(TrackRef::Http(server.url.clone()), "again");
+    let request = |input| MediaRequest {
+        info: info.clone(),
+        input,
+    };
+    let (engine, events, capture) = capturing_engine();
+    let first = request(MediaInput::Http(HttpStream::new(server.url.as_str())));
+    let audio = downloaded(&engine, &events, first);
+    let asked = server.ranges.lock().unwrap().len();
+
+    let again = request(MediaInput::Downloaded(audio.clone()));
+    // A preload that is dropped does not disturb the track that plays.
+    engine.send(Command::Preload(Box::new(again.clone())));
+    std::thread::sleep(Duration::from_millis(50));
+    engine.send(Command::ClearPreload);
+    engine.send(Command::Preload(Box::new(again)));
+    engine.send(Command::Play);
+    let seen = names(&until_ended(&events));
+    assert!(seen.contains(&"advanced again".to_string()), "{seen:?}");
+    assert_eq!(server.ranges.lock().unwrap().len(), asked, "asked again");
+    {
+        let out = capture.lock().unwrap();
+        let played = out.as_chunks::<2>().0;
+        assert_eq!(played.len(), 2 * frames as usize, "twice, every frame once");
+        for (i, frame) in played.iter().enumerate().skip(RATE as usize / 100 + 1) {
+            assert_eq!(frame_of(frame[0]), i as u32 % frames, "frame {i}");
+        }
+    }
+
+    // The engine closed the stream: its audio can still be played.
+    engine.load(request(MediaInput::Downloaded(audio)));
+    until_ended(&events);
+    assert_eq!(server.ranges.lock().unwrap().len(), asked, "asked again");
+    assert_eq!(engine.status().underruns, 0);
 }
 
 #[test]

@@ -32,7 +32,7 @@ use crate::dsp::gain::{self, Normalization};
 use crate::dsp::loudness::LoudnessMeter;
 use crate::error::{Error, Result};
 use crate::logging;
-use crate::source::{self, NetSource, StreamRefresh};
+use crate::source::{self, Download, NetSource, StreamRefresh};
 use crate::types::{GainOrigin, MediaRequest, StreamFormat, TrackInfo, TrackRef};
 
 /// How long to wait for ring space before trying again.
@@ -81,6 +81,7 @@ pub(super) struct OpenedTrack {
     format: StreamFormat,
     duration: Option<Duration>,
     net: Option<Arc<dyn NetSource>>,
+    audio: Option<Download>,
 }
 
 impl OpenedTrack {
@@ -97,6 +98,7 @@ impl OpenedTrack {
 pub(super) fn open_track(request: MediaRequest) -> Result<OpenedTrack> {
     let opened = source::open(&request.input)?;
     let net = opened.net.clone();
+    let audio = opened.audio;
     let opened_duration = opened.duration_hint;
     let reader = symphonia::default::get_probe().probe(
         &opened.hint,
@@ -156,6 +158,7 @@ pub(super) fn open_track(request: MediaRequest) -> Result<OpenedTrack> {
         format,
         duration,
         net,
+        audio,
     })
 }
 
@@ -224,6 +227,7 @@ impl Track {
             format,
             duration,
             net,
+            audio,
         } = opened;
         let gain = gain::track_gain(&info.gain, norm);
         let meter = (info.gain.origin == GainOrigin::Unknown)
@@ -234,6 +238,7 @@ impl Track {
             format: format.clone(),
             duration,
             gain_db: gain::linear_to_db(gain),
+            audio,
         };
         let track = Track {
             info,

@@ -6,6 +6,8 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use crate::source::Download;
+
 /// Where a track comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SourceKind {
@@ -196,6 +198,8 @@ pub enum MediaInput {
     Http(HttpStream),
     /// An HLS VOD media playlist (fMP4 segments); `url` is the `.m3u8`.
     Hls(HttpStream),
+    /// An online track played a moment ago.
+    Downloaded(Download),
 }
 
 /// What the engine needs to play a track.

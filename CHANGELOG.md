@@ -4,6 +4,8 @@
 
 - The first song after opening musicah no longer takes much longer than the others from time
   to time
+- Repeating a song, or going back to the one before, no longer downloads it again: it starts
+  at once, from memory
 - `musicah search` lists what it finds, and with `--json` other programs can read it
 - `musicah download` writes only the path of the file to standard output, on Windows without
   the `\\?\` in front

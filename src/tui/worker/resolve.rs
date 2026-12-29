@@ -3,14 +3,17 @@
 use std::collections::{HashMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::source::tags;
 use crate::source::ytdlp::{ResolvedTrack, YtDlp};
+use crate::source::{Download, tags};
 use crate::types::{HttpStream, MediaInput, MediaRequest, TrackInfo, TrackRef};
 
 use super::Cache;
 
 /// Safety margin before an online URL's `expire=` timestamp (seconds).
 pub(super) const EXPIRY_MARGIN_SECS: u64 = 60;
+
+/// Largest audio kept for the track played before.
+pub(super) const MAX_PREVIOUS_SIZE: u64 = 32 * 1024 * 1024;
 
 /// What is known about the streams of the online tracks.
 #[derive(Default)]
@@ -19,9 +22,59 @@ pub(super) struct Streams {
     /// YouTube wants to know the age of who listens: it will not change its
     /// mind while the program runs.
     pub(super) age_restricted: HashSet<TrackRef>,
+    /// The online track that plays, and the one before it.
+    current: Option<Kept>,
+    previous: Option<Kept>,
+}
+
+struct Kept {
+    info: TrackInfo,
+    audio: Download,
 }
 
 impl Streams {
+    /// Another track plays: "repeat" and "previous" will not download it, or
+    /// the one it replaces, again.
+    pub(super) fn now_playing(&mut self, info: &TrackInfo, audio: Option<Download>) {
+        let audio = audio.map(|audio| Kept {
+            info: info.clone(),
+            audio,
+        });
+        let last = std::mem::replace(&mut self.current, audio);
+        if last.as_ref().map(|kept| &kept.info.track_ref) != Some(&info.track_ref) {
+            self.previous =
+                last.filter(|kept| kept.audio.complete() && kept.audio.size() <= MAX_PREVIOUS_SIZE);
+        }
+    }
+
+    /// The whole audio of a track played a moment ago.
+    fn downloaded(&self, track_ref: &TrackRef) -> Option<&Kept> {
+        [&self.current, &self.previous]
+            .into_iter()
+            .flatten()
+            .find(|kept| kept.info.track_ref == *track_ref && kept.audio.complete())
+    }
+
+    /// Whether asking for the stream again would be a waste.
+    pub(super) fn at_hand(&self, track_ref: &TrackRef) -> bool {
+        is_cached_fresh(&self.resolved, track_ref) || self.downloaded(track_ref).is_some()
+    }
+
+    /// The track that plays is this one, and is not complete yet.
+    pub(super) fn arriving(&self, track_ref: &TrackRef) -> bool {
+        self.current
+            .as_ref()
+            .is_some_and(|kept| kept.info.track_ref == *track_ref && kept.audio.arriving())
+    }
+
+    /// Something did not work: the next time the track starts from nothing.
+    pub(super) fn forget(&mut self, track_ref: &TrackRef) {
+        self.resolved.remove(track_ref);
+        for slot in [&mut self.current, &mut self.previous] {
+            slot.take_if(|kept| kept.info.track_ref == *track_ref);
+        }
+    }
+
     /// Keeps the outcome of a request, if it is worth keeping.
     pub(super) fn keep(&mut self, track_ref: &TrackRef, outcome: &crate::Result<ResolvedTrack>) {
         match outcome {
@@ -97,7 +150,13 @@ pub(super) fn resolve_for_play(
                 return Err(crate::Error::AgeRestricted);
             }
             if let Way::Again { .. } = way {
-                streams.resolved.remove(&track.track_ref);
+                streams.forget(&track.track_ref);
+            }
+            if let Some(kept) = streams.downloaded(&track.track_ref) {
+                return Ok(MediaRequest {
+                    info: merge_track_info(track, &kept.info),
+                    input: MediaInput::Downloaded(kept.audio.clone()),
+                });
             }
             let cached = is_cached_fresh(&streams.resolved, &track.track_ref)
                 .then(|| streams.resolved.get(&track.track_ref).cloned())
@@ -185,7 +244,7 @@ pub(super) fn is_cached_fresh(
     };
     let expires_at = match &resolved.input {
         MediaInput::Http(s) | MediaInput::Hls(s) => s.expires_at,
-        MediaInput::File(_) => None,
+        MediaInput::File(_) | MediaInput::Downloaded(_) => None,
     };
     let Some(exp) = expires_at else {
         // Without an explicit `expire=` timestamp, do not assume the URL stays
