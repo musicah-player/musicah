@@ -2,7 +2,9 @@
 
 ## 0.1.2
 
-The first song starts sooner, and going back to a song is immediate.
+The first song starts sooner, and going back to a song is immediate. Tried on Linux. On
+Windows it passes the automatic tests, but nobody has used this version there yet: reports
+are welcome.
 
 - The first song after opening musicah no longer takes much longer than the others from time
   to time
