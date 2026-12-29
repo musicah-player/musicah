@@ -30,7 +30,7 @@ pub const MAX_COVER_BYTES: usize = 5 * 1024 * 1024;
 /// Maximum width/height after square cropping and scaling.
 const MAX_COVER_DIM: u32 = 512;
 const FETCH_TIMEOUT: Duration = Duration::from_secs(10);
-/// Covers kept decoded in memory, at most 0.8 MB each.
+/// Covers kept decoded in memory, about 0.8 MB each.
 const RAM_CACHE_MAX: usize = 24;
 /// Covers loaded between two checks of their size on disk.
 const PRUNE_EVERY: u32 = 200;
@@ -158,7 +158,10 @@ impl CoverCache {
         }
         match self.load_exact_url(primary) {
             Ok(img) => Ok(img),
-            Err(_) if upgraded.is_some() => self.load_exact_url(url),
+            // There is no large one: the small one is kept in its place.
+            Err(crate::Error::Unavailable(_)) if upgraded.is_some() => self.load_exact_url(url),
+            // It may be there the next time.
+            Err(_) if upgraded.is_some() => decode_square(&fetch_image_bytes(url)?),
             Err(err) => Err(err),
         }
     }
@@ -377,10 +380,12 @@ pub fn upgrade_ytm_thumbnail_url(url: &str) -> Option<String> {
 fn fetch_image_bytes(url: &str) -> crate::Result<Vec<u8>> {
     static AGENT: LazyLock<Agent> = LazyLock::new(|| agent_with_timeout(FETCH_TIMEOUT));
 
-    let response = AGENT
-        .get(url)
-        .call()
-        .map_err(|err| crate::Error::Io(std::io::Error::other(format!("cover fetch: {err}"))))?;
+    let response = AGENT.get(url).call().map_err(|err| match err {
+        ureq::Error::StatusCode(400..=428 | 430..=499) => {
+            crate::Error::Unavailable(format!("cover fetch: {err}"))
+        }
+        _ => crate::Error::from_request("cover fetch", err),
+    })?;
 
     let mut limited = response
         .into_body()

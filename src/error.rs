@@ -2,6 +2,8 @@
 
 use std::fmt;
 
+use crate::logging;
+
 #[derive(Debug)]
 pub enum Error {
     /// Opening or reading the source failed.
@@ -32,6 +34,23 @@ pub enum Error {
 }
 
 impl Error {
+    /// A refusal for too many requests. The log always says it with the same
+    /// words, to find out how often it happens.
+    pub(crate) fn limited(message: impl Into<String>) -> Self {
+        let message = message.into();
+        logging::warn("limits", &format!("a request was refused: {message}"));
+        Error::Limited(message)
+    }
+
+    /// A direct request to `what` that failed.
+    pub(crate) fn from_request(what: &str, error: ureq::Error) -> Self {
+        let message = format!("{what}: {error}");
+        match error {
+            ureq::Error::StatusCode(429) => Error::limited(message),
+            _ => Error::Io(std::io::Error::other(message)),
+        }
+    }
+
     /// Whether a new attempt, with a new URL, may play an online track.
     pub fn is_retryable(&self) -> bool {
         !matches!(

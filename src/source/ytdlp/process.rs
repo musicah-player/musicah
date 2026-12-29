@@ -7,7 +7,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use crate::logging;
 use crate::tools;
 
 use super::{PROGRESS_CHECK_INTERVAL, YtDlp};
@@ -144,16 +143,11 @@ pub(super) fn json_output(output: ProcessOutput) -> crate::Result<String> {
 
 pub(super) fn failure(output: &ProcessOutput) -> crate::Error {
     let stderr = String::from_utf8_lossy(&output.stderr);
-    let error = classify_failure(&format!(
+    classify_failure(&format!(
         "yt-dlp exited with {}: {}",
         output.status,
         stderr.trim()
-    ));
-    if let crate::Error::Limited(message) = &error {
-        // Always the same words, to find out how often it happens.
-        logging::warn("limits", &format!("a request was refused: {message}"));
-    }
-    error
+    ))
 }
 
 /// yt-dlp only explains itself in words.
@@ -172,7 +166,7 @@ pub(super) fn classify_failure(message: &str) -> crate::Error {
         "http error 429",
     ]) {
         // Before the others: YouTube also calls the video "unavailable".
-        crate::Error::Limited(message.into())
+        crate::Error::limited(message)
     } else if mentions(&["drm protected"]) {
         crate::Error::Protected
     } else if mentions(&[

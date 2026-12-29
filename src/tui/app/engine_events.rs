@@ -2,9 +2,11 @@
 
 use std::time::Instant;
 
+use crate::Error;
 use crate::engine::{Command, Event};
 use crate::logging;
 use crate::source::StreamRefresh;
+use crate::source::ytdlp;
 use crate::tui::play_control::AfterAdvance;
 use crate::tui::worker::Job;
 use crate::types::{GainInfo, TrackInfo, TrackRef};
@@ -26,7 +28,7 @@ impl App {
             Event::PreloadFailed { track_ref, error } => {
                 // Not fatal: drop any stale cached URL so the track fetches
                 // a fresh one when its turn comes.
-                self.worker.invalidate_cache(&track_ref);
+                self.forget_stream(&track_ref, matches!(error, Error::StreamExpired));
                 logging::warn("engine", &format!("preload failed: {error}"));
             }
             Event::Ended => {
@@ -38,9 +40,10 @@ impl App {
                 self.on_stream_expired(track_ref, refresh);
             }
             Event::LoadFailed { id, error } => {
+                let refused = matches!(error, Error::StreamExpired);
                 match self.play_ctrl.on_load_failed(id, error, Instant::now()) {
                     Some((track_ref, outcome)) => {
-                        self.worker.invalidate_cache(&track_ref);
+                        self.forget_stream(&track_ref, refused);
                         self.on_play_failure(outcome);
                     }
                     None => logging::warn("engine", "a track no longer wanted did not load"),
@@ -104,6 +107,14 @@ impl App {
             let _ = self
                 .library
                 .update_gain(&TrackRef::Local(local_path.clone()), gain);
+        }
+    }
+
+    /// The URL of a track did not work.
+    fn forget_stream(&self, track_ref: &TrackRef, refused: bool) {
+        self.worker.invalidate_cache(track_ref);
+        if refused {
+            ytdlp::audio_refused(track_ref);
         }
     }
 

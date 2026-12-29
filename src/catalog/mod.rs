@@ -226,7 +226,8 @@ impl Catalog {
     }
 }
 
-/// Results of a direct search, or nothing: yt-dlp is asked next.
+/// Results of a direct search, or nothing: yt-dlp is asked next, also when
+/// nothing was found, in case the pages of YouTube Music changed.
 fn found_or_logged<T>(result: crate::Result<Vec<T>>) -> Vec<T> {
     result.unwrap_or_else(|err| {
         log_fallback(&err);
@@ -279,7 +280,7 @@ fn strip_album_prefix(title: &str) -> String {
 
 fn parse_json(json: &str) -> crate::Result<Value> {
     serde_json::from_str(json)
-        .map_err(|err| crate::Error::Media(format!("invalid yt-dlp catalog JSON: {err}")))
+        .map_err(|err| crate::Error::Media(format!("invalid catalog JSON: {err}")))
 }
 
 #[cfg(test)]

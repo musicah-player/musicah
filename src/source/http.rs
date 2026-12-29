@@ -66,7 +66,8 @@ const MAX_REFUSED_RENEWALS: u32 = 3;
 pub enum NetError {
     /// 401/403/410: the URL expired or is not authorized; resolve it again.
     Expired,
-    /// Other HTTP status that retrying will not fix (e.g. 404, 416).
+    /// Another HTTP status: one that retrying will not fix (e.g. 404, 416), or
+    /// 429 and 5xx when they persisted after the retries.
     Status(u16),
     /// The server ignores `Range` and the data needed is not the next byte.
     RangeUnsupported,
@@ -104,7 +105,7 @@ impl From<NetError> for Error {
         match error {
             NetError::Expired => Error::StreamExpired,
             NetError::Network(message) => Error::Offline(message),
-            NetError::Status(429) => Error::Limited(error.to_string()),
+            NetError::Status(429) => Error::limited(error.to_string()),
             other => Error::Media(other.to_string()),
         }
     }
@@ -394,6 +395,10 @@ impl MediaSource for HttpSource {
 }
 
 impl NetSource for NetBuffer {
+    fn size(&self) -> u64 {
+        self.len
+    }
+
     fn ready_ahead(&self, min: u64) -> bool {
         let s = self.lock();
         if s.closed || s.error.as_ref().is_some_and(|e| *e != NetError::Expired) {
@@ -631,7 +636,8 @@ pub fn open(stream: &HttpStream) -> Result<(HttpSource, Arc<NetBuffer>)> {
 }
 
 /// Whether the last bytes of a stream can be had, which tells a URL that YouTube
-/// cuts short. `None` if there is no telling.
+/// cuts short. `None` if there is no telling. Only for the URLs of the quick way:
+/// they never need the wait of [`MAX_FORBIDDEN_OPEN_RETRIES`].
 pub fn serves_the_end(stream: &HttpStream) -> Option<bool> {
     let len = stream
         .content_length

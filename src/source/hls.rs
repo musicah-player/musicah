@@ -165,25 +165,25 @@ fn get(
             req = req.header(k.as_str(), v.as_str());
         }
         let outcome = match req.call() {
-            Err(e) => Err(e.to_string()),
+            Err(e) => Err(NetError::Network(e.to_string())),
             Ok(resp) => match resp.status().as_u16() {
                 200 => resp
                     .into_body()
                     .into_with_config()
                     .limit(limit)
                     .read_to_vec()
-                    .map_err(|e| e.to_string()),
+                    .map_err(|e| NetError::Network(e.to_string())),
                 401 | 403 | 410 => return Err(NetError::Expired),
-                429 | 500..=599 => Err(format!("HTTP status {}", resp.status().as_u16())),
+                status @ (429 | 500..=599) => Err(NetError::Status(status)),
                 other => return Err(NetError::Status(other)),
             },
         };
         match outcome {
             Ok(bytes) => return Ok(bytes),
-            Err(msg) => {
+            Err(error) => {
                 attempt += 1;
                 if attempt > MAX_RETRIES {
-                    return Err(NetError::Network(msg));
+                    return Err(error);
                 }
                 thread::sleep(backoff(attempt));
             }

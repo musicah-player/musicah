@@ -67,8 +67,14 @@ pub(super) fn prove(number: &str) {
     }
 }
 
-/// YouTube refused something: the next track gets another number.
-pub(super) fn forget() {
+/// YouTube refused something to this number: the next track gets another one.
+pub(super) fn forget(number: &str) {
+    lock().take_if(|v| v.number == number);
+}
+
+/// YouTube refused the audio of a URL. It may not come from the number in use,
+/// but another one costs little.
+pub(super) fn forget_any() {
     *lock() = None;
 }
 

@@ -4,9 +4,9 @@
 //!
 //! - The newest working yt-dlp is used, be it the system one or a copy managed
 //!   here, under the data directory. Nothing outside it is ever modified.
-//! - Once a day, and when playback fails in a way that points at yt-dlp, the
-//!   latest official release is looked up in the background. A newer one is
-//!   downloaded, checked against its published SHA-256 and started once before
+//! - While the interface is open, once a day and when playback fails in a way
+//!   that points at yt-dlp, the latest official release is looked up in the
+//!   background. A newer one is downloaded, checked against its published SHA-256 and started once before
 //!   being used.
 //! - The previous copy stays as a spare: if the current one cannot resolve a
 //!   track that the spare can, musicah goes back to the spare until the next

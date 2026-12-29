@@ -176,14 +176,14 @@ and to GitHub for updates. There are no other servers and no statistics are coll
 
 To start at once, musicah asks YouTube for the address of a track as soon as you stop on
 it, before you play it. No audio is downloaded until you do, except at times the last KiB
-of the track, to check that the address works. YouTube gives every
-anonymous visitor a number: musicah keeps it only while it runs.
+of the track, to check that the address works. YouTube gives every anonymous visitor a
+number: musicah keeps it only while it runs.
 
 To open online tracks it needs yt-dlp and Deno. It uses the ones on your system when
 they are current. Otherwise it keeps its own copies (about 100 MB each), downloaded
-from their official GitHub releases and checked against their SHA-256. It looks for a
-new yt-dlp once a day, because an old one stops working when YouTube changes something,
-and goes back to the previous one if the new one fails.
+from their official GitHub releases and checked against their SHA-256. While its
+interface is open it looks for a new yt-dlp once a day, because an old one stops working
+when YouTube changes something, and goes back to the previous one if the new one fails.
 
 musicah is an unofficial project, not affiliated with or endorsed by Google, YouTube or
 SoundCloud; their names belong to their owners. It relies on interfaces that can change

@@ -1,10 +1,12 @@
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 use super::parse::{extract_expire_timestamp, parse_resolved_json, parse_search_json};
 use super::process::classify_failure;
 use super::*;
 use crate::Error;
+use crate::source::NetSource;
 use crate::temp_dir::TempDir;
 use crate::types::{GainInfo, HttpStream, MediaInput, SourceKind, TrackRef};
 
@@ -620,4 +622,55 @@ fn the_quick_way_gives_up_only_when_another_may_work() {
         let called = std::fs::read_to_string(dir.join("calls")).unwrap();
         assert_eq!(called, calls, "{refusal}");
     }
+}
+
+/// A stream of which only the size matters.
+struct Sized(u64);
+
+impl NetSource for Sized {
+    fn ready_ahead(&self, _: u64) -> bool {
+        true
+    }
+    fn size(&self) -> u64 {
+        self.0
+    }
+    fn on_expired(&self, _: Box<dyn Fn() + Send>) {}
+    fn refresh(&self, _: HttpStream) {}
+    fn give_up(&self, _: String) {}
+    fn close(&self) {}
+    fn closed(&self) -> bool {
+        false
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_renewed_stream_is_the_same_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new();
+    let program = dir.join("fake-yt-dlp");
+    let script = format!(
+        r#"#!/bin/sh
+case "$*" in *"{YOUTUBE_FALLBACK_FORMAT}"*) size=200 ;; *) size=100 ;; esac
+echo '{{"id":"aB3-xY_7zQ9","title":"Song","extractor_key":"Youtube","format_id":"251","ext":"webm","protocol":"https","vcodec":"none","acodec":"opus","url":"https://example.invalid/audio","filesize":'$size'}}'
+"#
+    );
+    std::fs::write(&program, script).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let ytdlp = YtDlp {
+        binary: program.to_string_lossy().into_owned(),
+        timeout: Duration::from_secs(10),
+    };
+    let track = TrackRef::YouTube("aB3-xY_7zQ9".into());
+    let renewed = |size, attempts| {
+        let refresh = StreamRefresh::new(Arc::new(Sized(size)));
+        match ytdlp.renew(&track, &refresh, attempts, || true)?.input {
+            MediaInput::Http(stream) => Ok(stream.content_length),
+            other => panic!("unexpected input: {other:?}"),
+        }
+    };
+    assert_eq!(renewed(100, 1).unwrap(), Some(100));
+    assert_eq!(renewed(200, 2).unwrap(), Some(200));
+    let other: crate::Result<_> = renewed(300, 1);
+    assert!(other.is_err());
 }

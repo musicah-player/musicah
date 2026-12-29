@@ -229,7 +229,7 @@ impl YtDlp {
                 Some(true) => visitor::prove(&visitor.number),
                 Some(false) => {
                     logging::info("yt-dlp", "this visitor number is no good");
-                    visitor::forget();
+                    visitor::forget(&visitor.number);
                     continue;
                 }
                 None => {}
@@ -265,8 +265,9 @@ impl YtDlp {
             .and_then(|json| parse_resolved_json(&json));
         if let Err(crate::Error::YtDlp(_) | crate::Error::Media(_) | crate::Error::Limited(_)) =
             result
+            && let Some(visitor) = visitor
         {
-            visitor::forget();
+            visitor::forget(&visitor.number);
         }
         result
     }
@@ -324,9 +325,11 @@ impl YtDlp {
         attempts: u32,
         wanted: impl Fn() -> bool,
     ) -> crate::Result<ResolvedTrack> {
-        visitor::forget();
+        audio_refused(track_ref);
         let attempts = attempts.max(1);
         let mut attempt = 1;
+        // The buffer goes on only with the same file, so with the same format.
+        let mut other_format = false;
         let error = loop {
             if !wanted() {
                 break crate::Error::Io(io::Error::new(
@@ -334,15 +337,18 @@ impl YtDlp {
                     "no longer wanted",
                 ));
             }
-            let fallback = use_fallback_format_for_attempt(attempt, attempts);
-            let error = match self.resolve_with_fallback(track_ref, fallback) {
+            let error = match self.resolve_with_fallback(track_ref, other_format) {
                 Ok(resolved) => {
-                    if let MediaInput::Http(stream) = &resolved.input {
+                    if let MediaInput::Http(stream) = &resolved.input
+                        && stream
+                            .content_length
+                            .is_none_or(|len| len == refresh.size())
+                    {
                         refresh.refresh(stream.clone());
                         return Ok(resolved);
                     }
-                    // HLS is downloaded whole when it is opened: it cannot expire.
-                    crate::Error::Unsupported("the renewed stream has another format")
+                    other_format = !other_format;
+                    crate::Error::Media("the renewed stream is another file".into())
                 }
                 Err(err) => err,
             };
@@ -379,6 +385,14 @@ impl YtDlp {
 
         let json = self.run_json(&["--flat-playlist", "--no-warnings", "-J", &search_query])?;
         parse_search_json(&json, source)
+    }
+}
+
+/// To be called when the audio of a track is refused: the quick way must not
+/// go on with a visitor number that is no good.
+pub fn audio_refused(track_ref: &TrackRef) {
+    if let TrackRef::YouTube(_) = track_ref {
+        visitor::forget_any();
     }
 }
 

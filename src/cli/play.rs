@@ -17,7 +17,7 @@ use crate::engine::{Command, Engine, Event};
 use crate::source::StreamRefresh;
 use crate::source::tags;
 use crate::source::ytdlp::{
-    MAX_OFFLINE_ATTEMPTS, ResolvedTrack, YtDlp, stream_retry_backoff,
+    MAX_OFFLINE_ATTEMPTS, ResolvedTrack, YtDlp, audio_refused, stream_retry_backoff,
     use_fallback_format_for_attempt,
 };
 use crate::types::{HttpStream, MediaInput, MediaRequest, TrackInfo, TrackRef};
@@ -295,6 +295,9 @@ fn resolve_again(
         } else {
             error.to_string()
         });
+    }
+    if let crate::Error::StreamExpired = error {
+        audio_refused(&online.track_ref);
     }
     let next = used + 1;
     write_line(

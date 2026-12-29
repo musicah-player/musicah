@@ -8,7 +8,6 @@ pub use pages::{
     parse_innertube_artist_page_json, parse_innertube_artist_songs_json,
 };
 
-use std::io;
 use std::sync::{LazyLock, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -86,7 +85,7 @@ fn post(url: &str, mut body: Value, label: &str) -> crate::Result<String> {
         .header("Origin", "https://music.youtube.com")
         .send(body.to_string())
         .and_then(|mut response| response.body_mut().read_to_string())
-        .map_err(|err| crate::Error::Io(io::Error::other(format!("{label}: {err}"))))?;
+        .map_err(|err| crate::Error::from_request(label, err))?;
     visitor::remember(&answer);
     Ok(answer)
 }

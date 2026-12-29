@@ -22,6 +22,8 @@ pub trait NetSource: Send + Sync {
     /// bytes (or the rest of the track) are buffered, or the source failed
     /// for good. An expired URL is not a failure: it waits for a refresh.
     fn ready_ahead(&self, min: u64) -> bool;
+    /// Bytes of the whole track.
+    fn size(&self) -> u64;
     /// Calls `notify` every time the URL expires, at once if it already has.
     fn on_expired(&self, notify: Box<dyn Fn() + Send>);
     /// Resumes an expired source with a new URL for the same media, keeping
@@ -46,6 +48,11 @@ impl StreamRefresh {
     /// Resumes the download with `stream` (same media, new URL/headers).
     pub fn refresh(&self, stream: HttpStream) {
         self.0.refresh(stream);
+    }
+
+    /// Size of the whole file, which a new URL must have too.
+    pub fn size(&self) -> u64 {
+        self.0.size()
     }
 
     /// No new URL can be had: playback ends when the buffer does.

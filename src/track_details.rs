@@ -67,22 +67,20 @@ fn fetch_youtube_details(video_id: &str) -> crate::Result<TrackDetails> {
             }
         }
     });
-    let mut response = agent_with_timeout(HTTP_TIMEOUT)
+    let body = agent_with_timeout(HTTP_TIMEOUT)
         .post(INNERTUBE_PLAYER_URL)
         .header("Content-Type", "application/json")
         .header("User-Agent", "Mozilla/5.0")
         .header("Origin", "https://www.youtube.com")
         .send(payload.to_string())
-        .map_err(|err| {
-            crate::Error::Io(std::io::Error::other(format!("innertube player: {err}")))
-        })?;
-    let body = response.body_mut().read_to_string().map_err(|err| {
-        crate::Error::Io(std::io::Error::other(format!(
-            "innertube player body: {err}"
-        )))
-    })?;
+        .and_then(|mut response| response.body_mut().read_to_string())
+        .map_err(|err| crate::Error::from_request("innertube player", err))?;
     let root: Value = serde_json::from_str(&body)
         .map_err(|err| crate::Error::Media(format!("invalid innertube player JSON: {err}")))?;
+    // A refusal is an answer too, and must not be kept as the details.
+    if root.get("videoDetails").is_none() && root.get("microformat").is_none() {
+        return Err(crate::Error::Media("innertube player: no details".into()));
+    }
     Ok(parse_youtube_player_json(&root))
 }
 
