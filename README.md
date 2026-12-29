@@ -4,12 +4,11 @@
 
 A music player for the terminal, built around three ideas: **simple** to use, **fast**
 and light, and **yours** to change. Your files and the online catalogs share one
-search, one queue and one library. No account needed, no statistics collected.
+search, one queue and one library.
 
-![musicah playing an album, with the library on the left and the queue and the cover on the right](docs/images/player.png)
+**No account needed, no statistics collected.**
 
-> **Early version, made in spare time.** It is developed and used every day on
-> Linux. Windows works too, but has had much less testing: reports are welcome.
+![Searching for "harbour", going down the results and playing one](docs/images/search.gif)
 
 ## Install
 
@@ -19,24 +18,43 @@ search, one queue and one library. No account needed, no statistics collected.
 curl -fsSL https://raw.githubusercontent.com/musicah-player/musicah/main/install.sh | sh
 ```
 
-**Windows** 10 or 11, in PowerShell or Windows Terminal
+**Windows** 10 or 11 (beta), in PowerShell or Windows Terminal
 
 ```powershell
 irm https://raw.githubusercontent.com/musicah-player/musicah/main/install.ps1 | iex
 ```
 
-![The installer: it checks the download, asks where the music is and offers to start musicah](docs/images/install.gif)
+musicah goes in your user folder and needs no administrator rights. Only the audio
+libraries of the system do, if they are missing: the installer shows the command and asks
+first.
 
-It goes in your user folder, with no administrator rights, after its SHA-256 has
-been checked. **To update**, run the same command again. **To remove it**:
+Would you rather not pipe a script to the shell? [Read it](install.sh) before, or take the
+program from the [releases](https://github.com/musicah-player/musicah/releases). GitHub
+builds them from the code in this repository, and the installer checks their SHA-256.
+
+<details>
+<summary>What the installer looks like</summary>
+
+![The installer: it checks the download, asks where the music is and offers to start musicah](docs/images/install.png)
+
+</details>
+
+<details>
+<summary>Update or remove it</summary>
+
+**To update**, run the same command again. **To remove it**, on Linux:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/musicah-player/musicah/main/install.sh | sh -s -- --uninstall
 ```
 
+On Windows:
+
 ```powershell
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/musicah-player/musicah/main/install.ps1))) -Uninstall
 ```
+
+</details>
 
 <details>
 <summary>What it needs</summary>
@@ -45,12 +63,72 @@ curl -fsSL https://raw.githubusercontent.com/musicah-player/musicah/main/install
   Debian 12, Fedora, Arch and openSUSE Tumbleweed are fine. If the audio libraries
   are missing, the installer shows the command that adds them.
 - **Terminal**: any modern one. Covers are sharp where it supports sixel graphics
-  (foot, Windows Terminal 1.22 or later) and drawn with blocks elsewhere.
+  (foot, Windows Terminal 1.22 or later) or those of kitty, and drawn with blocks elsewhere.
 - **Online music**: [yt-dlp](https://github.com/yt-dlp/yt-dlp) and
   [Deno](https://deno.com). If you do not have them, musicah downloads its own copies
   the first time (see [Online music](#online-music)).
 
 </details>
+
+## What it does
+
+![YouTube Music, SoundCloud and your files go into one search, one queue and one library, played by its own audio engine](docs/images/how-it-works.svg)
+
+**Simple**
+
+- Artist pages, full albums, favorites, playlists and listening history
+- A queue with undo, that you find again the next time
+- Downloads for listening offline, in the original format
+
+<details>
+<summary>See the library, the queue and the playlists</summary>
+
+![Opening an artist, playing a track, keeping it in Favorites](docs/images/library.gif)
+
+![Queueing four tracks, moving one up and saving the queue as a playlist](docs/images/queue.gif)
+
+![Adding tracks to a playlist, opening it and changing the order](docs/images/playlists.gif)
+
+</details>
+
+**Fast**
+
+![20 ms to open, 23 MB of memory while it plays, 14 MB to download](docs/images/speed.svg)
+
+- Songs from YouTube Music are found in about half a second and start in about a second
+  and a half
+- Its own audio engine, written in Rust: no browser, no Electron, no mpv
+- Less than 5% of one processor core while it plays
+
+**Yours**
+
+- [Settings](#settings) in one readable file, and a library that stays on your computer
+- In English or Italian, and easy to [translate](CONTRIBUTING.md#adding-a-language)
+- Media keys and desktop controls on Linux
+- Free software, with code that is meant to be [read and changed](CONTRIBUTING.md)
+
+## It dresses like your desktop
+
+musicah has no colors of its own: change the theme of your terminal, and it follows.
+
+![The same musicah while the terminal goes through five color themes](docs/images/themes.gif)
+
+## Also without the interface
+
+musicah can be a piece of something else: a script, a keyboard shortcut, an alarm clock, a
+home automation.
+
+![Playing a song and reading the statistics from the command line](docs/images/commands.gif)
+
+```sh
+musicah play "artist title"       # search and play, or give it a file or a link
+musicah download "artist title"   # keep a song in your music folder
+musicah --info                    # versions, audio outputs, your statistics
+```
+
+`play` needs no terminal, ends with the song, and its exit code says whether it worked. On
+Linux, other programs can also control the interface through MPRIS, for example with
+`playerctl`.
 
 ## First steps
 
@@ -68,47 +146,6 @@ Type `musicah`. The last row always shows the keys that matter where you are, an
 | `R` | Read the music in your folder |
 | `L` | Switch between English and Italian |
 | `q` | Quit: next time you find the queue where you left it |
-
-## What it does
-
-![YouTube Music, SoundCloud and your files go into one search, one queue and one library, played by its own audio engine](docs/images/how-it-works.svg)
-
-**Simple**
-
-- One search and one queue for everything, kept between sessions, with undo
-- Artist pages, full albums, favorites, playlists and listening history
-- Nothing to set up: it takes care of the programs it needs
-- Downloads for listening offline, in the original format
-
-**Fast**
-
-![20 ms to open, 23 MB of memory while it plays, 14 MB to download](docs/images/speed.svg)
-
-- Its own audio engine, written in Rust: no browser, no Electron, no mpv
-- Gapless playback and even volume from one track to the next
-- 2 or 3% of one processor core while it plays
-
-<sub>Version 0.1.0 with local files, on a laptop with Linux and an AMD Ryzen 7 4800H.
-yt-dlp and Deno, which online music needs, are separate.</sub>
-
-**Yours**
-
-- It takes the colors of your terminal and follows your theme
-- [Settings](#settings) in one readable file, English and Italian, 14 logos to choose from
-- Your library is a file on your computer
-- Media keys and desktop controls on Linux
-- Free software, with code that is meant to be [read and changed](CONTRIBUTING.md)
-
-It also works without the interface:
-
-```sh
-musicah play "artist title"    # search and play, or give it a file or a link
-musicah --info                 # versions, audio outputs, your statistics
-```
-
-<p align="center">
-  <img src="docs/images/info.png" width="560" alt="The information screen, with the logo, the versions and the listening statistics">
-</p>
 
 ## Settings
 
@@ -171,8 +208,11 @@ something is missing, [say it in an issue](https://github.com/musicah-player/mus
 
 ## Online music
 
-musicah talks directly to YouTube, YouTube Music and SoundCloud, without an account,
-and to GitHub for updates. There are no other servers and no statistics are collected.
+musicah talks directly to YouTube, YouTube Music and SoundCloud, and to GitHub for
+updates. There are no other servers.
+
+<details>
+<summary>What it asks, and when</summary>
 
 To start at once, musicah asks YouTube for the address of a track as soon as you stop on
 it, and for the one you left when you open the program. At times it also reads the last
@@ -180,11 +220,18 @@ KiB of the track, to check that the address works. While a track plays, the next
 the queue is downloaded to memory. YouTube gives every anonymous visitor a number: musicah
 keeps it only while it runs.
 
+</details>
+
+<details>
+<summary>yt-dlp and Deno</summary>
+
 To open online tracks it needs yt-dlp and Deno. It uses the ones on your system when
-they are current. Otherwise it keeps its own copies (about 100 MB each), downloaded
+they are current. Otherwise it keeps its own copies (about 100 MB each on disk), downloaded
 from their official GitHub releases and checked against their SHA-256. While its
 interface is open it looks for a new yt-dlp once a day, because an old one stops working
-when YouTube changes something, and goes back to the previous one if the new one fails.
+when YouTube changes something, and goes back to the previous one if the new one fails. The first download is about 85 MB.
+
+</details>
 
 musicah is an unofficial project, not affiliated with or endorsed by Google, YouTube or
 SoundCloud; their names belong to their owners. It relies on interfaces that can change
@@ -197,23 +244,17 @@ for respecting the terms of the services you use and the rights of the artists.
   one in `audio_device`.
 - **Online tracks do not start**: run musicah again after a few minutes, it may have
   downloaded a newer yt-dlp. If you set `update_tools = false`, update yt-dlp yourself.
-- **Covers made of blocks**: your terminal does not support sixel graphics.
+- **Covers made of blocks**: your terminal does not support sixel or kitty
+  graphics, or it is Konsole, where they are turned off for now.
 
-Anything else: [open an issue](https://github.com/musicah-player/musicah/issues). The
-log, `musicah.log`, is in the folder of the queue.
+Anything else: [open an issue](https://github.com/musicah-player/musicah/issues). The log
+often says why. It is `~/.local/state/musicah/musicah.log` on Linux and
+`%LOCALAPPDATA%\musicah\state\musicah.log` on Windows.
 
-## Build it yourself
+## Change it
 
-You need Rust 1.89 or later and, on Linux, a C compiler, Clang and the development
-files of PipeWire, ALSA, SQLite and Opus; on Windows, Visual Studio Build Tools and
-CMake.
-
-```sh
-cargo build --release
-```
-
-Do you want to change something? [CONTRIBUTING.md](CONTRIBUTING.md) says where things
-are.
+[CONTRIBUTING.md](CONTRIBUTING.md) says how to build musicah, where things are and how to
+add a language.
 
 ## License
 
@@ -226,3 +267,15 @@ no warranty.
 
 `vendor/symphonia-format-mkv` is a patched copy of a Symphonia crate and keeps its own
 license, the MPL 2.0.
+
+<details>
+<summary>About the pictures and the numbers</summary>
+
+The artists and songs in the pictures are invented; the online delays in the animations are
+the measured ones. The numbers come from a laptop with an AMD Ryzen 7 4800H and Linux, with
+local files; on battery musicah opens in 23 ms. The online times are the median of 8
+searches on a home connection. The Windows version passes the automatic tests, but has not
+been tried by hand yet: reports are welcome. The wallpapers are photos from Pexels and
+Pixabay.
+
+</details>

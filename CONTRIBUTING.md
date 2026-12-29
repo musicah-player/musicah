@@ -7,6 +7,15 @@ few days.
 you did just before. **An idea?** Open an issue before writing code, so that nobody works
 for nothing.
 
+## Building it
+
+You need Rust 1.89 or later and, on Linux, a C compiler, Clang and the development files of
+PipeWire, ALSA, SQLite and Opus; on Windows, Visual Studio Build Tools and CMake.
+
+```sh
+cargo build --release
+```
+
 ## Trying a change
 
 ```sh
