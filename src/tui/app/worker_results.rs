@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use std::slice;
 use std::time::Instant;
 
+use crate::Error;
 use crate::catalog::{AlbumWithTracks, ArtistPage, ArtistSummary};
 use crate::engine::Command;
 use crate::i18n::Text;
@@ -14,16 +15,16 @@ use crate::tui::actions;
 use crate::tui::library_views::{
     self, refresh_local_files_view, reload_downloaded_refs, reload_playlists,
 };
+use crate::tui::playback::limited_message;
 use crate::tui::state::{
     ActivityKind, AlbumListKind, ArtistListKind, ArtistSection, MainView, Overlay, Pane,
     SearchMode, TrackListKind, TrackRow,
 };
-use crate::tui::worker::{ArtistMore, Job, JobResult, NotFoundKind, Reply};
-use crate::types::{MediaRequest, TrackInfo, TrackRef};
+use crate::tui::worker::{ArtistMore, JobResult, NotFoundKind, Reply};
+use crate::types::{MediaRequest, SourceKind, TrackInfo, TrackRef};
 
 use super::App;
 
-/// Tells the results of a search from any others.
 fn results_title(mode: SearchMode, query: &str, t: &Text) -> String {
     format!("{} — {query}", mode.label(t))
 }
@@ -57,20 +58,26 @@ impl App {
                     self.state.set_toast(t.toast_stream_refreshed);
                 }
             }
-            JobResult::LookAheadFailed(error) => self.guess.failed(&error, Instant::now()),
             JobResult::Refreshed(Err(err)) => {
-                self.state
-                    .set_toast(format!("{}: {err}", t.toast_refresh_failed));
+                let source = self.active_ref.as_ref().map(TrackRef::kind);
+                self.pause_guesses(source, &err);
+                let message = match (&err, source) {
+                    (Error::Limited(_), Some(source)) => limited_message(source, t),
+                    _ => format!("{}: {err}", t.toast_refresh_failed),
+                };
+                self.state.set_toast(message);
+            }
+            JobResult::LookAheadFailed(error) => {
+                self.pause_guesses(Some(SourceKind::YouTube), &error);
             }
             JobResult::SongsFound {
                 mode,
                 query,
                 tracks,
             } => self.show_songs(mode, &query, tracks),
-            JobResult::SoundCloudFound { query, tracks } => {
-                let title = results_title(SearchMode::BestAll, &query, t);
+            JobResult::SoundCloudFound { number, tracks } => {
                 self.state
-                    .extend_results(&title, TrackRow::from_infos(tracks));
+                    .extend_results(number, TrackRow::from_infos(tracks));
             }
             JobResult::AlbumListFound { query, albums } => self.show_albums(&query, albums),
             JobResult::ArtistListFound { query, artists } => self.show_artists(&query, artists),
@@ -158,12 +165,10 @@ impl App {
         let from_soundcloud =
             |track: &TrackInfo| matches!(track.track_ref, TrackRef::SoundCloud(_));
         if mode == SearchMode::BestAll && count > 0 && !tracks.iter().any(from_soundcloud) {
-            self.state.awaiting_soundcloud = Some(title.clone());
-            let job = Job::SearchSoundCloudToo {
-                query: query.to_owned(),
-                found: tracks.clone(),
-            };
-            self.worker.send(job);
+            let number = self
+                .worker
+                .search_soundcloud_too(query.to_owned(), tracks.clone());
+            self.state.awaiting_soundcloud = Some((number, title.clone()));
         }
         self.state
             .show_tracks(title, TrackListKind::Results, TrackRow::from_infos(tracks));
@@ -176,7 +181,7 @@ impl App {
         let t = self.text();
         let count = albums.len();
         mark_saved_albums(&self.library, &mut albums);
-        let title = format!("{} — {query}", SearchMode::YouTubeMusicAlbums.label(t));
+        let title = results_title(SearchMode::YouTubeMusicAlbums, query, t);
         self.state
             .show_albums(title, AlbumListKind::Results, albums);
         self.state.pane = Pane::Main;
@@ -187,7 +192,7 @@ impl App {
     fn show_artists(&mut self, query: &str, artists: Vec<ArtistSummary>) {
         let t = self.text();
         let count = artists.len();
-        let title = format!("{} — {query}", SearchMode::YouTubeMusicArtists.label(t));
+        let title = results_title(SearchMode::YouTubeMusicArtists, query, t);
         self.state
             .show_artists(title, ArtistListKind::Results, artists);
         self.state.pane = Pane::Main;

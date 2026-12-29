@@ -620,27 +620,49 @@ fn late_results_go_to_the_end_of_their_own_list() {
         let tracks = state.current_track_infos();
         tracks.into_iter().map(|track| track.title).collect()
     };
-    state.show_tracks("Best — song", TrackListKind::Results, rows(&["a", "b"]));
-    state.pane = Pane::Main;
+    let search = |state: &mut AppState, number| {
+        state.show_tracks("Best — song", TrackListKind::Results, rows(&["a", "b"]));
+        state.pane = Pane::Main;
+        state.awaiting_soundcloud = Some((number, "Best — song".into()));
+    };
+    search(&mut state, 1);
     state.main_selected = 1;
-    state.awaiting_soundcloud = Some("Best — song".into());
-    state.extend_results("Best — song", rows(&["c"]));
-    assert_eq!(state.awaiting_soundcloud, None);
+    state.extend_results(1, rows(&["c"]));
     assert_eq!(shown(&state), ["a", "b", "c"]);
     assert_eq!(state.main_selected, 1);
+    assert_eq!(state.awaiting_soundcloud, None);
 
-    // Another search in the meantime.
-    state.extend_results("Best — other", rows(&["d"]));
+    // The same search twice: only the second answer counts, and only once.
+    search(&mut state, 2);
+    search(&mut state, 3);
+    for number in [2, 3, 3] {
+        state.extend_results(number, rows(&["c"]));
+    }
     assert_eq!(shown(&state), ["a", "b", "c"]);
 
-    // The list is behind something opened from it.
-    state.push_view(MainView::track_list(
-        "Album",
-        TrackListKind::Results,
-        rows(&["x"]),
-    ));
-    state.extend_results("Best — song", rows(&["e"]));
-    assert_eq!(shown(&state), ["x"]);
+    // The list is behind something opened from it, where nothing moves.
+    search(&mut state, 4);
+    let album = rows(&["x", "y", "x"]);
+    state.push_view(MainView::track_list("Album", TrackListKind::Results, album));
+    state.main_selected = 2;
+    state.extend_results(4, rows(&["e"]));
+    assert_eq!(shown(&state), ["x", "y", "x"]);
+    assert_eq!(state.main_selected, 2);
     assert!(state.pop_view());
-    assert_eq!(shown(&state), ["a", "b", "c", "e"]);
+    assert_eq!(shown(&state), ["a", "b", "e"]);
+}
+
+#[test]
+fn online_results_are_sorted_by_everyones_plays() {
+    let mut state = AppState::new(SearchSource::YouTubeMusic, Language::En);
+    let rows = [("a", 1), ("b", 900), ("c", 500)].map(|(id, plays)| {
+        let mut info = track(id, id);
+        info.online_plays = Some(plays);
+        TrackRow::new(info)
+    });
+    state.show_tracks("Best — song", TrackListKind::Results, rows.to_vec());
+    while state.cycle_sort().unwrap().key != SortKey::PlayCount {}
+    let tracks = state.current_track_infos();
+    let titles: Vec<&str> = tracks.iter().map(|track| track.title.as_str()).collect();
+    assert_eq!(titles, ["b", "c", "a"]);
 }

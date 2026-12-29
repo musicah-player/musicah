@@ -163,6 +163,7 @@ pub struct Text {
     /// After a short number: thousands, millions, billions.
     pub count_units: [&'static str; 3],
     pub decimal_mark: &'static str,
+    pub thousands_mark: char,
     pub info_likes: &'static str,
     pub info_reposts: &'static str,
     pub info_not_measured: &'static str,

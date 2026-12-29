@@ -236,9 +236,8 @@ fn sort_track_rows(rows: &mut [TrackRow], spec: SortSpec) {
                 (None, Some(_)) => std::cmp::Ordering::Greater,
                 (None, None) => cmp_ci(&a.info.title, &b.info.title),
             },
-            SortKey::PlayCount => a
-                .play_count
-                .cmp(&b.play_count)
+            SortKey::PlayCount => plays(a)
+                .cmp(&plays(b))
                 .then_with(|| cmp_ci(&a.info.title, &b.info.title)),
             SortKey::Recent => a
                 .last_played_at
@@ -252,6 +251,12 @@ fn sort_track_rows(rows: &mut [TrackRow], spec: SortSpec) {
             SortDir::Desc => ord.reverse(),
         }
     });
+}
+
+/// The user's own plays in the library, everyone's in the online results: a row
+/// has only one of the two.
+fn plays(row: &TrackRow) -> u64 {
+    row.play_count.max(row.info.online_plays.unwrap_or(0))
 }
 
 fn sort_albums(albums: &mut [AlbumInfo], spec: SortSpec) {

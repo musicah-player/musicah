@@ -136,25 +136,33 @@ impl AppState {
         self.set_root_view(MainView::track_list(title, kind, rows));
     }
 
-    /// Adds late results at the end of those already shown under `title`, also
+    /// Adds the late results of the awaited search at the end of its list, also
     /// if the user opened something from there in the meantime.
-    pub fn extend_results(&mut self, title: &str, more: Vec<TrackRow>) {
-        self.awaiting_soundcloud
-            .take_if(|awaiting| awaiting == title);
-        let views = self.nav_stack.iter_mut().map(|snapshot| &mut snapshot.view);
-        for view in views.chain([&mut self.main_view]) {
-            if let MainView::TrackList {
+    pub fn extend_results(&mut self, number: u64, more: Vec<TrackRow>) {
+        let awaited = self
+            .awaiting_soundcloud
+            .take_if(|(awaited, _)| *awaited == number);
+        let Some((_, title)) = awaited else {
+            return;
+        };
+        let extend = |view: &mut MainView| match view {
+            MainView::TrackList {
                 title: shown,
                 kind: TrackListKind::Results,
                 all_rows,
                 ..
-            } = view
-                && shown == title
-            {
+            } if *shown == title => {
                 all_rows.extend(more.iter().cloned());
+                true
             }
+            _ => false,
+        };
+        for snapshot in &mut self.nav_stack {
+            extend(&mut snapshot.view);
         }
-        self.apply_view_transform();
+        if extend(&mut self.main_view) {
+            self.apply_view_transform();
+        }
     }
 
     pub fn show_albums(

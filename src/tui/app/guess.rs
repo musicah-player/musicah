@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use crate::Error;
 use crate::tui::playback::resolve_local_override;
 use crate::tui::state::Overlay;
-use crate::types::TrackRef;
+use crate::types::{SourceKind, TrackRef};
 
 use super::App;
 
@@ -75,6 +75,13 @@ impl App {
             .filter(|track_ref| !busy && self.active_ref.as_ref() != Some(*track_ref));
         if let Some(track_ref) = self.guess.follow(selected, Instant::now()) {
             self.look_ahead(&track_ref);
+        }
+    }
+
+    /// After a refused request: only YouTube tracks are looked up ahead.
+    pub(super) fn pause_guesses(&mut self, source: Option<SourceKind>, error: &Error) {
+        if source == Some(SourceKind::YouTube) {
+            self.guess.failed(error, Instant::now());
         }
     }
 

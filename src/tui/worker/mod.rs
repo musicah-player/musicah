@@ -76,6 +76,8 @@ pub enum Job {
     },
     /// What SoundCloud adds to the results of [`Job::SearchBest`].
     SearchSoundCloudToo {
+        /// Only the last one asked for is of any use.
+        number: u64,
         query: String,
         found: Vec<TrackInfo>,
     },
@@ -153,7 +155,7 @@ pub enum JobResult {
         tracks: Vec<TrackInfo>,
     },
     SoundCloudFound {
-        query: String,
+        number: u64,
         tracks: Vec<TrackInfo>,
     },
     AlbumListFound {
@@ -258,6 +260,7 @@ pub struct Worker {
     cache: Cache,
     looking_ahead: Arc<Ahead>,
     latest_play_generation: Arc<AtomicU64>,
+    latest_soundcloud_search: Arc<AtomicU64>,
 }
 
 impl Worker {
@@ -268,6 +271,7 @@ impl Worker {
         let details_cache: DetailsCache = Arc::default();
         let looking_ahead: Arc<Ahead> = Arc::default();
         let latest_play_generation = Arc::new(AtomicU64::new(0));
+        let latest_soundcloud_search = Arc::new(AtomicU64::new(0));
         // Nobody waits for the threads, as yt-dlp may take long: they end once
         // the worker is gone and with it their queues.
         let queue = |name: &str| {
@@ -281,6 +285,7 @@ impl Worker {
                 details_cache: details_cache.clone(),
                 ahead: looking_ahead.clone(),
                 latest_play_generation: latest_play_generation.clone(),
+                latest_soundcloud_search: latest_soundcloud_search.clone(),
             };
             thread::Builder::new()
                 .name(name.into())
@@ -305,7 +310,20 @@ impl Worker {
             cache,
             looking_ahead,
             latest_play_generation,
+            latest_soundcloud_search,
         }
+    }
+
+    /// Asks SoundCloud what it adds to `found`. Returns the number its answer
+    /// will have; earlier searches still waiting are skipped.
+    pub fn search_soundcloud_too(&self, query: String, found: Vec<TrackInfo>) -> u64 {
+        let number = self.latest_soundcloud_search.fetch_add(1, Ordering::AcqRel) + 1;
+        self.send(Job::SearchSoundCloudToo {
+            number,
+            query,
+            found,
+        });
+        number
     }
 
     /// Updates the current play generation so queued stale `ResolveAndPlay`

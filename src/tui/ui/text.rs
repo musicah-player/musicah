@@ -6,20 +6,24 @@ use ratatui::text::Span;
 use crate::i18n::Text;
 use crate::types::SourceKind;
 
-pub(super) fn format_count(n: u64) -> String {
+pub(super) fn format_count(n: u64, t: &Text) -> String {
     let s = n.to_string();
     let mut out = String::with_capacity(s.len() + s.len() / 3);
     for (i, ch) in s.chars().rev().enumerate() {
         if i > 0 && i % 3 == 0 {
-            out.push(',');
+            out.push(t.thousands_mark);
         }
         out.push(ch);
     }
     out.chars().rev().collect()
 }
 
-/// A count in a few columns: `1.2B`, `34M`, `999`.
+/// A count in a few columns: `1.2B`, `34M`, `9999`.
 pub(super) fn format_count_short(n: u64, t: &Text) -> String {
+    // As short as with a unit, and exact.
+    if n < 10_000 {
+        return n.to_string();
+    }
     let unit_and_name = [1_000_000_000, 1_000_000, 1_000]
         .into_iter()
         .zip(t.count_units.iter().rev())

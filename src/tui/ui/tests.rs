@@ -252,10 +252,12 @@ fn meter_state_rises_on_signal_and_decays_when_paused() {
 
 #[test]
 fn formats_large_counts_with_commas() {
-    assert_eq!(format_count(0), "0");
-    assert_eq!(format_count(999), "999");
-    assert_eq!(format_count(1_287_881), "1,287,881");
-    assert_eq!(format_count(114_054_786), "114,054,786");
+    let (en, it) = (i18n::text(Language::En), i18n::text(Language::It));
+    assert_eq!(format_count(1_287_881, it), "1.287.881");
+    assert_eq!(format_count(0, en), "0");
+    assert_eq!(format_count(999, en), "999");
+    assert_eq!(format_count(1_287_881, en), "1,287,881");
+    assert_eq!(format_count(114_054_786, en), "114,054,786");
 }
 
 fn rendered(state: &AppState, width: u16, height: u16) -> String {
@@ -400,7 +402,8 @@ fn short_counts_fit_in_a_few_columns() {
     let en = |n| format_count_short(n, i18n::text(Language::En));
     let it = |n| format_count_short(n, i18n::text(Language::It));
     assert_eq!(en(999), "999");
-    assert_eq!(en(1_000), "1K");
+    assert_eq!(en(5_200), "5200");
+    assert_eq!(en(10_000), "10K");
     assert_eq!(en(2_300_000), "2.3M");
     assert_eq!(en(34_900_000), "34M");
     assert_eq!(en(1_200_000_000), "1.2B");

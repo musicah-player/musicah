@@ -175,7 +175,8 @@ musicah talks directly to YouTube, YouTube Music and SoundCloud, without an acco
 and to GitHub for updates. There are no other servers and no statistics are collected.
 
 To start at once, musicah asks YouTube for the address of a track as soon as you stop on
-it, before you play it. No audio is downloaded until you do. YouTube gives every
+it, before you play it. No audio is downloaded until you do, except at times the last KiB
+of the track, to check that the address works. YouTube gives every
 anonymous visitor a number: musicah keeps it only while it runs.
 
 To open online tracks it needs yt-dlp and Deno. It uses the ones on your system when

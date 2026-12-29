@@ -33,6 +33,7 @@ pub(super) struct JobRunner {
     pub(super) details_cache: DetailsCache,
     pub(super) ahead: Arc<Ahead>,
     pub(super) latest_play_generation: Arc<AtomicU64>,
+    pub(super) latest_soundcloud_search: Arc<AtomicU64>,
 }
 
 impl JobRunner {
@@ -92,7 +93,10 @@ impl JobRunner {
                     },
                     Err(err) => {
                         logging::warn("worker", &format!("pre-resolve failed: {err}"));
-                        return None;
+                        if !matches!(track.track_ref, TrackRef::YouTube(_)) {
+                            return None;
+                        }
+                        JobResult::LookAheadFailed(err)
                     }
                 }
             }
@@ -124,18 +128,21 @@ impl JobRunner {
                 },
                 Err(err) => failed("search failed", err),
             },
-            Job::SearchSoundCloudToo { query, found } => {
-                match self.catalog.search_soundcloud_beyond(&query, &found) {
-                    Ok(tracks) => JobResult::SoundCloudFound { query, tracks },
-                    // There are results already: not worth a message.
-                    Err(err) => {
-                        logging::warn("catalog", &format!("SoundCloud search failed: {err}"));
-                        JobResult::SoundCloudFound {
-                            query,
-                            tracks: Vec::new(),
-                        }
-                    }
+            Job::SearchSoundCloudToo {
+                number,
+                query,
+                found,
+            } => {
+                if self.latest_soundcloud_search.load(Ordering::Acquire) != number {
+                    return None;
                 }
+                let found = self.catalog.search_soundcloud_beyond(&query, &found);
+                // There are results already: a failure is not worth a message.
+                let tracks = found.unwrap_or_else(|err| {
+                    logging::warn("catalog", &format!("SoundCloud search failed: {err}"));
+                    Vec::new()
+                });
+                JobResult::SoundCloudFound { number, tracks }
             }
             Job::Connect => {
                 self.catalog.connect();

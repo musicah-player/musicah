@@ -3,6 +3,7 @@
 //! They have their own threads, so that they never delay playback or searches.
 //! Quitting stops the running `yt-dlp` processes.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -33,23 +34,23 @@ struct Shared {
     waiting: Mutex<Receiver<Waiting>>,
     /// Number of the last request.
     asked: AtomicU64,
-    /// A source that limits the requests, and the last one it is not worth
-    /// sending: those made later are a new attempt of the user.
-    limited: Mutex<Option<(SourceKind, u64)>>,
+    /// The sources that limit the requests, and the last request it is not worth
+    /// sending to each: those made later are a new attempt of the user.
+    limited: Mutex<HashMap<SourceKind, u64>>,
     shutdown: AtomicBool,
 }
 
 impl Shared {
     fn limit(&self, source: SourceKind) {
         let last = self.asked.load(Ordering::Relaxed);
-        *self.limited.lock().unwrap_or_else(|e| e.into_inner()) = Some((source, last));
+        let mut limited = self.limited.lock().unwrap_or_else(|e| e.into_inner());
+        limited.insert(source, last);
     }
 
     fn is_limited(&self, request: &Waiting) -> bool {
-        let limited = *self.limited.lock().unwrap_or_else(|e| e.into_inner());
-        limited.is_some_and(|(source, last)| {
-            source == request.track.track_ref.kind() && request.number <= last
-        })
+        let limited = self.limited.lock().unwrap_or_else(|e| e.into_inner());
+        let last = limited.get(&request.track.track_ref.kind());
+        last.is_some_and(|last| request.number <= *last)
     }
 }
 
@@ -69,7 +70,7 @@ impl Downloader {
         let shared = Arc::new(Shared {
             waiting: Mutex::new(waiting),
             asked: AtomicU64::new(0),
-            limited: Mutex::new(None),
+            limited: Mutex::default(),
             shutdown: AtomicBool::new(false),
         });
         let (tx, rx) = mpsc::channel();
@@ -134,14 +135,18 @@ fn worker_loop(shared: &Shared, tx: &Sender<DownloadEvent>, dest_dir: &Path) {
             Err(Error::Limited("not asked, after another refusal".into()))
         } else {
             let track = &request.track;
-            download::download_track(
+            let outcome = download::download_track(
                 &ytdlp,
                 &track.track_ref,
                 Some(track),
                 dest_dir,
                 Some(shutdown),
                 false,
-            )
+            );
+            if let Err(Error::Limited(_)) = &outcome {
+                shared.limit(track.track_ref.kind());
+            }
+            outcome
         };
         if shutdown.load(Ordering::Relaxed) {
             break;
@@ -152,9 +157,6 @@ fn worker_loop(shared: &Shared, tx: &Sender<DownloadEvent>, dest_dir: &Path) {
             title,
             ..
         } = request.track;
-        if let Err(Error::Limited(_)) = &outcome {
-            shared.limit(origin.kind());
-        }
         if let Err(err) = &outcome {
             logging::warn(
                 "download",
@@ -192,13 +194,14 @@ mod tests {
         }
         drop(pool);
     }
+
     #[test]
     fn a_refusal_stops_only_what_was_already_waiting() {
         let (_queue, waiting) = mpsc::channel();
         let shared = Shared {
             waiting: Mutex::new(waiting),
             asked: AtomicU64::new(3),
-            limited: Mutex::new(None),
+            limited: Mutex::default(),
             shutdown: AtomicBool::new(false),
         };
         let request = |number, track_ref| Waiting {
@@ -211,7 +214,10 @@ mod tests {
         assert!(!shared.is_limited(&request(3, youtube())));
         shared.limit(SourceKind::YouTube);
         assert!(shared.is_limited(&request(3, youtube())));
-        assert!(!shared.is_limited(&request(3, soundcloud)));
+        assert!(!shared.is_limited(&request(3, soundcloud.clone())));
         assert!(!shared.is_limited(&request(4, youtube())));
+        shared.limit(SourceKind::SoundCloud);
+        assert!(shared.is_limited(&request(3, soundcloud)));
+        assert!(shared.is_limited(&request(3, youtube())));
     }
 }

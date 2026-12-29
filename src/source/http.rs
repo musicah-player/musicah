@@ -55,7 +55,7 @@ const MAX_FORBIDDEN_OPEN_RETRIES: u32 = 4;
 const MAX_FORBIDDEN_FETCHER_RETRIES: u32 = 2;
 /// How long an unused connection may serve again: opening another takes longer
 /// than many answers.
-const IDLE_CONNECTION: Duration = Duration::from_secs(60);
+pub(crate) const IDLE_CONNECTION: Duration = Duration::from_secs(60);
 /// Below this many buffered bytes ahead, the reader counts as starving.
 const STARVING: u64 = 64 * 1024;
 /// New URLs refused in a row before giving up on the track.

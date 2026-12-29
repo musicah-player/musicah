@@ -9,9 +9,9 @@ pub use pages::{
 };
 
 use std::io;
-use std::sync::LazyLock;
+use std::sync::{LazyLock, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use ureq::Agent;
@@ -19,7 +19,7 @@ use ureq::Agent;
 use crate::catalog::{AlbumWithTracks, ArtistSummary, parse_json};
 use crate::library::AlbumInfo;
 use crate::logging;
-use crate::source::http::agent_with_timeout;
+use crate::source::http::{IDLE_CONNECTION, agent_with_timeout};
 use crate::source::ytdlp::visitor;
 use crate::types::TrackInfo;
 
@@ -41,6 +41,13 @@ static AGENT: LazyLock<Agent> = LazyLock::new(|| agent_with_timeout(TIMEOUT));
 /// Opens the two connections of [`search_popular_songs`], which then takes a
 /// third less.
 pub(super) fn connect() {
+    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if last.is_some_and(|last| last.elapsed() < IDLE_CONNECTION) {
+        return;
+    }
+    *last = Some(Instant::now());
+    drop(last);
     // The requests that follow will tell what is wrong.
     let open = || drop(AGENT.get(NOTHING_URL).call());
     thread::scope(|scope| {

@@ -241,10 +241,11 @@ impl App {
     fn on_play_failure(&mut self, outcome: FailureOutcome) {
         if let FailureOutcome::Exhausted {
             error: error @ Error::Limited(_),
+            source,
             ..
         } = &outcome
         {
-            self.guess.failed(error, Instant::now());
+            self.pause_guesses(Some(*source), error);
         }
         let (mut ctx, state) = self.ctx();
         ctx.on_play_failure(state, outcome);

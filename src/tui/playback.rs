@@ -102,7 +102,7 @@ impl KeyCtx<'_> {
                 state.starting_message = None;
                 state.resume = self.play_ctrl.start_at.take();
                 self.play_ctrl.failures += 1;
-                let (reason, skippable) = failure_reason(&error, t);
+                let (reason, skippable) = failure_reason(&error, source, t);
                 let may_skip = skippable
                     && self.play_ctrl.failures < MAX_SKIPPED_FAILURES.min(state.queue.len());
                 let next = if may_skip {
@@ -112,7 +112,7 @@ impl KeyCtx<'_> {
                 };
                 let mut toast = match error {
                     // Nothing to do with this track.
-                    Error::Limited(_) => limited_message(source, t),
+                    Error::Limited(_) => reason,
                     _ => format!("\"{title}\": {reason}"),
                 };
                 match next {
@@ -138,13 +138,13 @@ pub(super) fn limited_message(source: SourceKind, t: &i18n::Text) -> String {
 
 /// Why a track could not be played, in words the user can act on, and whether
 /// the next one is worth trying.
-fn failure_reason(error: &Error, t: &i18n::Text) -> (String, bool) {
+fn failure_reason(error: &Error, source: SourceKind, t: &i18n::Text) -> (String, bool) {
     match error {
         // Something on this computer: the error says what, skipping won't help.
         Error::Output(_) | Error::NoYtDlp(_) => (error.to_string(), false),
         // The next track would fail as well.
         Error::Offline(_) => (t.fail_offline.into(), false),
-        Error::Limited(_) => (t.fail_limited.into(), false),
+        Error::Limited(_) => (limited_message(source, t), false),
         Error::AgeRestricted => (t.fail_age.into(), true),
         Error::Protected => (t.fail_protected.into(), true),
         Error::Unavailable(_) => (t.fail_unavailable.into(), true),
@@ -215,7 +215,11 @@ mod tests {
             ),
             (Error::Media("HTTP status 418".into()), t.fail_generic, true),
             (Error::Offline("unreachable".into()), t.fail_offline, false),
-            (Error::Limited("not a bot".into()), t.fail_limited, false),
+            (
+                Error::Limited("not a bot".into()),
+                "YouTube is limiting requests, try again in a moment",
+                false,
+            ),
             (
                 Error::Output("busy".into()),
                 "audio output error: busy",
@@ -223,7 +227,7 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                failure_reason(&error, t),
+                failure_reason(&error, SourceKind::YouTube, t),
                 (reason.to_string(), skip),
                 "{error}"
             );

@@ -159,13 +159,13 @@ fn build_track_info_lines(view: &TrackInfoModalView<'_>) -> Vec<Line<'static>> {
     if let Some(det) = d {
         let mut stats = Vec::new();
         if let Some(v) = det.view_count {
-            stats.push(format!("{} {}", format_count(v), t.info_views));
+            stats.push(format!("{} {}", format_count(v, t), t.info_views));
         }
         if let Some(l) = det.like_count {
-            stats.push(format!("{} {}", format_count(l), t.info_likes));
+            stats.push(format!("{} {}", format_count(l, t), t.info_likes));
         }
         if let Some(r) = det.repost_count {
-            stats.push(format!("{} {}", format_count(r), t.info_reposts));
+            stats.push(format!("{} {}", format_count(r, t), t.info_reposts));
         }
         if !stats.is_empty() {
             push_kv(&mut lines, t.info_field_stats, &stats.join(" · "));

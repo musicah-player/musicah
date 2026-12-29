@@ -1,7 +1,5 @@
 //! News about downloads, of tracks and of the programs musicah uses.
 
-use std::time::Instant;
-
 use crate::Error;
 use crate::logging;
 use crate::tools::ToolEvent;
@@ -41,7 +39,7 @@ impl App {
             Err(err) => {
                 if let Error::Limited(_) = err {
                     self.downloads_limited_by = Some(origin.kind());
-                    self.guess.failed(&err, Instant::now());
+                    self.pause_guesses(Some(origin.kind()), &err);
                 }
                 self.state.download_batch_failed += 1;
                 self.last_download_error = Some(format!("{title}: {err}"));

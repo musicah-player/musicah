@@ -33,7 +33,7 @@ pub const IT: Text = Text {
     album_save_hint: "☆ b=salva",
     source_local: "Locale",
 
-    search_best_all: "Migliore · Tutte le fonti",
+    search_best_all: "Migliori · Tutte le fonti",
     search_ytm_songs: "YouTube Music · Brani",
     search_ytm_albums: "YouTube Music · Album",
     search_youtube: "YouTube",
@@ -88,6 +88,7 @@ pub const IT: Text = Text {
     info_views: "visualizzazioni",
     count_units: [" mila", " Mln", " Mld"],
     decimal_mark: ",",
+    thousands_mark: '.',
     info_likes: "mi piace",
     info_reposts: "repost",
     info_not_measured: "non ancora misurato",

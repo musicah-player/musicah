@@ -88,6 +88,7 @@ pub const EN: Text = Text {
     info_views: "views",
     count_units: ["K", "M", "B"],
     decimal_mark: ".",
+    thousands_mark: ',',
     info_likes: "likes",
     info_reposts: "reposts",
     info_not_measured: "not measured yet",

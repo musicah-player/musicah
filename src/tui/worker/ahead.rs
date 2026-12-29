@@ -42,12 +42,14 @@ impl Ahead {
         self.finished.notify_all();
     }
 
-    /// If this track is being looked up, waits for it instead of asking twice.
+    /// The caller is about to look up this track: if that is being done already,
+    /// waits for it, and if it was still to be done, cancels it.
     pub(super) fn wait_for(&self, track_ref: &TrackRef) {
         let mut state = self.lock();
         while state.running.as_ref() == Some(track_ref) {
             state = self.finished.wait(state).unwrap_or_else(|e| e.into_inner());
         }
+        state.wanted.take_if(|wanted| wanted == track_ref);
     }
 }
 
@@ -59,6 +61,21 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    #[test]
+    fn a_track_about_to_play_is_not_looked_up_ahead_too() {
+        let (a, b) = (
+            TrackRef::YouTube("aaaaaaaaaaa".into()),
+            TrackRef::YouTube("bbbbbbbbbbb".into()),
+        );
+        let ahead = Ahead::default();
+        ahead.want(&a);
+        assert!(ahead.begin(&a));
+        ahead.want(&b);
+        ahead.wait_for(&b);
+        ahead.end();
+        assert!(!ahead.begin(&b));
+    }
 
     #[test]
     fn only_the_last_track_runs_and_only_its_player_waits() {
