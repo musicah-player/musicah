@@ -26,6 +26,10 @@ use visitor::Visitor;
 /// limit on the whole download: a long mix on a slow line takes its time.
 pub const DOWNLOAD_STALL_TIMEOUT: Duration = Duration::from_secs(120);
 
+/// Attempts that find no network before giving up on a track. One alone may be
+/// chance; more would only delay telling the user.
+pub const MAX_OFFLINE_ATTEMPTS: u32 = 2;
+
 /// How often the size of a download is looked at.
 const PROGRESS_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 

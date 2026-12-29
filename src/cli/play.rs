@@ -17,7 +17,8 @@ use crate::engine::{Command, Engine, Event};
 use crate::source::StreamRefresh;
 use crate::source::tags;
 use crate::source::ytdlp::{
-    ResolvedTrack, YtDlp, stream_retry_backoff, use_fallback_format_for_attempt,
+    MAX_OFFLINE_ATTEMPTS, ResolvedTrack, YtDlp, stream_retry_backoff,
+    use_fallback_format_for_attempt,
 };
 use crate::types::{HttpStream, MediaInput, MediaRequest, TrackInfo, TrackRef};
 
@@ -53,6 +54,7 @@ fn resolve_online_with_retries(
 ) -> Result<(ResolvedTrack, u32), (crate::Error, u32)> {
     let max_attempts = max_attempts.max(1);
     let mut attempt = start_attempt.max(1);
+    let mut offline = 0;
     loop {
         std::thread::sleep(stream_retry_backoff(attempt));
         let fallback = use_fallback_format_for_attempt(attempt, max_attempts);
@@ -64,7 +66,9 @@ fn resolve_online_with_retries(
         match resolved {
             Ok(resolved) => return Ok((resolved, attempt)),
             Err(err) => {
-                if attempt >= max_attempts || !err.is_retryable() {
+                offline += u32::from(matches!(err, crate::Error::Offline(_)));
+                if attempt >= max_attempts || offline >= MAX_OFFLINE_ATTEMPTS || !err.is_retryable()
+                {
                     return Err((err, attempt));
                 }
                 let next = attempt + 1;

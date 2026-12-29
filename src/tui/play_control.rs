@@ -5,7 +5,9 @@ use std::time::{Duration, Instant};
 
 use crate::Error;
 use crate::queue::Queue;
-use crate::source::ytdlp::{stream_retry_backoff, use_fallback_format_for_attempt};
+use crate::source::ytdlp::{
+    MAX_OFFLINE_ATTEMPTS, stream_retry_backoff, use_fallback_format_for_attempt,
+};
 use crate::types::{TrackInfo, TrackRef};
 
 use super::worker::Job;
@@ -29,6 +31,8 @@ pub(super) struct PendingPlay {
     pub(super) local_override: Option<PathBuf>,
     pub(super) attempt: u32,
     pub(super) max_attempts: u32,
+    /// Attempts that found no network.
+    pub(super) offline: u32,
     pub(super) stage: PendingStage,
 }
 
@@ -90,6 +94,7 @@ impl PlayControl {
             local_override,
             attempt: 1,
             max_attempts,
+            offline: 0,
             stage: PendingStage::Resolving,
         });
         self.generation
@@ -205,7 +210,8 @@ impl PlayControl {
     fn fail_pending(&mut self, error: Error, now: Instant) -> (TrackRef, FailureOutcome) {
         let p = self.pending.as_mut().expect("checked pending");
         let track_ref = p.track.track_ref.clone();
-        if p.attempt < p.max_attempts && error.is_retryable() {
+        p.offline += u32::from(matches!(error, Error::Offline(_)));
+        if p.attempt < p.max_attempts && p.offline < MAX_OFFLINE_ATTEMPTS && error.is_retryable() {
             p.attempt += 1;
             let delay = stream_retry_backoff(p.attempt);
             p.stage = PendingStage::WaitingRetry { until: now + delay };
@@ -356,6 +362,26 @@ mod tests {
         assert!(ctrl.on_resolved(generation));
         assert!(ctrl.on_loaded(generation));
         assert!(ctrl.pending.is_none());
+    }
+
+    #[test]
+    fn a_missing_network_is_reported_at_the_second_attempt() {
+        let mut ctrl = PlayControl::new(5);
+        let now = Instant::now();
+        let generation = ctrl.begin(yt_track("vid00000001", "Test Song"), None);
+        let offline = || Error::Offline("network is unreachable".into());
+
+        let first = ctrl.on_resolve_error(generation, offline(), now);
+        assert!(matches!(
+            first,
+            Some((_, FailureOutcome::ScheduledRetry { attempt: 2, .. }))
+        ));
+        assert!(ctrl.take_due_retry(now + Duration::from_secs(1)).is_some());
+        let second = ctrl.on_resolve_error(generation, offline(), now);
+        assert!(matches!(
+            second,
+            Some((_, FailureOutcome::Exhausted { attempts: 2, .. }))
+        ));
     }
 
     #[test]
