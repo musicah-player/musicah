@@ -16,11 +16,21 @@ pub(super) fn lock(cache: &Cache) -> std::sync::MutexGuard<'_, HashMap<TrackRef,
     cache.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// How to get the stream of an online track.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Way {
+    /// The user is waiting for it.
+    Quick,
+    /// There is time: the URL that lasts.
+    Steady,
+    /// The last URL did not work: ignore the cache.
+    Again { fallback_format: bool },
+}
+
 pub(super) fn resolve_for_play(
     track: &TrackInfo,
     local_override: Option<&std::path::Path>,
-    force_refresh: bool,
-    use_fallback_format: bool,
+    way: Way,
     ytdlp: &YtDlp,
     cache: &Cache,
 ) -> crate::Result<MediaRequest> {
@@ -60,7 +70,7 @@ pub(super) fn resolve_for_play(
             input: MediaInput::Http(HttpStream::new(url.clone())),
         }),
         TrackRef::YouTube(_) | TrackRef::SoundCloud(_) => {
-            let cached = if force_refresh {
+            let cached = if let Way::Again { .. } = way {
                 lock(cache).remove(&track.track_ref);
                 None
             } else {
@@ -73,8 +83,13 @@ pub(super) fn resolve_for_play(
                 Some(resolved) => resolved,
                 None => {
                     // The lock is not held while yt-dlp runs.
-                    let fresh =
-                        ytdlp.resolve_with_fallback(&track.track_ref, use_fallback_format)?;
+                    let fresh = match way {
+                        Way::Quick => ytdlp.resolve_quickly(&track.track_ref),
+                        Way::Steady => ytdlp.resolve_with_fallback(&track.track_ref, false),
+                        Way::Again { fallback_format } => {
+                            ytdlp.resolve_with_fallback(&track.track_ref, fallback_format)
+                        }
+                    }?;
                     lock(cache).insert(track.track_ref.clone(), fresh.clone());
                     fresh
                 }

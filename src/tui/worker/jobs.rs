@@ -19,8 +19,9 @@ use crate::track_details::{self, TrackDetails};
 use crate::tui::state::{ArtistSection, SearchMode};
 use crate::types::{MediaRequest, TrackInfo, TrackRef};
 
+use super::ahead::Ahead;
 use super::lookup::{artist_search_queries, pick_album, pick_artist};
-use super::resolve::{lock, resolve_for_play};
+use super::resolve::{Way, is_cached_fresh, lock, resolve_for_play};
 use super::{ArtistMore, Cache, DetailsCache, Job, JobResult, NotFoundKind, Reply, Request};
 
 /// Runs the jobs of one thread.
@@ -30,6 +31,7 @@ pub(super) struct JobRunner {
     pub(super) catalog: Catalog,
     pub(super) cache: Cache,
     pub(super) details_cache: DetailsCache,
+    pub(super) ahead: Arc<Ahead>,
     pub(super) latest_play_generation: Arc<AtomicU64>,
 }
 
@@ -56,11 +58,19 @@ impl JobRunner {
                 force_refresh,
                 use_fallback_format,
             } => {
+                self.ahead.wait_for(&track.track_ref);
                 if !self.is_wanted(generation) {
                     return None;
                 }
                 let override_path = local_override.as_deref();
-                match self.resolve(&track, override_path, force_refresh, use_fallback_format) {
+                let way = if force_refresh {
+                    Way::Again {
+                        fallback_format: use_fallback_format,
+                    }
+                } else {
+                    Way::Quick
+                };
+                match self.resolve(&track, override_path, way) {
                     Ok(request) => JobResult::Resolved {
                         generation,
                         request: Box::new(request),
@@ -74,7 +84,7 @@ impl JobRunner {
             Job::PreResolve {
                 track,
                 local_override,
-            } => match self.resolve(&track, local_override.as_deref(), false, false) {
+            } => match self.resolve(&track, local_override.as_deref(), Way::Steady) {
                 Ok(request) => JobResult::PreResolved {
                     request: Box::new(request),
                 },
@@ -83,6 +93,11 @@ impl JobRunner {
                     return None;
                 }
             },
+            Job::LookAhead { track_ref } => {
+                let error = self.look_ahead(track_ref).err()?;
+                logging::info("worker", &format!("look-ahead failed: {error}"));
+                JobResult::LookAheadFailed(error)
+            }
             Job::RefreshExpired {
                 generation,
                 track_ref,
@@ -204,17 +219,20 @@ impl JobRunner {
         &self,
         track: &TrackInfo,
         local_override: Option<&Path>,
-        force_refresh: bool,
-        use_fallback_format: bool,
+        way: Way,
     ) -> crate::Result<MediaRequest> {
-        resolve_for_play(
-            track,
-            local_override,
-            force_refresh,
-            use_fallback_format,
-            &self.ytdlp,
-            &self.cache,
-        )
+        resolve_for_play(track, local_override, way, &self.ytdlp, &self.cache)
+    }
+
+    fn look_ahead(&self, track_ref: TrackRef) -> crate::Result<()> {
+        if is_cached_fresh(&lock(&self.cache), &track_ref) || !self.ahead.begin(&track_ref) {
+            return Ok(());
+        }
+        let result = self.ytdlp.resolve_only_quickly(&track_ref).map(|resolved| {
+            lock(&self.cache).insert(track_ref, resolved);
+        });
+        self.ahead.end();
+        result
     }
 
     fn renew(

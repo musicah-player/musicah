@@ -174,6 +174,10 @@ something is missing, [say it in an issue](https://github.com/musicah-player/mus
 musicah talks directly to YouTube, YouTube Music and SoundCloud, without an account,
 and to GitHub for updates. There are no other servers and no statistics are collected.
 
+To start at once, musicah asks YouTube for the address of a track as soon as you stop on
+it, before you play it. No audio is downloaded until you do. YouTube gives every
+anonymous visitor a number: musicah keeps it only while it runs.
+
 To open online tracks it needs yt-dlp and Deno. It uses the ones on your system when
 they are current. Otherwise it keeps its own copies (about 100 MB each), downloaded
 from their official GitHub releases and checked against their SHA-256. It looks for a

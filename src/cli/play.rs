@@ -56,7 +56,12 @@ fn resolve_online_with_retries(
     loop {
         std::thread::sleep(stream_retry_backoff(attempt));
         let fallback = use_fallback_format_for_attempt(attempt, max_attempts);
-        match ytdlp.resolve_with_fallback(track_ref, fallback) {
+        let resolved = if attempt == 1 {
+            ytdlp.resolve_quickly(track_ref)
+        } else {
+            ytdlp.resolve_with_fallback(track_ref, fallback)
+        };
+        match resolved {
             Ok(resolved) => return Ok((resolved, attempt)),
             Err(err) => {
                 if attempt >= max_attempts || !err.is_retryable() {

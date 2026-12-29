@@ -556,3 +556,54 @@ fn downloads_only_time_out_when_they_stall() {
     let stalled = slow_ytdlp(&dir, 0).download(&track, &template, false, false, None);
     assert!(stalled.unwrap_err().to_string().contains("timed out"));
 }
+
+/// Stands in for yt-dlp: notes how it was called, and refuses the quick way
+/// with `refusal` if there is one.
+#[cfg(unix)]
+fn picky_ytdlp(dir: &Path, refusal: &str) -> YtDlp {
+    use std::os::unix::fs::PermissionsExt;
+    let calls = dir.join("calls");
+    let script = format!(
+        r#"#!/bin/sh
+case "$*" in
+    *player_client*)
+        echo quick >> "{calls}"
+        if [ -n "{refusal}" ]; then echo "ERROR: {refusal}" >&2; exit 1; fi ;;
+    *) echo usual >> "{calls}" ;;
+esac
+echo '{{"id":"aB3-xY_7zQ9","title":"Song","extractor_key":"Youtube","format_id":"251","ext":"webm","protocol":"https","vcodec":"none","acodec":"opus","url":"https://example.invalid/audio"}}'
+"#,
+        calls = calls.display()
+    );
+    let program = dir.join("fake-yt-dlp");
+    std::fs::write(&program, script).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    YtDlp {
+        binary: program.to_string_lossy().into_owned(),
+        timeout: Duration::from_secs(10),
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn the_quick_way_gives_up_only_when_another_may_work() {
+    let track = TrackRef::YouTube("aB3-xY_7zQ9".into());
+    let cases = [
+        ("", true, "quick\n"),
+        (
+            "Sign in to confirm you are not a bot",
+            true,
+            "quick\nusual\n",
+        ),
+        ("Video unavailable", true, "quick\nusual\n"),
+        ("Sign in to confirm your age", false, "quick\n"),
+        ("Network is unreachable", false, "quick\n"),
+    ];
+    for (refusal, plays, calls) in cases {
+        let dir = TempDir::new();
+        let result = picky_ytdlp(&dir, refusal).resolve_quickly(&track);
+        assert_eq!(result.is_ok(), plays, "{refusal}: {result:?}");
+        let called = std::fs::read_to_string(dir.join("calls")).unwrap();
+        assert_eq!(called, calls, "{refusal}");
+    }
+}

@@ -3,6 +3,7 @@
 
 mod downloads;
 mod engine_events;
+mod guess;
 mod worker_results;
 
 use std::io;
@@ -40,6 +41,7 @@ use super::session::SessionState;
 use super::state::{AppState, Overlay, PreviewTarget};
 use super::ui::{self, CoverProtocols, MeterState};
 use super::worker::{Job, Worker};
+use guess::Guess;
 
 const ACTIVE_TICK_RATE: Duration = Duration::from_millis(50);
 const IDLE_TICK_RATE: Duration = Duration::from_millis(250);
@@ -74,6 +76,7 @@ pub(super) struct App {
     last_preview_key: Option<CoverKey>,
     /// Next track last sent for preloading (pre-resolve, then engine Preload).
     preload_for: Option<TrackRef>,
+    guess: Guess,
     last_download_error: Option<String>,
     /// Language chosen in the interface, which wins over the settings.
     session_language_override: Option<Language>,
@@ -115,14 +118,15 @@ impl App {
             state.view_sorts = s.view_sorts;
             state.show_meters = s.show_meters;
         }
-        // The previous queue comes back paused; nothing is fetched until Space.
+        // The previous queue comes back paused; until Space only the URL of its
+        // current track is looked up.
         let mut queue_saver = QueueSaver::new();
         state.resume = queue_saver.load(&mut state.queue, shuffle);
         state.queue_selected = state.queue.current_index().unwrap_or(0);
         let saved_shape = (state.queue.len(), state.queue.current_index());
         refresh_library_views(&library, &mut state);
 
-        Self {
+        let mut app = Self {
             covers,
             media_controls,
             downloader,
@@ -143,9 +147,16 @@ impl App {
             last_mid_refresh: None,
             last_preview_key: None,
             preload_for: None,
+            guess: Guess::new(Instant::now()),
             last_download_error: None,
             session_language_override,
+        };
+        // Space will most likely be the first key.
+        let left = app.state.resume.and(app.state.queue.current());
+        if let Some(track_ref) = left.map(|track| track.track_ref.clone()) {
+            app.look_ahead(&track_ref);
         }
+        app
     }
 
     /// Tells the user that the settings file was ignored.
@@ -181,6 +192,7 @@ impl App {
                 self.on_media_action(action);
             }
             self.sync_preload();
+            self.sync_guess();
             self.state.expire_toast(Instant::now());
 
             let status = self.publish_status();

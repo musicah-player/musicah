@@ -118,7 +118,10 @@ impl App {
         if self.mid_refreshes < self.config.stream_resolve_attempts {
             self.mid_refreshes += 1;
             self.last_mid_refresh = Some(Instant::now());
-            self.state.set_toast(t.toast_refreshing_stream);
+            // The first time is routine, and there is audio left meanwhile.
+            if self.mid_refreshes > 1 {
+                self.state.set_toast(t.toast_refreshing_stream);
+            }
             self.worker.send(Job::RefreshExpired {
                 generation: self.play_ctrl.generation,
                 track_ref,

@@ -10,7 +10,9 @@ use std::time::{Duration, Instant};
 use common::{RATE, ServerOpts, frame_of, noise_flac, pattern, ramp_wav_bytes, serve};
 use musicah::engine::output::{NullOutput, Pace};
 use musicah::engine::{Command, Engine, Event, PlaybackState};
-use musicah::source::http::{self, BLOCK_SIZE, NetError, REQUEST_MAX, StreamRefresh};
+use musicah::source::http::{
+    self, BLOCK_SIZE, FIRST_REQUEST, NetError, REQUEST_MAX, StreamRefresh,
+};
 use musicah::types::{HttpStream, MediaInput, MediaRequest, TrackInfo, TrackRef};
 
 const MIB: usize = 1024 * 1024;
@@ -36,7 +38,11 @@ fn sequential_read_returns_every_byte() {
     assert!(ranges.len() >= 3, "{ranges:?}");
     assert_eq!(
         ranges[0].as_deref(),
-        Some(format!("bytes=0-{}", REQUEST_MAX - 1).as_str())
+        Some(format!("bytes=0-{}", FIRST_REQUEST - 1).as_str())
+    );
+    assert_eq!(
+        ranges[1].as_deref(),
+        Some(format!("bytes={FIRST_REQUEST}-{}", FIRST_REQUEST + REQUEST_MAX - 1).as_str())
     );
 }
 
@@ -104,7 +110,7 @@ fn expired_url_is_reported() {
     assert_eq!(net.error(), Some(NetError::Expired));
     assert_eq!(
         got.len() as u64,
-        REQUEST_MAX,
+        FIRST_REQUEST,
         "the first request was delivered"
     );
 }
@@ -200,7 +206,7 @@ fn expired_url_resumes_after_refresh_keeping_data() {
         .expect("fresh URL used");
     assert_eq!(
         ranges[first_fresh].as_deref(),
-        Some(format!("bytes={REQUEST_MAX}-{}", 6 * MIB - 1).as_str())
+        Some(format!("bytes={FIRST_REQUEST}-{}", FIRST_REQUEST + REQUEST_MAX - 1).as_str())
     );
 }
 
@@ -471,4 +477,25 @@ fn seeking_where_nothing_arrives_does_not_block_the_engine() {
         events.recv_timeout(Duration::from_secs(1)),
         Ok(Event::Stopped)
     ));
+}
+
+#[test]
+fn a_url_cut_short_is_recognized() {
+    let data = pattern(3 * MIB);
+    let ask = |opts: ServerOpts, len: Option<u64>| {
+        let server = serve(data.clone(), opts);
+        let mut stream = HttpStream::new(&server.url);
+        stream.content_length = len;
+        http::serves_the_end(&stream)
+    };
+    let len = Some(data.len() as u64);
+    let refusing = || ServerOpts {
+        forbid_from: Some(0),
+        ..ranged()
+    };
+    assert_eq!(ask(ranged(), len), Some(true));
+    assert_eq!(ask(refusing(), len), Some(false));
+    // Too short to tell, or of unknown length.
+    assert_eq!(ask(refusing(), Some(MIB as u64)), None);
+    assert_eq!(ask(refusing(), None), None);
 }

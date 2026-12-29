@@ -46,7 +46,12 @@ impl App {
                 }
             }
             JobResult::PreResolved { request } => self.on_preresolved(request),
-            JobResult::Refreshed(Ok(())) => self.state.set_toast(t.toast_stream_refreshed),
+            JobResult::Refreshed(Ok(())) => {
+                if self.mid_refreshes > 1 {
+                    self.state.set_toast(t.toast_stream_refreshed);
+                }
+            }
+            JobResult::LookAheadFailed(error) => self.guess.failed(&error, Instant::now()),
             JobResult::Refreshed(Err(err)) => {
                 self.state
                     .set_toast(format!("{}: {err}", t.toast_refresh_failed));

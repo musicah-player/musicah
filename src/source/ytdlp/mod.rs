@@ -3,6 +3,7 @@
 
 mod parse;
 mod process;
+pub(crate) mod visitor;
 
 use std::io;
 use std::path::PathBuf;
@@ -11,7 +12,7 @@ use std::thread;
 use std::time::Duration;
 
 use crate::logging;
-use crate::source::StreamRefresh;
+use crate::source::{StreamRefresh, http};
 use crate::tools;
 use crate::types::{MediaInput, SourceKind, TrackInfo, TrackRef};
 
@@ -19,6 +20,7 @@ pub(crate) use parse::{artist, cover, parse_search_json, youtube_entry};
 
 use parse::{parse_download_metadata_line, parse_resolved_json};
 use process::{RunOptions, bytes_written, failure, json_output};
+use visitor::Visitor;
 
 /// How long an offline download may go without writing anything. There is no
 /// limit on the whole download: a long mix on a slow line takes its time.
@@ -38,6 +40,14 @@ const YOUTUBE_FORMAT: &str = "251/140/bestaudio[protocol^=http]";
 /// Alternate YouTube format selector used on later retry attempts when format
 /// 251 repeatedly fails (e.g. HTTP 403 / SABR restrictions on Opus streams).
 const YOUTUBE_FALLBACK_FORMAT: &str = "140/bestaudio[protocol^=http]/251";
+
+/// Makes yt-dlp ask YouTube only as the client that answers soonest: there is
+/// no JavaScript to run, and the URL works at once. Should YouTube refuse it
+/// after the first MiB (see [`visitor`]), [`YtDlp::renew`] takes over.
+const YOUTUBE_QUICK_ARGS: &str = "youtube:player_client=visionos;skip=hls,dash,translated_subs";
+
+/// With a visitor number, a single request is enough.
+const YOUTUBE_VISITOR_ARGS: &str = "player_skip=webpage,configs,js,initial_data;visitor_data=";
 
 /// Format selector for SoundCloud: progressive HTTP if it still exists, then
 /// the AAC HLS renditions (fMP4; the only ones served
@@ -178,6 +188,82 @@ impl YtDlp {
         Ok(DownloadedFile { path, metadata })
     }
 
+    /// Resolves a track that should start right now: the quick way first, for
+    /// YouTube, then the usual one.
+    pub fn resolve_quickly(&self, track_ref: &TrackRef) -> crate::Result<ResolvedTrack> {
+        if let TrackRef::YouTube(_) = track_ref {
+            match self.resolve_only_quickly(track_ref) {
+                // Asking in another way would not help.
+                Err(
+                    error @ (crate::Error::NoYtDlp(_)
+                    | crate::Error::Offline(_)
+                    | crate::Error::AgeRestricted),
+                ) => return Err(error),
+                Err(error) => {
+                    logging::info("yt-dlp", &format!("the quick way did not work: {error}"));
+                }
+                resolved => return resolved,
+            }
+        }
+        self.resolve_with_fallback(track_ref, false)
+    }
+
+    /// The quick way alone, for a YouTube track that may never be played.
+    pub fn resolve_only_quickly(&self, track_ref: &TrackRef) -> crate::Result<ResolvedTrack> {
+        // One more number if the first is no good, and no more than that.
+        for _ in 0..2 {
+            let visitor = visitor::current();
+            let resolved = self.ask_quickly(track_ref, visitor.as_ref())?;
+            let (Some(visitor), MediaInput::Http(stream)) = (visitor, &resolved.input) else {
+                return Ok(resolved);
+            };
+            if visitor.proven {
+                return Ok(resolved);
+            }
+            match http::serves_the_end(stream) {
+                Some(true) => visitor::prove(&visitor.number),
+                Some(false) => {
+                    logging::info("yt-dlp", "this visitor number is no good");
+                    visitor::forget();
+                    continue;
+                }
+                None => {}
+            }
+            return Ok(resolved);
+        }
+        Err(crate::Error::YtDlp(
+            "YouTube refuses the audio of the quick way".into(),
+        ))
+    }
+
+    fn ask_quickly(
+        &self,
+        track_ref: &TrackRef,
+        visitor: Option<&Visitor>,
+    ) -> crate::Result<ResolvedTrack> {
+        let (url, format) = target_url_and_format(track_ref)?;
+        let mut extractor_args = YOUTUBE_QUICK_ARGS.to_owned();
+        if let Some(visitor) = visitor {
+            extractor_args.push_str(&format!(";{YOUTUBE_VISITOR_ARGS}{}", visitor.number));
+        }
+        let result = self
+            .run_json(&[
+                "--no-playlist",
+                "--no-warnings",
+                "-J",
+                "--extractor-args",
+                &extractor_args,
+                "--format",
+                format,
+                &url,
+            ])
+            .and_then(|json| parse_resolved_json(&json));
+        if let Err(crate::Error::YtDlp(_) | crate::Error::Media(_)) = result {
+            visitor::forget();
+        }
+        result
+    }
+
     /// Resolves a YouTube or SoundCloud reference into a playable stream,
     /// optionally preferring the fallback format selector (e.g. AAC 140 on
     /// YouTube) when the primary format failed to open.
@@ -231,6 +317,7 @@ impl YtDlp {
         attempts: u32,
         wanted: impl Fn() -> bool,
     ) -> crate::Result<ResolvedTrack> {
+        visitor::forget();
         let attempts = attempts.max(1);
         let mut attempt = 1;
         let error = loop {

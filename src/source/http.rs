@@ -35,6 +35,10 @@ use crate::types::HttpStream;
 pub const BLOCK_SIZE: u64 = 256 * 1024;
 /// Maximum size of a single `Range` request.
 pub const REQUEST_MAX: u64 = 4 * 1024 * 1024;
+/// Size of the request that opens a stream. YouTube may refuse what comes after
+/// the first MiB: asking for no more lets the music start, and leaves about a
+/// minute to find another URL.
+pub const FIRST_REQUEST: u64 = 1024 * 1024;
 /// Largest track accepted (it is kept entirely in RAM).
 pub const MAX_LEN: u64 = 512 * 1024 * 1024;
 /// How long a read waits for missing data before failing (default).
@@ -563,7 +567,7 @@ pub fn open(stream: &HttpStream) -> Result<(HttpSource, Arc<NetBuffer>)> {
     let mut attempt = 0;
     let mut forbidden_retries = 0;
     let (body, end, total, ranged) = loop {
-        match request(&agent, stream, 0, REQUEST_MAX) {
+        match request(&agent, stream, 0, FIRST_REQUEST) {
             Fetch::Ok {
                 body,
                 end,
@@ -617,6 +621,19 @@ pub fn open(stream: &HttpStream) -> Result<(HttpSource, Arc<NetBuffer>)> {
         },
         buffer,
     ))
+}
+
+/// Whether the last bytes of a stream can be had, which tells a URL that YouTube
+/// cuts short. `None` if there is no telling.
+pub fn serves_the_end(stream: &HttpStream) -> Option<bool> {
+    let len = stream
+        .content_length
+        .filter(|len| *len > 2 * FIRST_REQUEST)?;
+    match request(&agent(), stream, len - 1024, len) {
+        Fetch::Ok { .. } => Some(true),
+        Fetch::Forbidden => Some(false),
+        Fetch::Fatal(_) | Fetch::Retry(_) => None,
+    }
 }
 
 pub(crate) fn backoff(attempt: u32) -> Duration {

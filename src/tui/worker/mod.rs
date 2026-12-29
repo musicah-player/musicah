@@ -1,16 +1,18 @@
 //! Background work of the interface: everything that waits for the network or
 //! the disk.
 //!
-//! Four threads run the same code on separate queues, so that slow work never
+//! Five threads run the same code on separate queues, so that slow work never
 //! delays what the user is waiting for:
 //! - **playback**: play a track, renew an expired stream;
 //! - **browsing**: searches, albums, artists, track details;
 //! - **preload**: resolve the next track in advance;
+//! - **ahead**: look up the track the user may be about to play;
 //! - **library**: folder scans and playlist imports.
 //!
 //! They share the cache of resolved stream URLs; its lock is never held while
 //! yt-dlp runs.
 
+mod ahead;
 mod jobs;
 mod lookup;
 mod resolve;
@@ -31,6 +33,7 @@ use crate::track_details::TrackDetails;
 use crate::tui::state::{ArtistSection, SearchMode};
 use crate::types::{MediaRequest, TrackInfo, TrackRef};
 
+use ahead::Ahead;
 use jobs::JobRunner;
 use resolve::lock;
 
@@ -55,6 +58,10 @@ pub enum Job {
     PreResolve {
         track: TrackInfo,
         local_override: Option<PathBuf>,
+    },
+    /// Keeps the stream of a YouTube track at hand, in case it is played.
+    LookAhead {
+        track_ref: TrackRef,
     },
     RefreshExpired {
         generation: u64,
@@ -127,6 +134,7 @@ pub enum JobResult {
         error: crate::Error,
     },
     Refreshed(crate::Result<()>),
+    LookAheadFailed(crate::Error),
     /// The next queued track, ready to be preloaded by the engine.
     PreResolved {
         request: Box<MediaRequest>,
@@ -231,9 +239,11 @@ pub struct Worker {
     playback: Sender<Request>,
     browsing: Sender<Request>,
     preload: Sender<Request>,
+    ahead: Sender<Request>,
     library: Sender<Request>,
     rx: Receiver<Reply>,
     cache: Cache,
+    looking_ahead: Arc<Ahead>,
     latest_play_generation: Arc<AtomicU64>,
 }
 
@@ -243,6 +253,7 @@ impl Worker {
         let (res_tx, res_rx) = mpsc::channel();
         let cache: Cache = Arc::default();
         let details_cache: DetailsCache = Arc::default();
+        let looking_ahead: Arc<Ahead> = Arc::default();
         let latest_play_generation = Arc::new(AtomicU64::new(0));
         // Nobody waits for the threads, as yt-dlp may take long: they end once
         // the worker is gone and with it their queues.
@@ -255,6 +266,7 @@ impl Worker {
                 catalog: Catalog::default(),
                 cache: cache.clone(),
                 details_cache: details_cache.clone(),
+                ahead: looking_ahead.clone(),
                 latest_play_generation: latest_play_generation.clone(),
             };
             thread::Builder::new()
@@ -266,14 +278,17 @@ impl Worker {
         let playback = queue("musicah-playback");
         let browsing = queue("musicah-browsing");
         let preload = queue("musicah-preload");
+        let ahead = queue("musicah-ahead");
         let library = queue("musicah-library");
         Self {
             playback,
             browsing,
             preload,
+            ahead,
             library,
             rx: res_rx,
             cache,
+            looking_ahead,
             latest_play_generation,
         }
     }
@@ -289,6 +304,15 @@ impl Worker {
     /// preload failure reported HTTP 403 / expired URL).
     pub fn invalidate_cache(&self, track_ref: &TrackRef) {
         lock(&self.cache).remove(track_ref);
+    }
+
+    /// Looks up a YouTube track in the background. Only the last one asked for
+    /// counts.
+    pub fn look_ahead(&self, track_ref: &TrackRef) {
+        self.looking_ahead.want(track_ref);
+        self.send(Job::LookAhead {
+            track_ref: track_ref.clone(),
+        });
     }
 
     /// Sends a job that is not announced on screen.
@@ -313,6 +337,7 @@ impl Worker {
             | Job::GoToAlbum { .. }
             | Job::FetchTrackDetails { .. } => &self.browsing,
             Job::PreResolve { .. } => &self.preload,
+            Job::LookAhead { .. } => &self.ahead,
             Job::ScanLocal { .. } | Job::ImportPlaylist { .. } => &self.library,
         };
         let _ = queue.send(Request { activity, job });

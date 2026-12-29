@@ -18,6 +18,7 @@ use ureq::Agent;
 use crate::catalog::{AlbumWithTracks, ArtistSummary, parse_json};
 use crate::library::AlbumInfo;
 use crate::source::http::agent_with_timeout;
+use crate::source::ytdlp::visitor;
 use crate::types::TrackInfo;
 
 use json::{LIST_ITEM, browse_id, column, cover, items_by_id, parse_album_subtitle, songs};
@@ -53,14 +54,16 @@ fn post(url: &str, mut body: Value, label: &str) -> crate::Result<String> {
             "gl": "US"
         }
     });
-    AGENT
+    let answer = AGENT
         .post(url)
         .header("Content-Type", "application/json")
         .header("User-Agent", "Mozilla/5.0")
         .header("Origin", "https://music.youtube.com")
         .send(body.to_string())
         .and_then(|mut response| response.body_mut().read_to_string())
-        .map_err(|err| crate::Error::Io(io::Error::other(format!("{label}: {err}"))))
+        .map_err(|err| crate::Error::Io(io::Error::other(format!("{label}: {err}"))))?;
+    visitor::remember(&answer);
+    Ok(answer)
 }
 
 pub(super) fn fetch_album(id: &str) -> crate::Result<AlbumWithTracks> {

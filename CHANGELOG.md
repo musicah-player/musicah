@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- YouTube tracks start much sooner: in about a second and a half instead of six, and
+  almost at once if you stop on a track before playing it, or press Space right after
+  opening musicah
+
 ## 0.1.0
 
 The first public version.

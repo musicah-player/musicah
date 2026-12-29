@@ -1,0 +1,124 @@
+//! Guesses the track about to be played, so that its stream is ready by the
+//! time Enter is pressed: the one the user stopped on.
+
+use std::time::{Duration, Instant};
+
+use crate::Error;
+use crate::tui::playback::resolve_local_override;
+use crate::tui::state::Overlay;
+use crate::types::TrackRef;
+
+use super::App;
+
+/// How long the selection stays still before its track is looked up: scrolling
+/// through a list must not ask for every row.
+const REST: Duration = Duration::from_millis(400);
+
+/// No guesses for a while after YouTube refused one.
+const PAUSE: Duration = Duration::from_secs(60);
+
+pub(super) struct Guess {
+    track: Option<TrackRef>,
+    since: Instant,
+    asked: bool,
+    paused_until: Option<Instant>,
+}
+
+impl Guess {
+    pub(super) fn new(now: Instant) -> Self {
+        Self {
+            track: None,
+            since: now,
+            asked: false,
+            paused_until: None,
+        }
+    }
+
+    /// Follows the selection. Returns a track once, when it is time to look
+    /// it up.
+    fn follow(&mut self, selected: Option<&TrackRef>, now: Instant) -> Option<TrackRef> {
+        if self.track.as_ref() != selected {
+            self.track = selected.cloned();
+            self.since = now;
+            self.asked = false;
+        }
+        let paused = self.paused_until.is_some_and(|until| now < until);
+        if self.asked || paused || now.duration_since(self.since) < REST {
+            return None;
+        }
+        self.asked = true;
+        self.track.clone()
+    }
+
+    pub(super) fn failed(&mut self, error: &Error, now: Instant) {
+        // Those are about the track, not about asking too much.
+        if !matches!(
+            error,
+            Error::AgeRestricted | Error::Protected | Error::Unavailable(_)
+        ) {
+            self.paused_until = Some(now + PAUSE);
+        }
+    }
+}
+
+impl App {
+    /// Looks up the track the user stopped on, if it has to come from YouTube.
+    pub(super) fn sync_guess(&mut self) {
+        let busy = self.state.overlay != Overlay::None || self.play_ctrl.pending.is_some();
+        let selected = self
+            .state
+            .selected_track()
+            .map(|track| &track.track_ref)
+            .filter(|track_ref| !busy && self.active_ref.as_ref() != Some(*track_ref));
+        if let Some(track_ref) = self.guess.follow(selected, Instant::now()) {
+            self.look_ahead(&track_ref);
+        }
+    }
+
+    pub(super) fn look_ahead(&mut self, track_ref: &TrackRef) {
+        if matches!(track_ref, TrackRef::YouTube(_))
+            && resolve_local_override(&self.library, &mut self.state, track_ref).is_none()
+        {
+            self.worker.look_ahead(track_ref);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn track(id: &str) -> TrackRef {
+        TrackRef::YouTube(id.into())
+    }
+
+    #[test]
+    fn asks_once_for_the_track_the_user_stops_on() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let (a, b) = (track("aaaaaaaaaaa"), track("bbbbbbbbbbb"));
+        let mut guess = Guess::new(start);
+        assert_eq!(guess.follow(Some(&a), at(0)), None);
+        // Moving on starts the wait again.
+        assert_eq!(guess.follow(Some(&b), at(300)), None);
+        assert_eq!(guess.follow(Some(&b), at(600)), None);
+        assert_eq!(guess.follow(Some(&b), at(700)), Some(b.clone()));
+        assert_eq!(guess.follow(Some(&b), at(5000)), None);
+        assert_eq!(guess.follow(None, at(5100)), None);
+        assert_eq!(guess.follow(None, at(6000)), None);
+    }
+
+    #[test]
+    fn stops_guessing_for_a_while_when_refused() {
+        let start = Instant::now();
+        let (a, b) = (track("aaaaaaaaaaa"), track("bbbbbbbbbbb"));
+        let mut guess = Guess::new(start);
+        guess.failed(&Error::AgeRestricted, start);
+        guess.follow(Some(&a), start);
+        assert_eq!(guess.follow(Some(&a), start + REST), Some(a));
+        guess.failed(&Error::YtDlp("refused".into()), start);
+        guess.follow(Some(&b), start + REST);
+        assert_eq!(guess.follow(Some(&b), start + PAUSE / 2), None);
+        assert_eq!(guess.follow(Some(&b), start + PAUSE), Some(b));
+    }
+}
