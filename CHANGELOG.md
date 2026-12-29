@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.1.1
+
+Online music starts and is found much sooner. Tried on Linux. On Windows it passes the
+automatic tests, but nobody has used this version there yet: reports are welcome.
 
 - YouTube tracks start much sooner: in about a second and a half instead of six, and
   almost at once if you stop on a track before playing it, or press Space right after
