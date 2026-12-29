@@ -1,13 +1,14 @@
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::jobs::resolve_import_entries;
 use super::lookup::{artist_search_queries, pick_album, pick_artist};
-use super::resolve::{EXPIRY_MARGIN_SECS, is_cached_fresh};
+use super::resolve::{EXPIRY_MARGIN_SECS, Streams, Way, is_cached_fresh, resolve_for_play};
 use crate::catalog::ArtistSummary as Artist;
 use crate::import::PlaylistEntry;
 use crate::library::{AlbumInfo, Library};
-use crate::source::ytdlp::ResolvedTrack;
+use crate::source::ytdlp::{ResolvedTrack, YtDlp};
 use crate::temp_dir::TempDir;
 use crate::types::{HttpStream, MediaInput, TrackInfo, TrackRef};
 
@@ -155,4 +156,22 @@ fn importing_a_playlist_keeps_titles_and_reports_failures() {
     };
     let found = resolve_import_entries(vec![query("a"), query("b")], one).unwrap();
     assert_eq!((found.tracks.len(), found.skipped), (1, 1));
+}
+
+#[test]
+fn an_age_restricted_track_is_asked_for_once() {
+    let track = TrackInfo::new(TrackRef::YouTube("abc12345678".into()), "Song");
+    // Starting it would be another error.
+    let ytdlp = YtDlp {
+        binary: "/nonexistent/yt-dlp".into(),
+        ..YtDlp::default()
+    };
+    let cache = Arc::new(Mutex::new(Streams::default()));
+    let play = || resolve_for_play(&track, None, Way::Quick, &ytdlp, &cache);
+    assert!(matches!(play(), Err(crate::Error::NoYtDlp(_))));
+    cache
+        .lock()
+        .unwrap()
+        .keep(&track.track_ref, &Err(crate::Error::AgeRestricted));
+    assert!(matches!(play(), Err(crate::Error::AgeRestricted)));
 }

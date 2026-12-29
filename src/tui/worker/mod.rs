@@ -28,14 +28,14 @@ use crate::catalog::{AlbumWithTracks, ArtistMoreRef, ArtistPage, ArtistSummary, 
 use crate::config::SearchSource;
 use crate::library::AlbumInfo;
 use crate::source::StreamRefresh;
-use crate::source::ytdlp::{ResolvedTrack, YtDlp};
+use crate::source::ytdlp::YtDlp;
 use crate::track_details::TrackDetails;
 use crate::tui::state::{ArtistSection, SearchMode};
 use crate::types::{MediaRequest, TrackInfo, TrackRef};
 
 use ahead::Ahead;
 use jobs::JobRunner;
-use resolve::lock;
+use resolve::{Streams, lock};
 
 /// Requests sent from the TUI loop to the background worker.
 pub enum Job {
@@ -229,7 +229,7 @@ pub enum NotFoundKind {
 }
 
 /// Resolved stream URLs shared by the worker threads.
-type Cache = Arc<Mutex<HashMap<TrackRef, ResolvedTrack>>>;
+type Cache = Arc<Mutex<Streams>>;
 
 /// Cached extended track details shared by the worker threads.
 type DetailsCache = Arc<Mutex<HashMap<TrackRef, TrackDetails>>>;
@@ -303,7 +303,7 @@ impl Worker {
     /// Evicts any cached stream URL for `track_ref` (e.g. after an open or
     /// preload failure reported HTTP 403 / expired URL).
     pub fn invalidate_cache(&self, track_ref: &TrackRef) {
-        lock(&self.cache).remove(track_ref);
+        lock(&self.cache).resolved.remove(track_ref);
     }
 
     /// Looks up a YouTube track in the background. Only the last one asked for

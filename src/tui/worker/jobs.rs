@@ -84,15 +84,18 @@ impl JobRunner {
             Job::PreResolve {
                 track,
                 local_override,
-            } => match self.resolve(&track, local_override.as_deref(), Way::Steady) {
-                Ok(request) => JobResult::PreResolved {
-                    request: Box::new(request),
-                },
-                Err(err) => {
-                    logging::warn("worker", &format!("pre-resolve failed: {err}"));
-                    return None;
+            } => {
+                self.ahead.wait_for(&track.track_ref);
+                match self.resolve(&track, local_override.as_deref(), Way::Quick) {
+                    Ok(request) => JobResult::PreResolved {
+                        request: Box::new(request),
+                    },
+                    Err(err) => {
+                        logging::warn("worker", &format!("pre-resolve failed: {err}"));
+                        return None;
+                    }
                 }
-            },
+            }
             Job::LookAhead { track_ref } => {
                 let error = self.look_ahead(track_ref).err()?;
                 logging::info("worker", &format!("look-ahead failed: {error}"));
@@ -225,14 +228,17 @@ impl JobRunner {
     }
 
     fn look_ahead(&self, track_ref: TrackRef) -> crate::Result<()> {
-        if is_cached_fresh(&lock(&self.cache), &track_ref) || !self.ahead.begin(&track_ref) {
+        let streams = lock(&self.cache);
+        let known = is_cached_fresh(&streams.resolved, &track_ref)
+            || streams.age_restricted.contains(&track_ref);
+        drop(streams);
+        if known || !self.ahead.begin(&track_ref) {
             return Ok(());
         }
-        let result = self.ytdlp.resolve_only_quickly(&track_ref).map(|resolved| {
-            lock(&self.cache).insert(track_ref, resolved);
-        });
+        let result = self.ytdlp.resolve_only_quickly(&track_ref);
+        lock(&self.cache).keep(&track_ref, &result);
         self.ahead.end();
-        result
+        result.map(drop)
     }
 
     fn renew(
@@ -242,12 +248,12 @@ impl JobRunner {
         refresh: &StreamRefresh,
         max_attempts: u32,
     ) -> crate::Result<()> {
-        lock(&self.cache).remove(&track_ref);
+        lock(&self.cache).resolved.remove(&track_ref);
         let wanted = || self.is_wanted(generation);
         let resolved = self
             .ytdlp
             .renew(&track_ref, refresh, max_attempts, wanted)?;
-        lock(&self.cache).insert(track_ref, resolved);
+        lock(&self.cache).resolved.insert(track_ref, resolved);
         Ok(())
     }
 

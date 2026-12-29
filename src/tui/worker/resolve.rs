@@ -1,6 +1,6 @@
 //! Turning a track into something the engine can play.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::source::tags;
@@ -12,17 +12,39 @@ use super::Cache;
 /// Safety margin before an online URL's `expire=` timestamp (seconds).
 pub(super) const EXPIRY_MARGIN_SECS: u64 = 60;
 
-pub(super) fn lock(cache: &Cache) -> std::sync::MutexGuard<'_, HashMap<TrackRef, ResolvedTrack>> {
+/// What is known about the streams of the online tracks.
+#[derive(Default)]
+pub(super) struct Streams {
+    pub(super) resolved: HashMap<TrackRef, ResolvedTrack>,
+    /// YouTube wants to know the age of who listens: it will not change its
+    /// mind while the program runs.
+    pub(super) age_restricted: HashSet<TrackRef>,
+}
+
+impl Streams {
+    /// Keeps the outcome of a request, if it is worth keeping.
+    pub(super) fn keep(&mut self, track_ref: &TrackRef, outcome: &crate::Result<ResolvedTrack>) {
+        match outcome {
+            Ok(resolved) => {
+                self.resolved.insert(track_ref.clone(), resolved.clone());
+            }
+            Err(crate::Error::AgeRestricted) => {
+                self.age_restricted.insert(track_ref.clone());
+            }
+            Err(_) => {}
+        }
+    }
+}
+
+pub(super) fn lock(cache: &Cache) -> std::sync::MutexGuard<'_, Streams> {
     cache.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// How to get the stream of an online track.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Way {
-    /// The user is waiting for it.
+    /// The quick way, unless a URL is at hand already.
     Quick,
-    /// There is time: the URL that lasts.
-    Steady,
     /// The last URL did not work: ignore the cache.
     Again { fallback_format: bool },
 }
@@ -70,28 +92,29 @@ pub(super) fn resolve_for_play(
             input: MediaInput::Http(HttpStream::new(url.clone())),
         }),
         TrackRef::YouTube(_) | TrackRef::SoundCloud(_) => {
-            let cached = if let Way::Again { .. } = way {
-                lock(cache).remove(&track.track_ref);
-                None
-            } else {
-                let cache = lock(cache);
-                is_cached_fresh(&cache, &track.track_ref)
-                    .then(|| cache.get(&track.track_ref).cloned())
-                    .flatten()
-            };
+            let mut streams = lock(cache);
+            if streams.age_restricted.contains(&track.track_ref) {
+                return Err(crate::Error::AgeRestricted);
+            }
+            if let Way::Again { .. } = way {
+                streams.resolved.remove(&track.track_ref);
+            }
+            let cached = is_cached_fresh(&streams.resolved, &track.track_ref)
+                .then(|| streams.resolved.get(&track.track_ref).cloned())
+                .flatten();
+            drop(streams);
             let resolved = match cached {
                 Some(resolved) => resolved,
                 None => {
                     // The lock is not held while yt-dlp runs.
                     let fresh = match way {
                         Way::Quick => ytdlp.resolve_quickly(&track.track_ref),
-                        Way::Steady => ytdlp.resolve_with_fallback(&track.track_ref, false),
                         Way::Again { fallback_format } => {
                             ytdlp.resolve_with_fallback(&track.track_ref, fallback_format)
                         }
-                    }?;
-                    lock(cache).insert(track.track_ref.clone(), fresh.clone());
-                    fresh
+                    };
+                    lock(cache).keep(&track.track_ref, &fresh);
+                    fresh?
                 }
             };
             Ok(MediaRequest {
