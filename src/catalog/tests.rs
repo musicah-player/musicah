@@ -1,12 +1,17 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use serde_json::json;
+
 use super::fallback::{encode_query_component, parse_album_ids, parse_album_json};
 use super::innertube::{
     parse_innertube_album_browse_json, parse_innertube_albums_json,
-    parse_innertube_artist_page_json, parse_innertube_artists_json, parse_innertube_songs_json,
+    parse_innertube_artist_page_json, parse_innertube_artists_json,
+    parse_innertube_popular_songs_json, parse_innertube_songs_json,
 };
-use super::ranking::{combine_sources, is_soundcloud_preview, merge_and_rank_best, new_tracks};
+use super::ranking::{
+    combine_sources, is_soundcloud_preview, merge_and_rank_best, new_tracks, rank_by_plays,
+};
 use super::*;
 use crate::source::ytdlp::{YtDlp, parse_search_json};
 use crate::types::{TrackInfo, TrackRef};
@@ -565,4 +570,61 @@ fn soundcloud_adds_only_what_is_missing() {
         remix.clone(),
     ];
     assert_eq!(new_tracks("lantern", &found, more), [remix]);
+}
+
+#[test]
+fn songs_come_with_their_plays() {
+    let column = |text: &str| json!({"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": text}]}}});
+    let read = |plays: &str| {
+        let item = json!({"musicResponsiveListItemRenderer": {
+            "playlistItemData": {"videoId": "clubaurora1"},
+            "flexColumns": [column("Club Aurora"), column("Marlo"), column(plays)],
+        }});
+        parse_innertube_popular_songs_json(&item.to_string()).unwrap()[0].1
+    };
+    assert_eq!(read("1.2B plays"), 1_200_000_000);
+    assert_eq!(read("55M plays"), 55_000_000);
+    assert_eq!(read("31K plays"), 31_000);
+    assert_eq!(read("20 plays"), 20);
+    assert_eq!(read("1 play"), 1);
+    assert_eq!(read("Many plays"), 0);
+    assert_eq!(read("Spare Parts"), 0);
+}
+
+#[test]
+fn songs_are_ordered_by_match_and_then_by_plays() {
+    let song = |title: &str, artist: &str, plays| {
+        let mut track = TrackInfo::new(TrackRef::YouTube(format!("{title}{artist}")), title);
+        track.artist = Some(artist.into());
+        (track, plays)
+    };
+    let ranked = |query: &str, songs| -> Vec<String> {
+        let tracks = rank_by_plays(query, songs);
+        tracks.into_iter().map(|track| track.title).collect()
+    };
+    let songs = vec![
+        song("Slow Ferry", "Nightbus", 10),
+        song("Harbour (feat. Nightbus)", "Marlo", 900),
+        song("Lantern", "Nightbus, Marlo", 50),
+        song("Unrelated", "Somebody", 5000),
+    ];
+    assert_eq!(
+        ranked("nightbus", songs),
+        [
+            "Lantern",
+            "Slow Ferry",
+            "Harbour (feat. Nightbus)",
+            "Unrelated"
+        ]
+    );
+
+    let songs = vec![
+        song("Lantern Street", "Somebody", 900),
+        song("Lantern (Live)", "Marlo", 20),
+        song("Lantern", "Nightbus", 50),
+    ];
+    assert_eq!(
+        ranked("lantern", songs),
+        ["Lantern", "Lantern (Live)", "Lantern Street"]
+    );
 }

@@ -142,6 +142,30 @@ pub fn merge_and_rank_best(
     out
 }
 
+/// Orders songs by how well they match the query, then by plays.
+pub(super) fn rank_by_plays(query: &str, mut songs: Vec<(TrackInfo, u64)>) -> Vec<TrackInfo> {
+    let tokens = tokenize(query);
+    songs.sort_by_cached_key(|(track, plays)| {
+        let score = relevance_score(&tokens, track);
+        Reverse((score, is_exact(&tokens, track), *plays))
+    });
+    songs.into_iter().map(|(track, _)| track).collect()
+}
+
+/// Whether the title or the main artist is what the query asks for, rather than
+/// something that mentions it: not a song that features the artist, for example.
+fn is_exact(tokens: &[String], track: &TrackInfo) -> bool {
+    let is_asked = |text: &str| {
+        let words = tokenize(text);
+        !words.is_empty() && words.iter().all(|word| tokens.contains(word))
+    };
+    // Without "(feat. …)", "[Live]" and the like.
+    let title = track.title.split(['(', '[']).next().unwrap_or_default();
+    let artists = track.artist.as_deref().unwrap_or_default();
+    let main_artist = artists.split(',').next().unwrap_or_default();
+    is_asked(title) || is_asked(main_artist)
+}
+
 /// The tracks of `more` that `found` lacks, the best ones first.
 pub(super) fn new_tracks(query: &str, found: &[TrackInfo], more: Vec<TrackInfo>) -> Vec<TrackInfo> {
     let limit = found.len() + more.len();

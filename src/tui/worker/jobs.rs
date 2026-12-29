@@ -116,7 +116,7 @@ impl JobRunner {
             Job::SearchBest {
                 query,
                 local_tracks,
-            } => match self.catalog.search_best(&query, &local_tracks, 25) {
+            } => match self.catalog.search_best(&query, &local_tracks, 50) {
                 Ok(tracks) => JobResult::SongsFound {
                     mode: SearchMode::BestAll,
                     query,
@@ -151,7 +151,11 @@ impl JobRunner {
                     | SearchMode::YouTubeMusicArtists
                     | SearchMode::Library => return None,
                 };
-                match self.catalog.search_songs(source, &query, 20) {
+                let found = match source {
+                    SearchSource::YouTubeMusic => self.catalog.search_popular_songs(&query),
+                    _ => self.catalog.search_songs(source, &query, 20),
+                };
+                match found {
                     Ok(tracks) => JobResult::SongsFound {
                         mode,
                         query,

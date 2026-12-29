@@ -10,6 +10,7 @@ pub use pages::{
 
 use std::io;
 use std::sync::LazyLock;
+use std::thread;
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -17,15 +18,20 @@ use ureq::Agent;
 
 use crate::catalog::{AlbumWithTracks, ArtistSummary, parse_json};
 use crate::library::AlbumInfo;
+use crate::logging;
 use crate::source::http::agent_with_timeout;
 use crate::source::ytdlp::visitor;
 use crate::types::TrackInfo;
 
-use json::{LIST_ITEM, browse_id, column, cover, items_by_id, parse_album_subtitle, songs};
+use json::{
+    LIST_ITEM, browse_id, column, cover, items_by_id, parse_album_subtitle, songs, songs_with_plays,
+};
 
 const SEARCH_URL: &str = "https://music.youtube.com/youtubei/v1/search?prettyPrint=false";
 const BROWSE_URL: &str = "https://music.youtube.com/youtubei/v1/browse?prettyPrint=false";
 const SONGS_PARAMS: &str = "EgWKAQIIAWoMEAMQBBAJEAoQBRAV";
+/// The same, from the 21st song on: the first page has twenty.
+const MORE_SONGS_PARAMS: &str = "EgWKAQIIAUgUagwQAxAEEAkQChAFEBU";
 const ALBUMS_PARAMS: &str = "EgWKAQIYAWoMEAMQBBAJEAoQBRAV";
 const ARTISTS_PARAMS: &str = "EgWKAQIgAWoMEAMQBBAJEAoQBRAV";
 /// Answers nothing, to whoever only wants a connection.
@@ -34,10 +40,15 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 
 static AGENT: LazyLock<Agent> = LazyLock::new(|| agent_with_timeout(TIMEOUT));
 
-/// Opens a connection for the next request, which then takes a third less.
+/// Opens the two connections of [`search_popular_songs`], which then takes a
+/// third less.
 pub(super) fn connect() {
-    // The request that follows will tell what is wrong.
-    let _ = AGENT.get(NOTHING_URL).call();
+    // The requests that follow will tell what is wrong.
+    let open = || drop(AGENT.get(NOTHING_URL).call());
+    thread::scope(|scope| {
+        scope.spawn(open);
+        open();
+    });
 }
 
 fn search(query: &str, params: &str) -> crate::Result<String> {
@@ -85,6 +96,22 @@ pub(super) fn search_songs(query: &str, limit: usize) -> crate::Result<Vec<Track
     Ok(tracks)
 }
 
+/// Two pages of songs, asked for together, each with its plays.
+pub(super) fn search_popular_songs(query: &str) -> crate::Result<Vec<(TrackInfo, u64)>> {
+    let page = |params| parse_innertube_popular_songs_json(&search(query, params)?);
+    let (first, second) = thread::scope(|scope| {
+        let second = scope.spawn(|| page(MORE_SONGS_PARAMS));
+        (page(SONGS_PARAMS), second.join())
+    });
+    let mut songs = first?;
+    match second {
+        Ok(Ok(more)) => songs.extend(more),
+        Ok(Err(err)) => logging::warn("catalog", &format!("no second page of songs: {err}")),
+        Err(_) => logging::warn("catalog", "no second page of songs"),
+    }
+    Ok(songs)
+}
+
 pub(super) fn search_albums(query: &str, limit: usize) -> crate::Result<Vec<AlbumInfo>> {
     let mut albums = parse_innertube_albums_json(&search(query, ALBUMS_PARAMS)?)?;
     albums.truncate(limit);
@@ -100,6 +127,11 @@ pub(super) fn search_artists(query: &str, limit: usize) -> crate::Result<Vec<Art
 /// Parses the results of a search for songs.
 pub fn parse_innertube_songs_json(json: &str) -> crate::Result<Vec<TrackInfo>> {
     Ok(songs(&parse_json(json)?))
+}
+
+/// Parses the results of a search for songs, each with its plays.
+pub fn parse_innertube_popular_songs_json(json: &str) -> crate::Result<Vec<(TrackInfo, u64)>> {
+    Ok(songs_with_plays(&parse_json(json)?))
 }
 
 /// Parses the results of a search for albums.

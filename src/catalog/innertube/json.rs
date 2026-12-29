@@ -88,6 +88,35 @@ pub(super) fn songs(value: &Value) -> Vec<TrackInfo> {
         .collect()
 }
 
+/// The songs inside `value`, in order, each with its plays.
+pub(super) fn songs_with_plays(value: &Value) -> Vec<(TrackInfo, u64)> {
+    items_by_id(value, LIST_ITEM, video_id)
+        .into_iter()
+        .map(|(id, item)| (song(id, item), plays(item).unwrap_or(0)))
+        .collect()
+}
+
+/// How many times a song was played: `1.2B plays` in one of the columns.
+fn plays(item: &Value) -> Option<u64> {
+    let columns = item.get("flexColumns")?.as_array()?.len();
+    (1..columns)
+        .rev()
+        .filter_map(|index| column(item, index))
+        .find_map(|text| parse_plays(&text))
+}
+
+fn parse_plays(text: &str) -> Option<u64> {
+    let count = text.strip_suffix(" plays").or(text.strip_suffix(" play"))?;
+    let (number, unit) = match count.char_indices().last()? {
+        (end, 'K') => (&count[..end], 1e3),
+        (end, 'M') => (&count[..end], 1e6),
+        (end, 'B') => (&count[..end], 1e9),
+        _ => (count, 1.0),
+    };
+    let number: f64 = number.replace(',', "").parse().ok()?;
+    Some((number * unit) as u64)
+}
+
 pub(super) fn song(id: &str, item: &Value) -> TrackInfo {
     let title =
         column(item, 0).unwrap_or_else(|| format!("https://music.youtube.com/watch?v={id}"));

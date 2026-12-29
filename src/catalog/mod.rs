@@ -25,7 +25,9 @@ use innertube::{
     parse_innertube_artist_discography_json, parse_innertube_artist_page_json,
     parse_innertube_artist_songs_json,
 };
-use ranking::{combine_sources, filter_local_tracks, new_tracks};
+use ranking::{
+    combine_sources, filter_local_tracks, merge_and_rank_best, new_tracks, rank_by_plays,
+};
 
 /// How long SoundCloud may take in a search of every source.
 const SOUNDCLOUD_MIX_TIMEOUT: Duration = Duration::from_secs(12);
@@ -102,6 +104,25 @@ impl Catalog {
         }
     }
 
+    /// Searches YouTube Music for a list to choose from: more songs than
+    /// [`Self::search_songs`], the most played first among those that match the
+    /// query equally well.
+    pub fn search_popular_songs(&self, query: &str) -> crate::Result<Vec<TrackInfo>> {
+        let songs = found_or_logged(innertube::search_popular_songs(query));
+        if songs.is_empty() {
+            return self.search_songs_ytdlp(query, 20);
+        }
+        let songs = rank_by_plays(query, songs);
+        let limit = songs.len();
+        Ok(merge_and_rank_best(
+            query,
+            Vec::new(),
+            songs,
+            Vec::new(),
+            limit,
+        ))
+    }
+
     /// Gets ready for a search that is being typed.
     pub fn connect(&self) {
         innertube::connect();
@@ -118,7 +139,7 @@ impl Catalog {
     ) -> crate::Result<Vec<TrackInfo>> {
         let limit = limit.clamp(1, 50);
         let local = filter_local_tracks(query, local_tracks);
-        let ytm = self.search_songs(SearchSource::YouTubeMusic, query, 15);
+        let ytm = self.search_popular_songs(query);
         let found = !local.is_empty() || ytm.as_ref().is_ok_and(|tracks| !tracks.is_empty());
         let soundcloud = if found {
             Ok(Vec::new())

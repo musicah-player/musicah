@@ -7,6 +7,8 @@
   opening musicah
 - Searches show their results in about half a second instead of three or more. SoundCloud,
   which is slower, adds its own at the end of the list when they arrive
+- Searches on YouTube Music find about twice as many songs. Those whose title or artist is
+  what you typed come first, the most played ones at the top
 - The next track in the queue is prepared with a fifth of the work
 - A missing network is reported in a couple of seconds
 - Tracks that YouTube keeps for signed-in adults are skipped at once after the first time
