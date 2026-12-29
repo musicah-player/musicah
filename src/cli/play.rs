@@ -14,6 +14,7 @@ use crossterm::event::{self, Event as TermEvent, KeyCode, KeyEvent, KeyEventKind
 use crate::config::Config;
 use crate::engine::output::CpalOutput;
 use crate::engine::{Command, Engine, Event};
+use crate::logging;
 use crate::source::StreamRefresh;
 use crate::source::tags;
 use crate::source::ytdlp::{
@@ -142,6 +143,7 @@ pub(super) fn prepare(target: Target, config: &Config, ytdlp: &YtDlp) -> Result<
 }
 
 pub(super) fn play(args: PlayArgs) -> ExitCode {
+    let _ = logging::init();
     let config = load_config();
     let ytdlp = YtDlp::default();
     let target = classify(&args.target, Path::is_file);

@@ -39,7 +39,7 @@ pub struct Config {
     /// Output device to play on, by name or part of it (`None` = the system's
     /// choice). `musicah --info` lists the names.
     pub audio_device: Option<String>,
-    /// Initial linear volume clamped to `0.0..=1.0` (default: `0.85`).
+    /// Linear volume when there is no previous session, clamped to `0.0..=1.0` (default: `0.85`).
     pub volume: f32,
     /// Loudness normalization settings (default: `Normalization::default()`).
     pub normalization: Normalization,

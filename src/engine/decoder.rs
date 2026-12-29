@@ -24,7 +24,10 @@ use symphonia::core::units::{Time, TimeBase, Timestamp};
 use super::output::{OutputBackend, OutputStream, StreamSpec};
 use super::render::{Controls, Renderer};
 use super::ring::{RingShared, SampleWriter, ring};
-use super::{Command, Event, Msg, PendingSwitch, PlaybackState, Playing, RING_DURATION, Shared};
+use super::{
+    Command, Event, Msg, PendingSwitch, PlaybackState, Playing, RING_DURATION, Shared,
+    inside_track, moved,
+};
 use crate::dsp::gain::{self, Normalization};
 use crate::dsp::loudness::LoudnessMeter;
 use crate::error::{Error, Result};
@@ -307,6 +310,7 @@ struct Preloading {
 /// A thread is moving the demuxer of the current track.
 struct Seeking {
     token: u64,
+    target: Duration,
     /// Seek received in the meantime.
     next: Option<Duration>,
 }
@@ -458,6 +462,7 @@ impl Player {
             }
             Command::Stop => self.stop(true),
             Command::Seek(pos) => self.seek(pos),
+            Command::SeekBy(offset) => self.seek_by(offset),
             Command::SetVolume(v) => self.controls.set_volume(v),
             Command::SetNormalization(norm) => {
                 self.norm = norm;
@@ -847,6 +852,24 @@ impl Player {
 
     // ---------------------------------------------------------------------
 
+    fn seek_by(&mut self, offset: i64) {
+        let (from, duration) = if let Some(loading) = &self.loading {
+            (loading.seek.unwrap_or_default(), loading.info.duration)
+        } else {
+            let shared = self.shared.lock().unwrap();
+            let duration = shared.playing.as_ref().and_then(|p| p.duration);
+            let from = if let Some(seeking) = &self.seeking {
+                seeking.next.unwrap_or(seeking.target)
+            } else if let Some(lost) = &self.lost_output {
+                lost.position
+            } else {
+                shared.position().0
+            };
+            (from, duration)
+        };
+        self.seek(inside_track(moved(from, offset), duration));
+    }
+
     fn seek(&mut self, pos: Duration) {
         if let Some(loading) = &mut self.loading {
             loading.seek = Some(pos);
@@ -876,7 +899,11 @@ impl Player {
         };
         self.last_token += 1;
         let token = self.last_token;
-        self.seeking = Some(Seeking { token, next: None });
+        self.seeking = Some(Seeking {
+            token,
+            target: pos,
+            next: None,
+        });
         let track_id = track.track_id;
         if track.net.is_none() {
             return self.sought(token, seek_reader(reader, track_id, time));

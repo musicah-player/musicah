@@ -75,6 +75,9 @@ pub(super) fn print_status(status: &Status, interactive: bool) {
     let line = format_status_line(status);
     if interactive {
         // Carriage return + clear to end of line: one honest updating line.
+        // A line that wraps could not be written over.
+        let columns = terminal::size().map_or(80, |(columns, _)| usize::from(columns));
+        let line: String = line.chars().take(columns.saturating_sub(1)).collect();
         eprint!("\r{line}\x1b[K");
     } else {
         eprintln!("{line}");
@@ -96,7 +99,7 @@ pub(super) fn write_line(interactive: bool, text: &str) {
     let text = printable(text);
     if interactive {
         // Raw mode disables the usual newline -> carriage return mapping.
-        eprint!("\r{text}\r\n");
+        eprint!("\r{text}\x1b[K\r\n");
     } else {
         eprintln!("{text}");
     }

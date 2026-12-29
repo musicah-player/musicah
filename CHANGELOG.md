@@ -16,6 +16,10 @@
 - A missing network is reported in a couple of seconds
 - Tracks that YouTube keeps for signed-in adults are skipped at once after the first time
 - Covers take less memory
+- Moving forward or back while a track opens no longer uses the position of the one before,
+  and quick presses add up while an online track loads
+- An online track whose address is renewed halfway no longer risks stopping there
+- `musicah download` fails, as it should, when the file does not exist
 
 ## 0.1.0
 

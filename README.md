@@ -127,10 +127,10 @@ volume = 0.85
 | Setting | Default | What it is |
 |---|---|---|
 | `music_dir` | `"~/Music"` | Your music folder, also used for downloads |
-| `language` | `"en"` | `"en"` or `"it"` |
-| `volume` | `0.85` | Volume at the start, from `0` to `1` |
+| `language` | `"en"` | `"en"` or `"it"`, until you change it with `L` |
+| `volume` | `0.85` | Volume the first time, from `0` to `1`. Then musicah remembers the last one |
 | `audio_device` | the system's | Name, or part of it, of the output to play on. `musicah --info` lists them |
-| `default_source` | `"youtube_music"` | Where a search starts: `"youtube_music"`, `"youtube"` or `"soundcloud"` |
+| `default_source` | `"youtube_music"` | Where a search starts: `"youtube_music"`, `"youtube"` or `"soundcloud"`. With the first, the interface looks in your files and on SoundCloud too |
 | `download_parallel` | `4` | Downloads at the same time, from `1` to `8` |
 | `stream_resolve_attempts` | `5` | Attempts to open an online track, from `1` to `10` |
 | `update_tools` | `true` | Keep yt-dlp and Deno current. `false` uses only those of your system |
@@ -175,9 +175,10 @@ musicah talks directly to YouTube, YouTube Music and SoundCloud, without an acco
 and to GitHub for updates. There are no other servers and no statistics are collected.
 
 To start at once, musicah asks YouTube for the address of a track as soon as you stop on
-it, before you play it. No audio is downloaded until you do, except at times the last KiB
-of the track, to check that the address works. YouTube gives every anonymous visitor a
-number: musicah keeps it only while it runs.
+it, and for the one you left when you open the program. At times it also reads the last
+KiB of the track, to check that the address works. While a track plays, the next one in
+the queue is downloaded to memory. YouTube gives every anonymous visitor a number: musicah
+keeps it only while it runs.
 
 To open online tracks it needs yt-dlp and Deno. It uses the ones on your system when
 they are current. Otherwise it keeps its own copies (about 100 MB each), downloaded

@@ -16,12 +16,16 @@ cargo fmt
 cargo clippy --all-targets
 ```
 
-The same checks run on Linux and Windows for every pull request. To try things without
-touching your own library, start it with another home folder:
+The same checks run on Linux for every pull request, and the tests on Windows too. To try
+things without touching your own library, start it with other folders:
 
 ```sh
-HOME=/tmp/musicah-home cargo run
+cargo build
+d=/tmp/musicah-try
+XDG_CONFIG_HOME=$d XDG_DATA_HOME=$d XDG_STATE_HOME=$d XDG_CACHE_HOME=$d target/debug/musicah
 ```
+
+On Windows, set `APPDATA` and `LOCALAPPDATA`.
 
 ## Where things are
 

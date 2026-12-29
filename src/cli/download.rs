@@ -5,6 +5,7 @@ use std::process::ExitCode;
 
 use crate::download::download_track;
 use crate::library::Library;
+use crate::logging;
 use crate::paths::{default_library_path, expand_tilde};
 use crate::source::ytdlp::YtDlp;
 
@@ -13,6 +14,7 @@ use super::output::{format_track, print_error};
 use super::{first_result, load_config, prepare_tools};
 
 pub(super) fn run_download(args: DownloadArgs) -> ExitCode {
+    let _ = logging::init();
     let config = load_config();
     let dest_dir = match args.dir {
         Some(dir) => expand_tilde(&dir),
@@ -34,6 +36,10 @@ pub(super) fn run_download(args: DownloadArgs) -> ExitCode {
 
     let (track_ref, known, label) = match target {
         Target::File(path) => {
+            if !path.is_file() {
+                eprintln!("error: no such file: {}", path.display());
+                return ExitCode::FAILURE;
+            }
             eprintln!("already a local file: {}", path.display());
             return ExitCode::SUCCESS;
         }

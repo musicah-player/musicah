@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use crate::import::is_explicit;
 use crate::links;
 use crate::logo::{self, Logo};
+use crate::paths::expand_tilde;
 use crate::source::scan::is_supported_audio;
 use crate::types::TrackRef;
 
@@ -89,7 +90,7 @@ pub(super) fn classify(target: &OsStr, exists: impl Fn(&Path) -> bool) -> Target
         Some(online) => return Target::Online(online),
         None => {}
     }
-    let path = PathBuf::from(target);
+    let path = expand_tilde(Path::new(target));
     if exists(&path) || is_supported_audio(&path) || is_explicit(&text) {
         Target::File(path)
     } else {
@@ -109,10 +110,9 @@ pub(super) enum CliError {
 impl std::fmt::Display for CliError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            CliError::MissingTarget => write!(
-                f,
-                "missing target: expected `musicah play <file | URL | search words>`"
-            ),
+            CliError::MissingTarget => {
+                write!(f, "missing target: a file, a URL or some search words")
+            }
             CliError::UnknownOption(option) => write!(f, "unknown option `{option}`"),
             CliError::MissingValue(option) => write!(f, "option `{option}` needs a value"),
             CliError::UnknownLogo(name) => {

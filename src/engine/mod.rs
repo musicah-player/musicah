@@ -55,6 +55,9 @@ pub enum Command {
     Stop,
     /// Absolute position from the start of the track.
     Seek(Duration),
+    /// Microseconds from the current position, or from where the last seek is
+    /// going. While a track opens, from its start.
+    SeekBy(i64),
     /// Linear volume `0.0..=1.0`.
     SetVolume(f32),
     SetNormalization(Normalization),
@@ -104,7 +107,8 @@ pub enum Event {
     /// The track played to its end and nothing was preloaded.
     Ended,
     Stopped,
-    /// Playback of the current track failed; the engine moves on by itself.
+    /// Playback of the current track failed. The engine moves on by itself,
+    /// unless it is the output that cannot be opened: then it stops.
     Error(String),
 }
 
@@ -323,13 +327,8 @@ impl Engine {
     }
 
     pub fn seek_by_micros(&self, offset: i64) {
-        let position = self.status().position;
-        let distance = Duration::from_micros(offset.unsigned_abs());
-        self.seek_to(if offset < 0 {
-            position.saturating_sub(distance)
-        } else {
-            position.saturating_add(distance)
-        });
+        // Only the engine knows what it is opening, or where it is going.
+        self.send(Command::SeekBy(offset));
     }
 
     /// Changes the volume by `delta` hundredths.
@@ -359,6 +358,15 @@ impl Engine {
             underruns: s.underruns_before + underruns,
             output_errors: s.output_errors_before + output_errors,
         }
+    }
+}
+
+fn moved(position: Duration, offset: i64) -> Duration {
+    let distance = Duration::from_micros(offset.unsigned_abs());
+    if offset < 0 {
+        position.saturating_sub(distance)
+    } else {
+        position.saturating_add(distance)
     }
 }
 

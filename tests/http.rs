@@ -315,6 +315,34 @@ fn raw_server(reply: &'static str) -> String {
     url
 }
 
+#[test]
+fn moving_while_a_track_opens_starts_from_its_beginning() {
+    let server = serve(ramp_wav_bytes(10 * RATE), ranged());
+    let request = || {
+        let mut request = http_request(&server.url);
+        if let MediaInput::Http(stream) = &mut request.input {
+            stream.container_hint = Some("wav".into());
+        }
+        Box::new(request)
+    };
+    let (engine, events) = Engine::spawn(Box::new(NullOutput::new(Pace::Realtime)));
+    let next = || events.recv_timeout(Duration::from_secs(5)).unwrap();
+    engine.load(*request());
+    while !matches!(next(), Event::Loaded { .. }) {}
+    std::thread::sleep(Duration::from_millis(400));
+
+    // Not from where the previous track was, and the steps add up.
+    engine.send(Command::Load {
+        id: 1,
+        request: request(),
+        paused: true,
+    });
+    engine.seek_by(2);
+    engine.seek_by(3);
+    let reached = Duration::from_secs(5);
+    while !matches!(next(), Event::Seeked(at) if at == reached) {}
+}
+
 fn http_request(url: &str) -> MediaRequest {
     MediaRequest {
         info: TrackInfo::new(TrackRef::Http(url.into()), "track"),

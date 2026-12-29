@@ -1,12 +1,10 @@
 use std::path::Path;
-use std::sync::Arc;
 use std::time::Duration;
 
 use super::parse::{extract_expire_timestamp, parse_resolved_json, parse_search_json};
 use super::process::classify_failure;
 use super::*;
 use crate::Error;
-use crate::source::NetSource;
 use crate::temp_dir::TempDir;
 use crate::types::{GainInfo, HttpStream, MediaInput, SourceKind, TrackRef};
 
@@ -624,29 +622,33 @@ fn the_quick_way_gives_up_only_when_another_may_work() {
     }
 }
 
-/// A stream of which only the size matters.
-struct Sized(u64);
-
-impl NetSource for Sized {
-    fn ready_ahead(&self, _: u64) -> bool {
-        true
-    }
-    fn size(&self) -> u64 {
-        self.0
-    }
-    fn on_expired(&self, _: Box<dyn Fn() + Send>) {}
-    fn refresh(&self, _: HttpStream) {}
-    fn give_up(&self, _: String) {}
-    fn close(&self) {}
-    fn closed(&self) -> bool {
-        false
-    }
-}
-
 #[cfg(unix)]
 #[test]
 fn a_renewed_stream_is_the_same_file() {
     use std::os::unix::fs::PermissionsExt;
+    use std::sync::Arc;
+
+    use crate::source::NetSource;
+
+    /// A stream of which only the size matters.
+    struct OfSize(u64);
+
+    impl NetSource for OfSize {
+        fn ready_ahead(&self, _: u64) -> bool {
+            true
+        }
+        fn size(&self) -> u64 {
+            self.0
+        }
+        fn on_expired(&self, _: Box<dyn Fn() + Send>) {}
+        fn refresh(&self, _: HttpStream) {}
+        fn give_up(&self, _: String) {}
+        fn close(&self) {}
+        fn closed(&self) -> bool {
+            false
+        }
+    }
+
     let dir = TempDir::new();
     let program = dir.join("fake-yt-dlp");
     let script = format!(
@@ -663,7 +665,7 @@ echo '{{"id":"aB3-xY_7zQ9","title":"Song","extractor_key":"Youtube","format_id":
     };
     let track = TrackRef::YouTube("aB3-xY_7zQ9".into());
     let renewed = |size, attempts| {
-        let refresh = StreamRefresh::new(Arc::new(Sized(size)));
+        let refresh = StreamRefresh::new(Arc::new(OfSize(size)));
         match ytdlp.renew(&track, &refresh, attempts, || true)?.input {
             MediaInput::Http(stream) => Ok(stream.content_length),
             other => panic!("unexpected input: {other:?}"),

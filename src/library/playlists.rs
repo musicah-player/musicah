@@ -8,7 +8,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::types::{TrackInfo, TrackRef};
 use crate::{Error, Result};
 
-use super::rows::{TRACK_COLUMNS, query_tracks, row_to_track, track_ref_parts};
+use super::rows::{TRACK_COLUMNS, row_to_track, track_ref_parts};
 use super::tracks::upsert_track_conn;
 use super::{Library, LibraryTrack, PlaylistSummary, begin_write, now_nanos};
 
@@ -161,13 +161,8 @@ impl Library {
 
     /// List a playlist's tracks in playlist order (duplicates included).
     pub fn list_playlist_tracks(&self, playlist_id: i64) -> Result<Vec<LibraryTrack>> {
-        let sql = format!(
-            "SELECT {TRACK_COLUMNS} FROM playlist_tracks pt \
-             JOIN tracks t ON t.id = pt.track_id \
-             WHERE pt.playlist_id = ?1 \
-             ORDER BY pt.position ASC"
-        );
-        query_tracks(&self.conn, &sql, params![playlist_id])
+        let entries = self.list_playlist_entries(playlist_id)?;
+        Ok(entries.into_iter().map(|(_, track)| track).collect())
     }
 
     /// Return `true` when `playlist_id` already contains at least one entry for

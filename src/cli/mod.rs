@@ -9,7 +9,7 @@ mod play;
 use std::process::ExitCode;
 
 use crate::catalog::Catalog;
-use crate::config::Config;
+use crate::config::{Config, SearchSource};
 use crate::paths::{default_config_path, default_tools_dir};
 use crate::source::ytdlp::YtDlp;
 use crate::tools;
@@ -60,7 +60,12 @@ pub(crate) fn load_config() -> Config {
 
 /// Searches the default source and takes the first song it finds.
 fn first_result(config: &Config, ytdlp: &YtDlp, query: &str) -> Result<TrackInfo, String> {
-    eprintln!("searching {:?} for \"{query}\" …", config.default_source);
+    let source = match config.default_source {
+        SearchSource::YouTubeMusic => "YouTube Music",
+        SearchSource::YouTube => "YouTube",
+        SearchSource::SoundCloud => "SoundCloud",
+    };
+    eprintln!("searching {source} for \"{query}\" …");
     let found = Catalog::new(ytdlp.clone())
         .search_songs(config.default_source, query, 1)
         .map_err(|err| err.to_string())?;
