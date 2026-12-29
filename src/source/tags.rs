@@ -83,6 +83,7 @@ pub fn read_local_detailed(path: &Path) -> Result<LocalTrackTags> {
             track_number,
             duration,
             cover: None,
+            online_plays: None,
             gain: read_gain(tagged_file.tags()),
         },
         has_title_tag,

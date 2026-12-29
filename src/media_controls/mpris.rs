@@ -489,6 +489,7 @@ mod tests {
             track_number: Some(11),
             duration: Some(Duration::from_secs(300)),
             cover: Some("https://lh3.googleusercontent.com/art".into()),
+            online_plays: None,
             gain: Default::default(),
         };
 

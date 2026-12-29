@@ -16,7 +16,9 @@ use crate::types::{TrackInfo, TrackRef};
 
 use super::meters::{MeterState, draw_meter_bar};
 use super::now_playing::draw_now_playing;
-use super::rows::{DownloadMark, draw_rows, format_album_row, format_artist_row, format_track_row};
+use super::rows::{
+    DownloadMark, TrackMarks, draw_rows, format_album_row, format_artist_row, format_track_row,
+};
 use super::style::{MUTED, NOTICE, bold};
 use super::text::truncate_chars;
 use super::{draw_hrule, draw_section_header};
@@ -115,15 +117,12 @@ fn draw_main_rows(frame: &mut Frame<'_>, area: Rect, state: &AppState, status: &
     let width = area.width as usize;
     let playing = status.track.as_ref().map(|track| &track.track_ref);
     let track_row = |track: &TrackInfo, selected| {
-        format_track_row(
-            track,
-            width,
-            state.is_favorite(&track.track_ref),
-            download_mark(state, &track.track_ref),
-            playing == Some(&track.track_ref),
-            selected,
-            active,
-        )
+        let marks = TrackMarks {
+            favorite: state.is_favorite(&track.track_ref),
+            download: download_mark(state, &track.track_ref),
+            playing: playing == Some(&track.track_ref),
+        };
+        format_track_row(track, width, &marks, selected, active, t)
     };
     match &state.main_view {
         MainView::TrackList { rows, .. } => {

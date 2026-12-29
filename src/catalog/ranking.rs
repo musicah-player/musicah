@@ -143,13 +143,13 @@ pub fn merge_and_rank_best(
 }
 
 /// Orders songs by how well they match the query, then by plays.
-pub(super) fn rank_by_plays(query: &str, mut songs: Vec<(TrackInfo, u64)>) -> Vec<TrackInfo> {
+pub(super) fn rank_by_plays(query: &str, mut songs: Vec<TrackInfo>) -> Vec<TrackInfo> {
     let tokens = tokenize(query);
-    songs.sort_by_cached_key(|(track, plays)| {
+    songs.sort_by_cached_key(|track| {
         let score = relevance_score(&tokens, track);
-        Reverse((score, is_exact(&tokens, track), *plays))
+        Reverse((score, is_exact(&tokens, track), track.online_plays))
     });
-    songs.into_iter().map(|(track, _)| track).collect()
+    songs
 }
 
 /// Whether the title or the main artist is what the query asks for, rather than

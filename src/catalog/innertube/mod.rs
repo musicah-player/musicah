@@ -23,9 +23,7 @@ use crate::source::http::agent_with_timeout;
 use crate::source::ytdlp::visitor;
 use crate::types::TrackInfo;
 
-use json::{
-    LIST_ITEM, browse_id, column, cover, items_by_id, parse_album_subtitle, songs, songs_with_plays,
-};
+use json::{LIST_ITEM, browse_id, column, cover, items_by_id, parse_album_subtitle, songs};
 
 const SEARCH_URL: &str = "https://music.youtube.com/youtubei/v1/search?prettyPrint=false";
 const BROWSE_URL: &str = "https://music.youtube.com/youtubei/v1/browse?prettyPrint=false";
@@ -96,9 +94,9 @@ pub(super) fn search_songs(query: &str, limit: usize) -> crate::Result<Vec<Track
     Ok(tracks)
 }
 
-/// Two pages of songs, asked for together, each with its plays.
-pub(super) fn search_popular_songs(query: &str) -> crate::Result<Vec<(TrackInfo, u64)>> {
-    let page = |params| parse_innertube_popular_songs_json(&search(query, params)?);
+/// Two pages of songs, asked for together.
+pub(super) fn search_popular_songs(query: &str) -> crate::Result<Vec<TrackInfo>> {
+    let page = |params| parse_innertube_songs_json(&search(query, params)?);
     let (first, second) = thread::scope(|scope| {
         let second = scope.spawn(|| page(MORE_SONGS_PARAMS));
         (page(SONGS_PARAMS), second.join())
@@ -127,11 +125,6 @@ pub(super) fn search_artists(query: &str, limit: usize) -> crate::Result<Vec<Art
 /// Parses the results of a search for songs.
 pub fn parse_innertube_songs_json(json: &str) -> crate::Result<Vec<TrackInfo>> {
     Ok(songs(&parse_json(json)?))
-}
-
-/// Parses the results of a search for songs, each with its plays.
-pub fn parse_innertube_popular_songs_json(json: &str) -> crate::Result<Vec<(TrackInfo, u64)>> {
-    Ok(songs_with_plays(&parse_json(json)?))
 }
 
 /// Parses the results of a search for albums.

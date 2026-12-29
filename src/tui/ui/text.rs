@@ -18,6 +18,21 @@ pub(super) fn format_count(n: u64) -> String {
     out.chars().rev().collect()
 }
 
+/// A count in a few columns: `1.2B`, `34M`, `999`.
+pub(super) fn format_count_short(n: u64, t: &Text) -> String {
+    let unit_and_name = [1_000_000_000, 1_000_000, 1_000]
+        .into_iter()
+        .zip(t.count_units.iter().rev())
+        .find(|(unit, _)| n >= *unit);
+    let Some((unit, name)) = unit_and_name else {
+        return n.to_string();
+    };
+    match (n / unit, n % unit / (unit / 10)) {
+        (whole @ 0..10, tenth @ 1..) => format!("{whole}{}{tenth}{name}", t.decimal_mark),
+        (whole, _) => format!("{whole}{name}"),
+    }
+}
+
 pub(super) fn format_bytes(bytes: u64) -> String {
     const MIB: f64 = 1024.0 * 1024.0;
     const KIB: f64 = 1024.0;

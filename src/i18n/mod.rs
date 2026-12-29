@@ -160,6 +160,9 @@ pub struct Text {
     pub info_plays: &'static str,
     pub info_favorite: &'static str,
     pub info_views: &'static str,
+    /// After a short number: thousands, millions, billions.
+    pub count_units: [&'static str; 3],
+    pub decimal_mark: &'static str,
     pub info_likes: &'static str,
     pub info_reposts: &'static str,
     pub info_not_measured: &'static str,

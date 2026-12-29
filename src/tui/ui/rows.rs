@@ -14,11 +14,14 @@ use crate::library::AlbumInfo;
 use crate::types::{TrackInfo, TrackRef, format_duration};
 
 use super::style::{ACCENT, MUTED, PLAYING, SECONDARY, bold};
-use super::text::{text_width, truncate_chars};
+use super::text::{format_count_short, text_width, truncate_chars};
 
 /// Distinctive symbol shown on online tracks that have a verified offline copy
 /// on disk (kept as a single constant so the glyph can be swapped easily).
 pub const DOWNLOADED_SYMBOL: &str = "↓";
+
+/// Narrower lists leave the room of the online plays to the titles.
+const PLAYS_MIN_WIDTH: usize = 80;
 
 /// Symbol shown while a track is queued or actively downloading.
 pub const DOWNLOADING_SYMBOL: &str = "⇣";
@@ -28,6 +31,13 @@ pub(super) enum DownloadMark {
     None,
     Pending,
     Downloaded,
+}
+
+/// What a track row says besides the track itself.
+pub(super) struct TrackMarks {
+    pub(super) favorite: bool,
+    pub(super) download: DownloadMark,
+    pub(super) playing: bool,
 }
 
 /// The mark before the selected row, also when its pane is not the focused one.
@@ -136,27 +146,31 @@ pub(super) fn format_album_row(
 pub(super) fn format_track_row(
     track: &TrackInfo,
     width: usize,
-    is_fav: bool,
-    dl_mark: DownloadMark,
-    is_playing: bool,
+    marks: &TrackMarks,
     is_selected: bool,
     pane_active: bool,
+    t: &Text,
 ) -> ListItem<'static> {
     let prefix = selection_prefix(is_selected, pane_active);
+    let plays = track
+        .online_plays
+        .filter(|_| width >= PLAYS_MIN_WIDTH)
+        .map(|plays| format!("  {} ", format_count_short(plays, t)))
+        .unwrap_or_default();
 
     let dur = track
         .duration
         .map(format_duration)
         .unwrap_or_else(|| "--:--".to_string());
     let (badge, badge_color) = track_quality_badge(track);
-    let fav_str = if is_fav { "♥ " } else { "  " };
-    let dl_span = match dl_mark {
+    let fav_str = if marks.favorite { "♥ " } else { "  " };
+    let dl_span = match marks.download {
         DownloadMark::Downloaded => Span::styled(format!("{DOWNLOADED_SYMBOL} "), Color::Green),
         DownloadMark::Pending => Span::styled(format!("{DOWNLOADING_SYMBOL} "), Color::Yellow),
         DownloadMark::None => Span::raw("  "),
     };
-    // Right cluster: "↓ ♥ 04:44    YTM " (fixed right-aligned column!)
-    let right_len = 2 + 2 + dur.len() + 1 + 6 + 1;
+    // Right cluster: "  1.2B ↓ ♥ 04:44    YTM " (fixed right-aligned columns!)
+    let right_len = text_width(&plays) + 2 + 2 + dur.len() + 1 + 6 + 1;
     let avail_left = width.saturating_sub(right_len + 3);
 
     let artist = track.artist.as_deref().unwrap_or("");
@@ -200,7 +214,7 @@ pub(super) fn format_track_row(
         2 + text_width(&title_disp) + text_width(&artist_disp) + text_width(&album_disp);
     let gap = width.saturating_sub(left_used + right_len);
 
-    let title_style = if is_playing {
+    let title_style = if marks.playing {
         bold(PLAYING)
     } else if is_selected && pane_active {
         bold(ACCENT)
@@ -224,6 +238,7 @@ pub(super) fn format_track_row(
         spans.push(Span::styled(album_disp, MUTED));
     }
     spans.push(Span::raw(" ".repeat(gap)));
+    spans.push(Span::styled(plays, MUTED));
     spans.push(dl_span);
     spans.push(Span::styled(fav_str, Color::Red));
     spans.push(Span::styled(format!("{dur} "), dur_style));

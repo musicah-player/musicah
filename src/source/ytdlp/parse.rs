@@ -108,7 +108,8 @@ pub fn parse_search_json(json: &str, source: SourceKind) -> crate::Result<Vec<Tr
             SourceKind::SoundCloud => soundcloud_search_entry(entry),
             _ => None,
         };
-        if let Some(info) = info {
+        if let Some(mut info) = info {
+            info.online_plays = entry.get("view_count").and_then(Value::as_u64);
             tracks.push(info);
         }
     }

@@ -153,6 +153,7 @@ fn merge_local_track_info(
         track_number: scanned.track_number.or(stored.track_number),
         duration: scanned.duration.or(stored.duration),
         cover: scanned.cover.clone().or_else(|| stored.cover.clone()),
+        online_plays: stored.online_plays,
         gain,
     }
 }
@@ -170,6 +171,7 @@ fn merge_track_info(existing: &TrackInfo, resolved: &TrackInfo) -> TrackInfo {
         track_number: existing.track_number.or(resolved.track_number),
         duration: existing.duration.or(resolved.duration),
         cover: existing.cover.clone().or_else(|| resolved.cover.clone()),
+        online_plays: existing.online_plays,
         gain: existing.gain,
     }
 }

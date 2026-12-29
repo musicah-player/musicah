@@ -6,8 +6,7 @@ use serde_json::json;
 use super::fallback::{encode_query_component, parse_album_ids, parse_album_json};
 use super::innertube::{
     parse_innertube_album_browse_json, parse_innertube_albums_json,
-    parse_innertube_artist_page_json, parse_innertube_artists_json,
-    parse_innertube_popular_songs_json, parse_innertube_songs_json,
+    parse_innertube_artist_page_json, parse_innertube_artists_json, parse_innertube_songs_json,
 };
 use super::ranking::{
     combine_sources, is_soundcloud_preview, merge_and_rank_best, new_tracks, rank_by_plays,
@@ -580,15 +579,15 @@ fn songs_come_with_their_plays() {
             "playlistItemData": {"videoId": "clubaurora1"},
             "flexColumns": [column("Club Aurora"), column("Marlo"), column(plays)],
         }});
-        parse_innertube_popular_songs_json(&item.to_string()).unwrap()[0].1
+        parse_innertube_songs_json(&item.to_string()).unwrap()[0].online_plays
     };
-    assert_eq!(read("1.2B plays"), 1_200_000_000);
-    assert_eq!(read("55M plays"), 55_000_000);
-    assert_eq!(read("31K plays"), 31_000);
-    assert_eq!(read("20 plays"), 20);
-    assert_eq!(read("1 play"), 1);
-    assert_eq!(read("Many plays"), 0);
-    assert_eq!(read("Spare Parts"), 0);
+    assert_eq!(read("1.2B plays"), Some(1_200_000_000));
+    assert_eq!(read("55M plays"), Some(55_000_000));
+    assert_eq!(read("31K plays"), Some(31_000));
+    assert_eq!(read("20 plays"), Some(20));
+    assert_eq!(read("1 play"), Some(1));
+    assert_eq!(read("Many plays"), None);
+    assert_eq!(read("Spare Parts"), None);
 }
 
 #[test]
@@ -596,7 +595,8 @@ fn songs_are_ordered_by_match_and_then_by_plays() {
     let song = |title: &str, artist: &str, plays| {
         let mut track = TrackInfo::new(TrackRef::YouTube(format!("{title}{artist}")), title);
         track.artist = Some(artist.into());
-        (track, plays)
+        track.online_plays = Some(plays);
+        track
     };
     let ranked = |query: &str, songs| -> Vec<String> {
         let tracks = rank_by_plays(query, songs);

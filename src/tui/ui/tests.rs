@@ -5,7 +5,7 @@ use ratatui::backend::TestBackend;
 
 use super::cover::CoverProtocols;
 use super::meters::MeterState;
-use super::text::{format_count, text_width, truncate_chars};
+use super::text::{format_count, format_count_short, text_width, truncate_chars};
 use super::track_info::format_gain;
 use super::*;
 use crate::config::SearchSource;
@@ -14,7 +14,7 @@ use crate::i18n;
 use crate::i18n::Language;
 use crate::library::AlbumInfo;
 use crate::track_details::TrackDetails;
-use crate::tui::state::{AppState, MainView, Overlay, Pane, SearchMode, TrackListKind};
+use crate::tui::state::{AppState, MainView, Overlay, Pane, SearchMode, TrackListKind, TrackRow};
 use crate::types::{StreamFormat, TrackInfo, TrackRef};
 
 fn sample_status() -> Status {
@@ -28,6 +28,7 @@ fn sample_status() -> Status {
             track_number: Some(11),
             duration: Some(Duration::from_secs(300)),
             cover: None,
+            online_plays: None,
             gain: Default::default(),
         }),
         format: Some(StreamFormat {
@@ -391,5 +392,34 @@ fn track_info_scrolls_to_its_last_line() {
             let screen = rendered(&state, width, height);
             assert!(screen.contains("THE-END"), "{width}x{height}\n{screen}");
         }
+    }
+}
+
+#[test]
+fn short_counts_fit_in_a_few_columns() {
+    let en = |n| format_count_short(n, i18n::text(Language::En));
+    let it = |n| format_count_short(n, i18n::text(Language::It));
+    assert_eq!(en(999), "999");
+    assert_eq!(en(1_000), "1K");
+    assert_eq!(en(2_300_000), "2.3M");
+    assert_eq!(en(34_900_000), "34M");
+    assert_eq!(en(1_200_000_000), "1.2B");
+    assert_eq!(it(757_105), "757 mila");
+    assert_eq!(it(1_200_000_000), "1,2 Mld");
+}
+
+#[test]
+fn online_plays_are_shown_only_where_there_is_room() {
+    let mut state = AppState::new(SearchSource::YouTubeMusic, Language::En);
+    let mut track = sample_status().track.unwrap();
+    track.online_plays = Some(1_200_000_000);
+    state.show_tracks(
+        "Results",
+        TrackListKind::Results,
+        TrackRow::from_infos(vec![track]),
+    );
+    assert!(rendered(&state, 180, 30).contains("1.2B"));
+    for width in [60, 90, 120] {
+        assert!(!rendered(&state, width, 30).contains("1.2B"), "{width}");
     }
 }

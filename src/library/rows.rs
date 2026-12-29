@@ -59,6 +59,7 @@ pub(super) fn row_to_track(row: &Row<'_>) -> rusqlite::Result<LibraryTrack> {
             track_number,
             duration,
             cover: row.get(8)?,
+            online_plays: None,
             gain: GainInfo {
                 track_lufs: row.get(9)?,
                 track_peak: row.get(10)?,

@@ -182,6 +182,7 @@ const SOUNDCLOUD_SEARCH: &str = r#"
           "webpage_url": "https://soundcloud.com/artist/sc-first",
           "url": "https://api.soundcloud.com/tracks/1",
           "duration": 200.0,
+          "view_count": 3660841,
           "uploader": "SC Artist"
         },
         {
@@ -391,6 +392,8 @@ fn parses_soundcloud_search_with_missing_fields() {
         }
         assert!(!track.title.is_empty());
     }
+    assert_eq!(tracks[0].online_plays, Some(3_660_841));
+    assert_eq!(tracks[1].online_plays, None);
 }
 
 #[test]

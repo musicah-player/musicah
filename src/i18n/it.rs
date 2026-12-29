@@ -86,6 +86,8 @@ pub const IT: Text = Text {
     info_plays: "ascolti",
     info_favorite: "♥ Preferito",
     info_views: "visualizzazioni",
+    count_units: [" mila", " Mln", " Mld"],
+    decimal_mark: ",",
     info_likes: "mi piace",
     info_reposts: "repost",
     info_not_measured: "non ancora misurato",

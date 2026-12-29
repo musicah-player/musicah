@@ -115,6 +115,8 @@ pub struct TrackInfo {
     pub duration: Option<Duration>,
     /// URL of the cover art (online sources) or path of a local image.
     pub cover: Option<String>,
+    /// How many times it was played on its source, if a search or page said so.
+    pub online_plays: Option<u64>,
     pub gain: GainInfo,
 }
 
@@ -129,6 +131,7 @@ impl TrackInfo {
             track_number: None,
             duration: None,
             cover: None,
+            online_plays: None,
             gain: GainInfo::default(),
         }
     }
