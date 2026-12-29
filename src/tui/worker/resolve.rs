@@ -19,9 +19,10 @@ pub(super) const MAX_PREVIOUS_SIZE: u64 = 32 * 1024 * 1024;
 #[derive(Default)]
 pub(super) struct Streams {
     pub(super) resolved: HashMap<TrackRef, ResolvedTrack>,
-    /// YouTube wants to know the age of who listens: it will not change its
-    /// mind while the program runs.
-    pub(super) age_restricted: HashSet<TrackRef>,
+    /// YouTube wants to know the age of who listens, or SoundCloud protects the
+    /// track: they will not change their mind while the program runs.
+    age_restricted: HashSet<TrackRef>,
+    protected: HashSet<TrackRef>,
     /// The online track that plays, and the one before it.
     current: Option<Kept>,
     previous: Option<Kept>,
@@ -55,9 +56,22 @@ impl Streams {
             .find(|kept| kept.info.track_ref == *track_ref && kept.audio.complete())
     }
 
-    /// Whether asking for the stream again would be a waste.
-    pub(super) fn at_hand(&self, track_ref: &TrackRef) -> bool {
-        is_cached_fresh(&self.resolved, track_ref) || self.downloaded(track_ref).is_some()
+    /// Why this track cannot be played, if it was already asked for.
+    fn refusal(&self, track_ref: &TrackRef) -> Option<crate::Error> {
+        if self.age_restricted.contains(track_ref) {
+            Some(crate::Error::AgeRestricted)
+        } else if self.protected.contains(track_ref) {
+            Some(crate::Error::Protected)
+        } else {
+            None
+        }
+    }
+
+    /// Asking for the stream again would tell nothing new.
+    pub(super) fn is_known(&self, track_ref: &TrackRef) -> bool {
+        is_cached_fresh(&self.resolved, track_ref)
+            || self.downloaded(track_ref).is_some()
+            || self.refusal(track_ref).is_some()
     }
 
     /// The track that plays is this one, and is not complete yet.
@@ -83,6 +97,9 @@ impl Streams {
             }
             Err(crate::Error::AgeRestricted) => {
                 self.age_restricted.insert(track_ref.clone());
+            }
+            Err(crate::Error::Protected) => {
+                self.protected.insert(track_ref.clone());
             }
             Err(_) => {}
         }
@@ -146,8 +163,8 @@ pub(super) fn resolve_for_play(
         }),
         TrackRef::YouTube(_) | TrackRef::SoundCloud(_) => {
             let mut streams = lock(cache);
-            if streams.age_restricted.contains(&track.track_ref) {
-                return Err(crate::Error::AgeRestricted);
+            if let Some(refusal) = streams.refusal(&track.track_ref) {
+                return Err(refusal);
             }
             if let Way::Again { .. } = way {
                 streams.forget(&track.track_ref);

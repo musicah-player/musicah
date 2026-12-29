@@ -257,7 +257,7 @@ impl JobRunner {
 
     fn look_ahead(&self, track_ref: TrackRef) -> crate::Result<()> {
         let streams = lock(&self.cache);
-        let known = streams.at_hand(&track_ref) || streams.age_restricted.contains(&track_ref);
+        let known = streams.is_known(&track_ref);
         drop(streams);
         if known || !self.ahead.begin(&track_ref) {
             return Ok(());

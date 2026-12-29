@@ -163,21 +163,21 @@ fn importing_a_playlist_keeps_titles_and_reports_failures() {
 }
 
 #[test]
-fn an_age_restricted_track_is_asked_for_once() {
+fn a_track_that_cannot_be_played_is_asked_for_once() {
     let track = TrackInfo::new(TrackRef::YouTube("abc12345678".into()), "Song");
+    let other = TrackInfo::new(TrackRef::soundcloud("https://soundcloud.com/a/b"), "Song");
     // Starting it would be another error.
     let ytdlp = YtDlp {
         binary: "/nonexistent/yt-dlp".into(),
         ..YtDlp::default()
     };
     let cache = Arc::new(Mutex::new(Streams::default()));
-    let play = || resolve_for_play(&track, None, Way::Quick, &ytdlp, &cache);
-    assert!(matches!(play(), Err(crate::Error::NoYtDlp(_))));
-    cache
-        .lock()
-        .unwrap()
-        .keep(&track.track_ref, &Err(crate::Error::AgeRestricted));
-    assert!(matches!(play(), Err(crate::Error::AgeRestricted)));
+    let play = |track| resolve_for_play(track, None, Way::Quick, &ytdlp, &cache);
+    assert!(matches!(play(&track), Err(crate::Error::NoYtDlp(_))));
+    lock(&cache).keep(&track.track_ref, &Err(crate::Error::AgeRestricted));
+    lock(&cache).keep(&other.track_ref, &Err(crate::Error::Protected));
+    assert!(matches!(play(&track), Err(crate::Error::AgeRestricted)));
+    assert!(matches!(play(&other), Err(crate::Error::Protected)));
 }
 
 #[test]

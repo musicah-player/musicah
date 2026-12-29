@@ -10,6 +10,7 @@
 - `musicah download` writes only the path of the file to standard output, on Windows without
   the `\\?\` in front
 - The command line shows how the first download of yt-dlp and Deno is going
+- Tracks protected by SoundCloud are skipped at once after the first time
 - `V` on a file of yours opens the album you have on disk, without the network
 
 ## 0.1.1
