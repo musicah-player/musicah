@@ -3,7 +3,7 @@
 //! Covers are cropped to a square, without the black bars YouTube adds to some,
 //! and kept in memory and under `~/.cache/musicah/covers/`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -30,7 +30,8 @@ pub const MAX_COVER_BYTES: usize = 5 * 1024 * 1024;
 /// Maximum width/height after square cropping and scaling.
 const MAX_COVER_DIM: u32 = 512;
 const FETCH_TIMEOUT: Duration = Duration::from_secs(10);
-const RAM_CACHE_MAX: usize = 64;
+/// Covers kept decoded in memory, at most 0.8 MB each.
+const RAM_CACHE_MAX: usize = 24;
 /// Covers loaded between two checks of their size on disk.
 const PRUNE_EVERY: u32 = 200;
 /// Size of the covers kept on disk.
@@ -149,6 +150,12 @@ impl CoverCache {
     pub fn load_url(&self, url: &str) -> crate::Result<DynamicImage> {
         let upgraded = upgrade_ytm_thumbnail_url(url);
         let primary = upgraded.as_deref().unwrap_or(url);
+        // The small one is on disk when there is no large one.
+        if let Some(img) =
+            cached(&self.cache_path(primary)).or_else(|| cached(&self.cache_path(url)))
+        {
+            return Ok(img);
+        }
         match self.load_exact_url(primary) {
             Ok(img) => Ok(img),
             Err(_) if upgraded.is_some() => self.load_exact_url(url),
@@ -200,6 +207,31 @@ impl CoverCache {
     }
 }
 
+/// The last covers shown, the most recent at the end.
+#[derive(Default)]
+struct Recent(VecDeque<(CoverKey, Duration, DynamicImage)>);
+
+impl Recent {
+    /// The cover, if its file did not change since.
+    fn get(&mut self, key: &CoverKey, modified: Duration) -> Option<DynamicImage> {
+        let index = self.0.iter().position(|(known, ..)| known == key)?;
+        let entry = self.0.remove(index)?;
+        if entry.1 != modified {
+            return None;
+        }
+        let img = entry.2.clone();
+        self.0.push_back(entry);
+        Some(img)
+    }
+
+    fn insert(&mut self, key: CoverKey, modified: Duration, img: DynamicImage) {
+        if self.0.len() >= RAM_CACHE_MAX {
+            self.0.pop_front();
+        }
+        self.0.push_back((key, modified, img));
+    }
+}
+
 /// An image saved by [`CoverCache::store`].
 fn cached(path: &Path) -> Option<DynamicImage> {
     decode_square(&fs::read(path).ok()?).ok()
@@ -225,9 +257,7 @@ impl CoverLoader {
             .name("musicah-covers".into())
             .spawn(move || {
                 cache.prune(DISK_CACHE_MAX);
-                let mut ram_cache: HashMap<CoverKey, DynamicImage> = HashMap::new();
-                // Local files, with their time when the cover was read.
-                let mut read_at: HashMap<CoverKey, Duration> = HashMap::new();
+                let mut recent = Recent::default();
                 let mut loads = 0u32;
 
                 while let Ok(first) = job_rx.recv() {
@@ -242,16 +272,18 @@ impl CoverLoader {
                             continue;
                         };
                         let key = source.key();
-                        if let CoverKey::Track(TrackRef::Local(path)) = &key {
-                            let modified = modified_at(path);
-                            if read_at.insert(key.clone(), modified) != Some(modified) {
-                                ram_cache.remove(&key);
+                        let modified = match &key {
+                            CoverKey::Track(TrackRef::Local(path)) => modified_at(path),
+                            _ => Duration::ZERO,
+                        };
+                        let img_res = match (recent.get(&key, modified), source) {
+                            (Some(img), _) => Ok(Some((img, true))),
+                            (None, CoverSource::Track(track)) => cache
+                                .load_for_track(&track)
+                                .map(|img| img.map(|img| (img, false))),
+                            (None, CoverSource::Url(url)) => {
+                                cache.load_url(&url).map(|img| Some((img, false)))
                             }
-                        }
-                        let img_res = match (ram_cache.get(&key), source) {
-                            (Some(img), _) => Ok(Some(img.clone())),
-                            (None, CoverSource::Track(track)) => cache.load_for_track(&track),
-                            (None, CoverSource::Url(url)) => cache.load_url(&url).map(Some),
                         };
 
                         loads += 1;
@@ -259,13 +291,10 @@ impl CoverLoader {
                             cache.prune(DISK_CACHE_MAX);
                         }
                         let protocol = match img_res {
-                            Ok(Some(img)) => {
-                                if ram_cache.len() >= RAM_CACHE_MAX && !ram_cache.contains_key(&key)
-                                {
-                                    ram_cache.clear();
-                                    read_at.clear();
+                            Ok(Some((img, known))) => {
+                                if !known {
+                                    recent.insert(key.clone(), modified, img.clone());
                                 }
-                                ram_cache.entry(key.clone()).or_insert_with(|| img.clone());
                                 Some(picker.new_resize_protocol(img))
                             }
                             Ok(None) => None,
@@ -513,6 +542,33 @@ mod tests {
         let img = cache.load_url(url).unwrap();
         assert_eq!(img.width(), 64);
         assert_eq!(img.height(), 64);
+    }
+
+    #[test]
+    fn a_small_cover_on_disk_is_enough_without_the_large_one() {
+        let dir = TempDir::new();
+        let cache = CoverCache::new(dir.to_path_buf());
+        // Nobody answers there: only the disk can.
+        let url = "https://cover.invalid/googleusercontent.com/abc=w120-h120-l90-rj";
+        assert!(upgrade_ytm_thumbnail_url(url).is_some());
+        fs::write(cache.cache_path(url), sample_png(64, 64)).unwrap();
+        assert_eq!(cache.load_url(url).unwrap().width(), 64);
+    }
+
+    #[test]
+    fn memory_drops_the_cover_shown_longest_ago() {
+        let img = DynamicImage::new_rgb8(1, 1);
+        let key = |n: usize| CoverKey::Url(n.to_string());
+        let mut recent = Recent::default();
+        for n in 0..RAM_CACHE_MAX {
+            recent.insert(key(n), Duration::ZERO, img.clone());
+        }
+        assert!(recent.get(&key(0), Duration::ZERO).is_some());
+        recent.insert(key(RAM_CACHE_MAX), Duration::ZERO, img);
+        assert!(recent.get(&key(0), Duration::ZERO).is_some());
+        assert!(recent.get(&key(1), Duration::ZERO).is_none());
+        // A changed file may have another cover.
+        assert!(recent.get(&key(0), Duration::from_secs(1)).is_none());
     }
 
     #[test]

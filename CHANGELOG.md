@@ -5,6 +5,10 @@
 - YouTube tracks start much sooner: in about a second and a half instead of six, and
   almost at once if you stop on a track before playing it, or press Space right after
   opening musicah
+- The next track in the queue is prepared with a fifth of the work
+- A missing network is reported in a couple of seconds
+- Tracks that YouTube keeps for signed-in adults are skipped at once after the first time
+- Covers take less memory
 
 ## 0.1.0
 
