@@ -11,7 +11,6 @@ mod ranking;
 pub use ranking::{is_lossless_local, is_soundcloud_preview};
 
 use std::collections::BTreeMap;
-use std::thread;
 use std::time::Duration;
 
 use serde_json::Value;
@@ -26,9 +25,9 @@ use innertube::{
     parse_innertube_artist_discography_json, parse_innertube_artist_page_json,
     parse_innertube_artist_songs_json,
 };
-use ranking::{combine_sources, filter_local_tracks};
+use ranking::{combine_sources, filter_local_tracks, new_tracks};
 
-/// In a search of every source, SoundCloud must not make the others wait.
+/// How long SoundCloud may take in a search of every source.
 const SOUNDCLOUD_MIX_TIMEOUT: Duration = Duration::from_secs(12);
 
 /// SoundCloud Go+ preview tracks are capped at 30 seconds.
@@ -103,9 +102,14 @@ impl Catalog {
         }
     }
 
-    /// Unified multi-source search combining local tracks, YouTube Music, and
-    /// SoundCloud in parallel, deduplicated and ranked by relevance + audio
-    /// quality (Local lossless > Local lossy > YouTube Music Opus > SoundCloud).
+    /// Gets ready for a search that is being typed.
+    pub fn connect(&self) {
+        innertube::connect();
+    }
+
+    /// Searches the local tracks and YouTube Music, the best results first.
+    /// SoundCloud, which takes several times longer, is waited for only when
+    /// they find nothing: otherwise see [`Self::search_soundcloud_beyond`].
     pub fn search_best(
         &self,
         query: &str,
@@ -113,25 +117,32 @@ impl Catalog {
         limit: usize,
     ) -> crate::Result<Vec<TrackInfo>> {
         let limit = limit.clamp(1, 50);
-        let local_matches = filter_local_tracks(query, local_tracks);
+        let local = filter_local_tracks(query, local_tracks);
+        let ytm = self.search_songs(SearchSource::YouTubeMusic, query, 15);
+        let found = !local.is_empty() || ytm.as_ref().is_ok_and(|tracks| !tracks.is_empty());
+        let soundcloud = if found {
+            Ok(Vec::new())
+        } else {
+            self.search_soundcloud(query)
+        };
+        combine_sources(query, local, ytm, soundcloud, limit)
+    }
 
-        let (ytm_res, sc_res) = thread::scope(|scope| {
-            let ytm_handle =
-                scope.spawn(|| self.search_songs(SearchSource::YouTubeMusic, query, 15));
-            let sc_handle = scope.spawn(|| {
-                YtDlp {
-                    timeout: SOUNDCLOUD_MIX_TIMEOUT,
-                    ..self.ytdlp.clone()
-                }
-                .search(SourceKind::SoundCloud, query, 6)
-            });
-            let crashed = |_| Err(crate::Error::Media("the search crashed".into()));
-            (
-                ytm_handle.join().unwrap_or_else(crashed),
-                sc_handle.join().unwrap_or_else(crashed),
-            )
-        });
-        combine_sources(query, local_matches, ytm_res, sc_res, limit)
+    /// What SoundCloud adds to the tracks already found.
+    pub fn search_soundcloud_beyond(
+        &self,
+        query: &str,
+        found: &[TrackInfo],
+    ) -> crate::Result<Vec<TrackInfo>> {
+        Ok(new_tracks(query, found, self.search_soundcloud(query)?))
+    }
+
+    fn search_soundcloud(&self, query: &str) -> crate::Result<Vec<TrackInfo>> {
+        YtDlp {
+            timeout: SOUNDCLOUD_MIX_TIMEOUT,
+            ..self.ytdlp.clone()
+        }
+        .search(SourceKind::SoundCloud, query, 6)
     }
 
     /// Searches for albums, without their tracks: see [`Self::fetch_ytm_album`].

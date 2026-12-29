@@ -138,6 +138,8 @@ pub struct AppState {
     pub download_batch_failed: usize,
     pub overlay: Overlay,
     pub default_search_mode: SearchMode,
+    /// Title of the results SoundCloud may still add to.
+    pub awaiting_soundcloud: Option<String>,
     activities: Vec<Activity>,
     last_activity: u64,
     /// Track being fetched or retried.
@@ -181,6 +183,7 @@ impl AppState {
             download_batch_failed: 0,
             overlay: Overlay::None,
             default_search_mode: SearchMode::from_config_default(default_source),
+            awaiting_soundcloud: None,
             activities: Vec::new(),
             last_activity: 0,
             starting_message: None,

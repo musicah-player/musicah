@@ -103,6 +103,11 @@ pub(super) fn open_track_info(state: &mut AppState, ctx: &mut KeyCtx<'_>) {
     ctx.worker.send(Job::FetchTrackDetails { track_ref });
 }
 
+pub(super) fn open_search(state: &mut AppState, ctx: &mut KeyCtx<'_>) {
+    state.open_search();
+    ctx.worker.send(Job::Connect);
+}
+
 pub(super) fn run_search(
     state: &mut AppState,
     ctx: &mut KeyCtx<'_>,
@@ -175,7 +180,7 @@ pub(super) fn open_nav_item(state: &mut AppState, ctx: &mut KeyCtx<'_>, item: Na
         NavItem::LocalFiles => load_local_files_view(library, state),
         NavItem::RecentlyPlayed => load_recently_played_view(library, state),
         NavItem::MostPlayed => load_most_played_view(library, state),
-        NavItem::Search => return state.open_search(),
+        NavItem::Search => return open_search(state, ctx),
         NavItem::Playlist(playlist) => {
             if let Err(err) = open_playlist_view(library, state, &playlist) {
                 return state.show_db_error(&err);

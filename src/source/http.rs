@@ -53,6 +53,9 @@ const MAX_FORBIDDEN_OPEN_RETRIES: u32 = 4;
 /// Quick retries on the *same* URL when a mid-stream request hits HTTP 403 on
 /// a URL whose `expire=` timestamp is still well in the future.
 const MAX_FORBIDDEN_FETCHER_RETRIES: u32 = 2;
+/// How long an unused connection may serve again: opening another takes longer
+/// than many answers.
+const IDLE_CONNECTION: Duration = Duration::from_secs(60);
 /// Below this many buffered bytes ahead, the reader counts as starving.
 const STARVING: u64 = 64 * 1024;
 /// New URLs refused in a row before giving up on the track.
@@ -452,6 +455,8 @@ pub(crate) fn agent() -> Agent {
         .timeout_connect(Some(Duration::from_secs(10)))
         .timeout_resolve(Some(Duration::from_secs(10)))
         .timeout_per_read(Some(Duration::from_secs(15)))
+        // Byte ranges and sizes are those of the file itself.
+        .accept_encoding("")
         .tls_config(tls_config())
         .build()
         .new_agent()
@@ -462,6 +467,7 @@ pub(crate) fn agent() -> Agent {
 pub(crate) fn agent_with_timeout(timeout: Duration) -> Agent {
     Agent::config_builder()
         .timeout_global(Some(timeout))
+        .max_idle_age(IDLE_CONNECTION)
         .tls_config(tls_config())
         .build()
         .new_agent()

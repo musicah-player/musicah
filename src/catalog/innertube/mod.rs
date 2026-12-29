@@ -28,7 +28,17 @@ const BROWSE_URL: &str = "https://music.youtube.com/youtubei/v1/browse?prettyPri
 const SONGS_PARAMS: &str = "EgWKAQIIAWoMEAMQBBAJEAoQBRAV";
 const ALBUMS_PARAMS: &str = "EgWKAQIYAWoMEAMQBBAJEAoQBRAV";
 const ARTISTS_PARAMS: &str = "EgWKAQIgAWoMEAMQBBAJEAoQBRAV";
+/// Answers nothing, to whoever only wants a connection.
+const NOTHING_URL: &str = "https://music.youtube.com/generate_204";
 const TIMEOUT: Duration = Duration::from_secs(10);
+
+static AGENT: LazyLock<Agent> = LazyLock::new(|| agent_with_timeout(TIMEOUT));
+
+/// Opens a connection for the next request, which then takes a third less.
+pub(super) fn connect() {
+    // The request that follows will tell what is wrong.
+    let _ = AGENT.get(NOTHING_URL).call();
+}
 
 fn search(query: &str, params: &str) -> crate::Result<String> {
     let body = json!({ "query": query, "params": params });
@@ -44,8 +54,6 @@ pub(super) fn browse(id: &str, params: Option<&str>) -> crate::Result<String> {
 }
 
 fn post(url: &str, mut body: Value, label: &str) -> crate::Result<String> {
-    static AGENT: LazyLock<Agent> = LazyLock::new(|| agent_with_timeout(TIMEOUT));
-
     body["context"] = json!({
         "client": {
             "clientName": "WEB_REMIX",
@@ -57,7 +65,8 @@ fn post(url: &str, mut body: Value, label: &str) -> crate::Result<String> {
     let answer = AGENT
         .post(url)
         .header("Content-Type", "application/json")
-        .header("User-Agent", "Mozilla/5.0")
+        // Google compresses its answers, to a tenth, only for who says gzip here.
+        .header("User-Agent", "Mozilla/5.0 (gzip)")
         .header("Origin", "https://music.youtube.com")
         .send(body.to_string())
         .and_then(|mut response| response.body_mut().read_to_string())

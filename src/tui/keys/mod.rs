@@ -11,10 +11,11 @@ use crate::tui::state::{AppState, Overlay, Pane};
 use super::actions::{
     KeyCtx, activate_selection, change_sort, clear_queue, download_selected, enqueue_selected,
     go_back_or_clear_filter, go_to_album, go_to_artist, move_queue_item, open_filter,
-    open_nav_item, open_playlist_picker, open_track_info, remove_selected_playlist_entry,
-    remove_selected_queue_item, reorder_playlist_entry, request_delete_playlist,
-    request_rename_playlist, request_save_queue, scan_music, shuffle_play_selection,
-    switch_language, toggle_favorite_selected, toggle_offline_only, toggle_saved, undo_last,
+    open_nav_item, open_playlist_picker, open_search, open_track_info,
+    remove_selected_playlist_entry, remove_selected_queue_item, reorder_playlist_entry,
+    request_delete_playlist, request_rename_playlist, request_save_queue, scan_music,
+    shuffle_play_selection, switch_language, toggle_favorite_selected, toggle_offline_only,
+    toggle_saved, undo_last,
 };
 use overlay::handle_overlay_key;
 
@@ -44,7 +45,7 @@ fn handle_global_key(key: KeyEvent, state: &mut AppState, ctx: &mut KeyCtx<'_>) 
     match key.code {
         KeyCode::Char('q') => state.should_quit = true,
         KeyCode::F(1) | KeyCode::Char('?') => state.open_help(),
-        KeyCode::Char('/') => state.open_search(),
+        KeyCode::Char('/') => open_search(state, ctx),
         KeyCode::Tab => state.pane = state.pane.next(),
         KeyCode::BackTab => state.pane = state.pane.prev(),
         KeyCode::Char('1') => state.pane = Pane::Library,

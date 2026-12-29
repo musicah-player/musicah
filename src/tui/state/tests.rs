@@ -611,3 +611,36 @@ fn a_new_playlist_does_not_move_the_choice() {
     assert_eq!(choose(1, more()), 2);
     assert_eq!(choose(3, more()), 3, "the row for a new playlist");
 }
+
+#[test]
+fn late_results_go_to_the_end_of_their_own_list() {
+    let mut state = AppState::new(SearchSource::YouTubeMusic, Language::En);
+    let rows = |ids: &[&str]| TrackRow::from_infos(ids.iter().map(|id| track(id, id)).collect());
+    let shown = |state: &AppState| -> Vec<String> {
+        let tracks = state.current_track_infos();
+        tracks.into_iter().map(|track| track.title).collect()
+    };
+    state.show_tracks("Best — song", TrackListKind::Results, rows(&["a", "b"]));
+    state.pane = Pane::Main;
+    state.main_selected = 1;
+    state.awaiting_soundcloud = Some("Best — song".into());
+    state.extend_results("Best — song", rows(&["c"]));
+    assert_eq!(state.awaiting_soundcloud, None);
+    assert_eq!(shown(&state), ["a", "b", "c"]);
+    assert_eq!(state.main_selected, 1);
+
+    // Another search in the meantime.
+    state.extend_results("Best — other", rows(&["d"]));
+    assert_eq!(shown(&state), ["a", "b", "c"]);
+
+    // The list is behind something opened from it.
+    state.push_view(MainView::track_list(
+        "Album",
+        TrackListKind::Results,
+        rows(&["x"]),
+    ));
+    state.extend_results("Best — song", rows(&["e"]));
+    assert_eq!(shown(&state), ["x"]);
+    assert!(state.pop_view());
+    assert_eq!(shown(&state), ["a", "b", "c", "e"]);
+}

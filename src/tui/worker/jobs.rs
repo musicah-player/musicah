@@ -124,6 +124,23 @@ impl JobRunner {
                 },
                 Err(err) => failed("search failed", err),
             },
+            Job::SearchSoundCloudToo { query, found } => {
+                match self.catalog.search_soundcloud_beyond(&query, &found) {
+                    Ok(tracks) => JobResult::SoundCloudFound { query, tracks },
+                    // There are results already: not worth a message.
+                    Err(err) => {
+                        logging::warn("catalog", &format!("SoundCloud search failed: {err}"));
+                        JobResult::SoundCloudFound {
+                            query,
+                            tracks: Vec::new(),
+                        }
+                    }
+                }
+            }
+            Job::Connect => {
+                self.catalog.connect();
+                return None;
+            }
             Job::SearchSongs { query, mode } => {
                 let source = match mode {
                     SearchMode::YouTubeMusicSongs => SearchSource::YouTubeMusic,

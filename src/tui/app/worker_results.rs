@@ -6,6 +6,7 @@ use std::time::Instant;
 
 use crate::catalog::{AlbumWithTracks, ArtistPage, ArtistSummary};
 use crate::engine::Command;
+use crate::i18n::Text;
 use crate::library::{AlbumInfo, Library};
 use crate::logging;
 use crate::track_details::TrackDetails;
@@ -17,10 +18,15 @@ use crate::tui::state::{
     ActivityKind, AlbumListKind, ArtistListKind, ArtistSection, MainView, Overlay, Pane,
     SearchMode, TrackListKind, TrackRow,
 };
-use crate::tui::worker::{ArtistMore, JobResult, NotFoundKind, Reply};
+use crate::tui::worker::{ArtistMore, Job, JobResult, NotFoundKind, Reply};
 use crate::types::{MediaRequest, TrackInfo, TrackRef};
 
 use super::App;
+
+/// Tells the results of a search from any others.
+fn results_title(mode: SearchMode, query: &str, t: &Text) -> String {
+    format!("{} — {query}", mode.label(t))
+}
 
 impl App {
     pub(super) fn on_reply(&mut self, Reply { activity, result }: Reply) {
@@ -61,6 +67,11 @@ impl App {
                 query,
                 tracks,
             } => self.show_songs(mode, &query, tracks),
+            JobResult::SoundCloudFound { query, tracks } => {
+                let title = results_title(SearchMode::BestAll, &query, t);
+                self.state
+                    .extend_results(&title, TrackRow::from_infos(tracks));
+            }
             JobResult::AlbumListFound { query, albums } => self.show_albums(&query, albums),
             JobResult::ArtistListFound { query, artists } => self.show_artists(&query, artists),
             JobResult::AlbumFetched(full) => self.open_album(full),
@@ -143,7 +154,17 @@ impl App {
     fn show_songs(&mut self, mode: SearchMode, query: &str, tracks: Vec<TrackInfo>) {
         let t = self.text();
         let count = tracks.len();
-        let title = format!("{} — {query}", mode.label(t));
+        let title = results_title(mode, query, t);
+        let from_soundcloud =
+            |track: &TrackInfo| matches!(track.track_ref, TrackRef::SoundCloud(_));
+        if mode == SearchMode::BestAll && count > 0 && !tracks.iter().any(from_soundcloud) {
+            self.state.awaiting_soundcloud = Some(title.clone());
+            let job = Job::SearchSoundCloudToo {
+                query: query.to_owned(),
+                found: tracks.clone(),
+            };
+            self.worker.send(job);
+        }
         self.state
             .show_tracks(title, TrackListKind::Results, TrackRow::from_infos(tracks));
         self.state.pane = Pane::Main;

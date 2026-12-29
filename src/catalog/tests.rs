@@ -6,7 +6,7 @@ use super::innertube::{
     parse_innertube_album_browse_json, parse_innertube_albums_json,
     parse_innertube_artist_page_json, parse_innertube_artists_json, parse_innertube_songs_json,
 };
-use super::ranking::{combine_sources, is_soundcloud_preview, merge_and_rank_best};
+use super::ranking::{combine_sources, is_soundcloud_preview, merge_and_rank_best, new_tracks};
 use super::*;
 use crate::source::ytdlp::{YtDlp, parse_search_json};
 use crate::types::{TrackInfo, TrackRef};
@@ -542,4 +542,27 @@ fn a_failed_source_is_an_error_only_without_other_results() {
     assert!(search(offline(), Ok(Vec::new())).is_err());
     assert_eq!(search(Ok(Vec::new()), Ok(Vec::new())).unwrap(), []);
     assert_eq!(search(Ok(vec![track.clone()]), offline()).unwrap(), [track]);
+}
+
+#[test]
+fn soundcloud_adds_only_what_is_missing() {
+    let track = |track_ref, title: &str, secs| {
+        let mut track = TrackInfo::new(track_ref, title);
+        track.artist = Some("Nightbus".into());
+        track.duration = Some(Duration::from_secs(secs));
+        track
+    };
+    let sc = |id: &str| TrackRef::SoundCloud(format!("https://soundcloud.com/nightbus/{id}"));
+    let found = [track(
+        TrackRef::YouTube("lantern0001".into()),
+        "Lantern",
+        200,
+    )];
+    let remix = track(sc("remix"), "Lantern (Remix)", 240);
+    let more = vec![
+        track(sc("same"), "Lantern", 200),
+        track(sc("preview"), "Lantern", 30),
+        remix.clone(),
+    ];
+    assert_eq!(new_tracks("lantern", &found, more), [remix]);
 }

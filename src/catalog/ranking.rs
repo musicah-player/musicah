@@ -142,6 +142,15 @@ pub fn merge_and_rank_best(
     out
 }
 
+/// The tracks of `more` that `found` lacks, the best ones first.
+pub(super) fn new_tracks(query: &str, found: &[TrackInfo], more: Vec<TrackInfo>) -> Vec<TrackInfo> {
+    let limit = found.len() + more.len();
+    merge_and_rank_best(query, found.to_vec(), Vec::new(), more, limit)
+        .into_iter()
+        .filter(|track| found.iter().all(|known| known.track_ref != track.track_ref))
+        .collect()
+}
+
 fn tokenize(text: &str) -> Vec<String> {
     text.to_lowercase()
         .split(|c: char| !c.is_alphanumeric())

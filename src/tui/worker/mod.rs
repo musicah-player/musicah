@@ -1,10 +1,11 @@
 //! Background work of the interface: everything that waits for the network or
 //! the disk.
 //!
-//! Five threads run the same code on separate queues, so that slow work never
+//! Six threads run the same code on separate queues, so that slow work never
 //! delays what the user is waiting for:
 //! - **playback**: play a track, renew an expired stream;
 //! - **browsing**: searches, albums, artists, track details;
+//! - **soundcloud**: what it adds to a search of every source;
 //! - **preload**: resolve the next track in advance;
 //! - **ahead**: look up the track the user may be about to play;
 //! - **library**: folder scans and playlist imports.
@@ -73,10 +74,17 @@ pub enum Job {
         query: String,
         local_tracks: Vec<TrackInfo>,
     },
+    /// What SoundCloud adds to the results of [`Job::SearchBest`].
+    SearchSoundCloudToo {
+        query: String,
+        found: Vec<TrackInfo>,
+    },
     SearchSongs {
         query: String,
         mode: SearchMode,
     },
+    /// A search is being typed.
+    Connect,
     SearchAlbums {
         query: String,
     },
@@ -141,6 +149,10 @@ pub enum JobResult {
     },
     SongsFound {
         mode: SearchMode,
+        query: String,
+        tracks: Vec<TrackInfo>,
+    },
+    SoundCloudFound {
         query: String,
         tracks: Vec<TrackInfo>,
     },
@@ -238,6 +250,7 @@ type DetailsCache = Arc<Mutex<HashMap<TrackRef, TrackDetails>>>;
 pub struct Worker {
     playback: Sender<Request>,
     browsing: Sender<Request>,
+    soundcloud: Sender<Request>,
     preload: Sender<Request>,
     ahead: Sender<Request>,
     library: Sender<Request>,
@@ -277,12 +290,14 @@ impl Worker {
         };
         let playback = queue("musicah-playback");
         let browsing = queue("musicah-browsing");
+        let soundcloud = queue("musicah-soundcloud");
         let preload = queue("musicah-preload");
         let ahead = queue("musicah-ahead");
         let library = queue("musicah-library");
         Self {
             playback,
             browsing,
+            soundcloud,
             preload,
             ahead,
             library,
@@ -327,6 +342,7 @@ impl Worker {
             Job::ResolveAndPlay { .. } | Job::RefreshExpired { .. } => &self.playback,
             Job::SearchBest { .. }
             | Job::SearchSongs { .. }
+            | Job::Connect
             | Job::SearchAlbums { .. }
             | Job::FetchAlbum { .. }
             | Job::SearchArtists { .. }
@@ -336,6 +352,7 @@ impl Worker {
             | Job::GoToArtist { .. }
             | Job::GoToAlbum { .. }
             | Job::FetchTrackDetails { .. } => &self.browsing,
+            Job::SearchSoundCloudToo { .. } => &self.soundcloud,
             Job::PreResolve { .. } => &self.preload,
             Job::LookAhead { .. } => &self.ahead,
             Job::ScanLocal { .. } | Job::ImportPlaylist { .. } => &self.library,

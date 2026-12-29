@@ -87,6 +87,10 @@ fn view_heading<'a>(state: &'a AppState, t: &Text) -> (&'a str, String) {
             let right = match kind {
                 TrackListKind::Album(album) if album.saved => t.album_saved_badge.to_string(),
                 TrackListKind::Album(_) => t.album_save_hint.to_string(),
+                // The only news that comes to a list by itself.
+                _ if state.awaiting_soundcloud.as_ref() == Some(title) => {
+                    format!("{} · SoundCloud…", rows.len())
+                }
                 _ => rows.len().to_string(),
             };
             (title, format_view_meta_right(state, &right, true, t))
