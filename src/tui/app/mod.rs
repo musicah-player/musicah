@@ -28,7 +28,7 @@ use crate::media_controls::{MediaAction, MediaControls, MediaSnapshot};
 use crate::paths::{default_tools_dir, display_dir};
 use crate::queue::RepeatMode;
 use crate::tools;
-use crate::types::{TrackInfo, TrackRef};
+use crate::types::{SourceKind, TrackInfo, TrackRef};
 
 use super::FAILURE_TOAST_DURATION;
 use super::actions::KeyCtx;
@@ -79,6 +79,8 @@ pub(super) struct App {
     preload_for: Option<TrackRef>,
     guess: Guess,
     last_download_error: Option<String>,
+    /// Who limited the requests of the downloads in progress.
+    downloads_limited_by: Option<SourceKind>,
     /// Language chosen in the interface, which wins over the settings.
     session_language_override: Option<Language>,
 }
@@ -150,6 +152,7 @@ impl App {
             preload_for: None,
             guess: Guess::new(Instant::now()),
             last_download_error: None,
+            downloads_limited_by: None,
             session_language_override,
         };
         // Space will most likely be the first key.

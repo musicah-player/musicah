@@ -11,7 +11,7 @@
   what you typed come first, the most played ones at the top
 - Songs found online show how many times they were played, when the window is wide enough
 - When YouTube limits the requests, musicah stops and says so after two attempts, instead of
-  insisting and skipping one track after the other
+  insisting and skipping one track after the other. The downloads still waiting stop too
 - The next track in the queue is prepared with a fifth of the work
 - A missing network is reported in a couple of seconds
 - Tracks that YouTube keeps for signed-in adults are skipped at once after the first time

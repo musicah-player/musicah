@@ -110,10 +110,9 @@ impl KeyCtx<'_> {
                 } else {
                     None
                 };
-                let mut toast = match (&error, source) {
+                let mut toast = match error {
                     // Nothing to do with this track.
-                    (Error::Limited(_), SourceKind::SoundCloud) => format!("SoundCloud {reason}"),
-                    (Error::Limited(_), _) => format!("YouTube {reason}"),
+                    Error::Limited(_) => limited_message(source, t),
                     _ => format!("\"{title}\": {reason}"),
                 };
                 match next {
@@ -127,6 +126,14 @@ impl KeyCtx<'_> {
             }
         }
     }
+}
+
+pub(super) fn limited_message(source: SourceKind, t: &i18n::Text) -> String {
+    let name = match source {
+        SourceKind::SoundCloud => "SoundCloud",
+        _ => "YouTube",
+    };
+    format!("{name} {}", t.fail_limited)
 }
 
 /// Why a track could not be played, in words the user can act on, and whether

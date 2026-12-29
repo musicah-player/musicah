@@ -4,28 +4,60 @@
 //! Quitting stops the running `yt-dlp` processes.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 
+use crate::Error;
 use crate::download::{self, DownloadOutcome};
 use crate::logging;
 use crate::source::ytdlp::YtDlp;
-use crate::types::{TrackInfo, TrackRef};
+use crate::types::{SourceKind, TrackInfo, TrackRef};
 
 /// How the download of a track went.
 pub struct DownloadEvent {
     pub origin: TrackRef,
     pub title: String,
-    pub outcome: Result<DownloadOutcome, String>,
+    pub outcome: crate::Result<DownloadOutcome>,
+}
+
+/// A track waiting for its turn. The numbers grow with every request.
+struct Waiting {
+    number: u64,
+    track: TrackInfo,
+}
+
+/// What the threads share.
+struct Shared {
+    waiting: Mutex<Receiver<Waiting>>,
+    /// Number of the last request.
+    asked: AtomicU64,
+    /// A source that limits the requests, and the last one it is not worth
+    /// sending: those made later are a new attempt of the user.
+    limited: Mutex<Option<(SourceKind, u64)>>,
+    shutdown: AtomicBool,
+}
+
+impl Shared {
+    fn limit(&self, source: SourceKind) {
+        let last = self.asked.load(Ordering::Relaxed);
+        *self.limited.lock().unwrap_or_else(|e| e.into_inner()) = Some((source, last));
+    }
+
+    fn is_limited(&self, request: &Waiting) -> bool {
+        let limited = *self.limited.lock().unwrap_or_else(|e| e.into_inner());
+        limited.is_some_and(|(source, last)| {
+            source == request.track.track_ref.kind() && request.number <= last
+        })
+    }
 }
 
 /// Handle to the background download thread pool.
 pub struct Downloader {
     /// `None` once the pool is closing.
-    queue: Option<Sender<TrackInfo>>,
-    shutdown: Arc<AtomicBool>,
+    queue: Option<Sender<Waiting>>,
+    shared: Arc<Shared>,
     rx: Receiver<DownloadEvent>,
     threads: Vec<JoinHandle<()>>,
 }
@@ -34,24 +66,27 @@ impl Downloader {
     /// Spawns `parallel` download threads writing to `dest_dir`.
     pub fn spawn(dest_dir: PathBuf, parallel: usize) -> Self {
         let (queue, waiting) = mpsc::channel();
-        let waiting = Arc::new(Mutex::new(waiting));
-        let shutdown = Arc::new(AtomicBool::new(false));
+        let shared = Arc::new(Shared {
+            waiting: Mutex::new(waiting),
+            asked: AtomicU64::new(0),
+            limited: Mutex::new(None),
+            shutdown: AtomicBool::new(false),
+        });
         let (tx, rx) = mpsc::channel();
         let threads = (1..=parallel)
             .map(|number| {
-                let waiting = waiting.clone();
-                let shutdown = shutdown.clone();
+                let shared = shared.clone();
                 let tx = tx.clone();
                 let dest_dir = dest_dir.clone();
                 thread::Builder::new()
                     .name(format!("musicah-dl-{number}"))
-                    .spawn(move || worker_loop(&waiting, &shutdown, &tx, &dest_dir))
+                    .spawn(move || worker_loop(&shared, &tx, &dest_dir))
                     .expect("spawn download worker")
             })
             .collect();
         Self {
             queue: Some(queue),
-            shutdown,
+            shared,
             rx,
             threads,
         }
@@ -60,7 +95,8 @@ impl Downloader {
     /// Queues a track, however many are waiting already.
     pub fn enqueue(&self, track: TrackInfo) {
         if let Some(queue) = &self.queue {
-            let _ = queue.send(track);
+            let number = self.shared.asked.fetch_add(1, Ordering::Relaxed) + 1;
+            let _ = queue.send(Waiting { number, track });
         }
     }
 
@@ -72,7 +108,7 @@ impl Downloader {
 
 impl Drop for Downloader {
     fn drop(&mut self) {
-        self.shutdown.store(true, Ordering::Relaxed);
+        self.shared.shutdown.store(true, Ordering::Relaxed);
         self.queue = None;
         for handle in self.threads.drain(..) {
             let _ = handle.join();
@@ -80,31 +116,33 @@ impl Drop for Downloader {
     }
 }
 
-fn worker_loop(
-    waiting: &Mutex<Receiver<TrackInfo>>,
-    shutdown: &AtomicBool,
-    tx: &Sender<DownloadEvent>,
-    dest_dir: &Path,
-) {
+fn worker_loop(shared: &Shared, tx: &Sender<DownloadEvent>, dest_dir: &Path) {
     let ytdlp = YtDlp::for_download();
+    let shutdown = &shared.shutdown;
     loop {
         // Only one thread at a time waits for the next track.
-        let next = waiting.lock().unwrap_or_else(|e| e.into_inner()).recv();
-        let Ok(track) = next else {
+        let waiting = shared.waiting.lock().unwrap_or_else(|e| e.into_inner());
+        let next = waiting.recv();
+        drop(waiting);
+        let Ok(request) = next else {
             break;
         };
         if shutdown.load(Ordering::Relaxed) {
             break;
         }
-        let outcome = download::download_track(
-            &ytdlp,
-            &track.track_ref,
-            Some(&track),
-            dest_dir,
-            Some(shutdown),
-            false,
-        )
-        .map_err(|err| err.to_string());
+        let outcome = if shared.is_limited(&request) {
+            Err(Error::Limited("not asked, after another refusal".into()))
+        } else {
+            let track = &request.track;
+            download::download_track(
+                &ytdlp,
+                &track.track_ref,
+                Some(track),
+                dest_dir,
+                Some(shutdown),
+                false,
+            )
+        };
         if shutdown.load(Ordering::Relaxed) {
             break;
         }
@@ -113,7 +151,10 @@ fn worker_loop(
             track_ref: origin,
             title,
             ..
-        } = track;
+        } = request.track;
+        if let Err(Error::Limited(_)) = &outcome {
+            shared.limit(origin.kind());
+        }
         if let Err(err) = &outcome {
             logging::warn(
                 "download",
@@ -150,5 +191,27 @@ mod tests {
             pool.enqueue(local.clone());
         }
         drop(pool);
+    }
+    #[test]
+    fn a_refusal_stops_only_what_was_already_waiting() {
+        let (_queue, waiting) = mpsc::channel();
+        let shared = Shared {
+            waiting: Mutex::new(waiting),
+            asked: AtomicU64::new(3),
+            limited: Mutex::new(None),
+            shutdown: AtomicBool::new(false),
+        };
+        let request = |number, track_ref| Waiting {
+            number,
+            track: TrackInfo::new(track_ref, "Song"),
+        };
+        let youtube = || TrackRef::YouTube("aB3-xY_7zQ9".into());
+        let soundcloud = TrackRef::soundcloud("https://soundcloud.com/nightbus/lantern");
+
+        assert!(!shared.is_limited(&request(3, youtube())));
+        shared.limit(SourceKind::YouTube);
+        assert!(shared.is_limited(&request(3, youtube())));
+        assert!(!shared.is_limited(&request(3, soundcloud)));
+        assert!(!shared.is_limited(&request(4, youtube())));
     }
 }

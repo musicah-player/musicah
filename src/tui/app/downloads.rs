@@ -1,10 +1,14 @@
 //! News about downloads, of tracks and of the programs musicah uses.
 
+use std::time::Instant;
+
+use crate::Error;
 use crate::logging;
 use crate::tools::ToolEvent;
 use crate::tui::FAILURE_TOAST_DURATION;
 use crate::tui::download_pool::DownloadEvent;
 use crate::tui::library_views::refresh_local_files_view;
+use crate::tui::playback::limited_message;
 
 use super::App;
 
@@ -35,6 +39,10 @@ impl App {
                 }
             }
             Err(err) => {
+                if let Error::Limited(_) = err {
+                    self.downloads_limited_by = Some(origin.kind());
+                    self.guess.failed(&err, Instant::now());
+                }
                 self.state.download_batch_failed += 1;
                 self.last_download_error = Some(format!("{title}: {err}"));
             }
@@ -50,7 +58,10 @@ impl App {
         let done = self.state.download_batch_done;
         let failed = self.state.download_batch_failed;
         let total = self.state.download_batch_total;
-        let msg = if failed == 0 && total == 1 {
+        let msg = if let Some(source) = self.downloads_limited_by.take() {
+            let reason = limited_message(source, t);
+            format!("{}: {done}/{total}. {reason}", t.toast_download_done_many)
+        } else if failed == 0 && total == 1 {
             format!("{}: {last_title}", t.toast_download_done_one)
         } else if failed == 0 {
             format!("{}: {done}", t.toast_download_done_many)
@@ -66,7 +77,11 @@ impl App {
                 t.toast_download_done_many, t.errors_word
             )
         };
-        self.state.set_toast(msg);
+        if failed == 0 {
+            self.state.set_toast(msg);
+        } else {
+            self.state.set_toast_for(msg, FAILURE_TOAST_DURATION);
+        }
         self.state.download_batch_total = 0;
         self.state.download_batch_done = 0;
         self.state.download_batch_failed = 0;
