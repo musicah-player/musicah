@@ -2,6 +2,10 @@
   <img src="docs/images/banner.svg" alt="musicah: YouTube Music, SoundCloud and your files, in the terminal">
 </p>
 
+<p align="center">
+  <b><a href="https://musicah-player.github.io/">Website</a></b> · <b><a href="#install">Install</a></b> · <b><a href="#first-steps">First steps</a></b>
+</p>
+
 A music player for the terminal, built around three ideas: **simple** to use, **fast**
 and light, and **yours** to change. Your files and the online catalogs share one
 search, one queue and one library.
