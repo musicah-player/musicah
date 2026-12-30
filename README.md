@@ -46,7 +46,10 @@ builds them from the code in this repository, and the installer checks their SHA
 <details>
 <summary>Update or remove it</summary>
 
-**To update**, run the same command again. **To remove it**, on Linux:
+**To update**, type `musicah --update`. Versions up to 0.1.4 do not have it: run the same
+command again. musicah says when a new version is out, and never installs it by itself.
+
+**To remove it**, on Linux:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/musicah-player/musicah/main/install.sh | sh -s -- --uninstall
@@ -133,6 +136,7 @@ musicah play "artist title"       # search and play, or give it a file or a link
 musicah download "artist title"   # keep a song in your music folder
 musicah search "words" --json     # what it finds, for other programs to read
 musicah --info                    # versions, audio outputs, your statistics
+musicah --update                  # install the latest version
 ```
 
 `play` needs no terminal, ends with the song, and its exit code says whether it worked.
@@ -186,6 +190,7 @@ volume = 0.85
 | `download_parallel` | `4` | Downloads at the same time, from `1` to `8` |
 | `stream_resolve_attempts` | `5` | Attempts to open an online track, from `1` to `10` |
 | `update_tools` | `true` | Keep yt-dlp and Deno current. `false` uses only those of your system |
+| `update_notice` | `true` | Look once a day for a new version of musicah, and say when it is out |
 | `lyrics` | `true` | Look for the lyrics of each track that starts, and show them |
 | `logo` | `"sources"` | Logo of `musicah --info`: `square`, `soft`, `rise`, `shadow`, `double`, `letter`, `sources`, `levels`, `beam`, `slope`, `rails`, `arch`, `relief` or `tall` |
 

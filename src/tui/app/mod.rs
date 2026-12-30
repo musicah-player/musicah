@@ -27,7 +27,7 @@ use crate::library::Library;
 use crate::logging;
 use crate::lyrics::{LyricsLoaded, LyricsLoader};
 use crate::media_controls::{MediaAction, MediaControls, MediaSnapshot};
-use crate::paths::{default_config_path, default_tools_dir, display_dir};
+use crate::paths::{default_cache_dir, default_config_path, default_tools_dir, display_dir};
 use crate::queue::RepeatMode;
 use crate::tools;
 use crate::types::{SourceKind, TrackInfo, TrackRef};
@@ -87,6 +87,8 @@ pub(super) struct App {
     downloads_limited_by: Option<SourceKind>,
     /// Language chosen in the interface, which wins over the settings.
     session_language_override: Option<Language>,
+    /// A version of musicah newer than this one.
+    new_version: Option<String>,
 }
 
 impl App {
@@ -102,6 +104,13 @@ impl App {
         engine.send(Command::SetNormalization(config.normalization));
 
         tools::start(default_tools_dir(), config.update_tools);
+        if config.update_notice {
+            tools::watch_own_version(
+                env!("CARGO_PKG_REPOSITORY"),
+                env!("CARGO_PKG_VERSION"),
+                default_cache_dir().join("latest-version"),
+            );
+        }
         let worker = Worker::spawn(db_path);
         let downloader = Downloader::spawn(config.music_dir.clone(), config.download_parallel);
         let media_controls = MediaControls::spawn();
@@ -168,6 +177,7 @@ impl App {
             last_download_error: None,
             downloads_limited_by: None,
             session_language_override,
+            new_version: None,
         };
         if !wrong_keys.is_empty() {
             let wrong = wrong_keys.join(", ");
@@ -188,6 +198,12 @@ impl App {
         let reason = reason.lines().next().unwrap_or_default();
         let message = format!("{}: {reason}", self.text().toast_config_ignored);
         self.state.set_toast_for(message, FAILURE_TOAST_DURATION);
+    }
+
+    /// What to say about a new version of musicah, if there is one.
+    pub(super) fn new_version_notice(&self) -> Option<String> {
+        let version = self.new_version.as_ref()?;
+        Some(format!("musicah {version} {}", self.text().new_musicah))
     }
 
     /// Runs until the user quits.

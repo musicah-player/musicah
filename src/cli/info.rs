@@ -37,7 +37,11 @@ enum Update {
     /// Not published: there is nothing to compare with.
     Development,
     Current,
-    Available(String),
+    Available {
+        version: String,
+        /// Whether `musicah --update` installs it.
+        by_itself: bool,
+    },
     /// Offline, probably.
     Unknown,
 }
@@ -182,7 +186,10 @@ fn check_update() -> Update {
         return Update::Development;
     }
     match tools::newer_release(REPOSITORY, VERSION) {
-        Ok(Some(version)) => Update::Available(version),
+        Ok(Some(version)) => Update::Available {
+            version,
+            by_itself: tools::updates_itself(),
+        },
         Ok(None) => Update::Current,
         Err(_) => Update::Unknown,
     }
@@ -332,9 +339,12 @@ fn describe(info: &Info, t: &Text, width: usize, colors: bool) -> Vec<Line<'stat
     let (mark, message, background) = match &info.update {
         Update::Development => ("◆", a.development.to_string(), Color::Cyan),
         Update::Current => ("✓", a.up_to_date.to_string(), Color::Green),
-        Update::Available(version) => (
+        Update::Available { version, by_itself } => (
             "↑",
-            format!("{} {version}", a.update_available),
+            match by_itself {
+                true => format!("{} {version} · musicah --update", a.update_available),
+                false => format!("{} {version}", a.update_available),
+            },
             Color::Yellow,
         ),
         Update::Unknown => ("?", a.update_unknown.to_string(), Color::Gray),
@@ -590,7 +600,13 @@ mod tests {
 
     #[test]
     fn describes_everything_in_both_languages() {
-        let text = plain(&sample(Update::Available("0.2.0".into())), Language::It);
+        let text = plain(
+            &sample(Update::Available {
+                version: "0.2.0".into(),
+                by_itself: true,
+            }),
+            Language::It,
+        );
         for expected in [
             "2026.12.12 · gestito da musicah\n",
             "Deno           non trovato\n",
@@ -600,7 +616,7 @@ mod tests {
             "1 preferito · 0 playlist · 0 album\n",
             "408 · circa 23 h\n",
             "Onda Corta · 80 ascolti\n",
-            "↑ Aggiornamento disponibile: 0.2.0\n",
+            "↑ Aggiornamento disponibile: 0.2.0 · musicah --update\n",
         ] {
             assert!(text.contains(expected), "{expected:?} not in\n{text}");
         }

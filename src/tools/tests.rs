@@ -1,5 +1,5 @@
 use std::io::{Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::{fs, io, thread};
 
 use sha2::{Digest, Sha256};
@@ -7,8 +7,9 @@ use sha2::{Digest, Sha256};
 use super::copies::{
     ToolCopy, Version, find_in_path, parse_version_output, program_version, scan_copies,
 };
-use super::release::{checksum_for, deno_asset};
-use super::toolbox::{State, Toolbox};
+use super::own::{is_packaged, latest_known, renew};
+use super::release::{checksum_for, deno_asset, failed};
+use super::toolbox::{State, Toolbox, hex};
 use super::*;
 use crate::source::http::now_unix_secs;
 use crate::temp_dir::TempDir;
@@ -234,4 +235,99 @@ fn a_deno_that_does_not_start_is_left_alone_for_a_day() {
     assert!(!toolbox.needs_deno());
     toolbox.lock().saved.deno_checked_at = now_unix_secs() - CHECK_INTERVAL.as_secs();
     assert!(toolbox.needs_deno());
+}
+
+#[test]
+fn packaged_copies_are_left_to_their_package_manager() {
+    for path in [
+        "/usr/bin/musicah",
+        "/nix/store/abc-musicah/bin/musicah",
+        "/home/me/.cargo/bin/musicah",
+        "/users/me/scoop/apps/musicah/current/musicah.exe",
+        "/users/me/Microsoft/WinGet/Packages/musicah/musicah.exe",
+    ] {
+        assert!(is_packaged(Path::new(path)), "{path}");
+    }
+    for path in [
+        "/home/me/.local/bin/musicah",
+        "/usr/local/bin/musicah",
+        "/users/me/Programs/musicah/musicah.exe",
+    ] {
+        assert!(!is_packaged(Path::new(path)), "{path}");
+    }
+}
+
+#[test]
+fn a_new_version_is_looked_for_once_a_day() {
+    let root = TempDir::new();
+    let saved = root.join("cache/latest-version");
+    let offline = || Err(failed("offline".into()));
+    assert!(latest_known(&saved, offline).is_err());
+    let found = latest_known(&saved, || Ok(version("0.1.5"))).unwrap();
+    assert_eq!(found, version("0.1.5"));
+    assert_eq!(latest_known(&saved, offline).unwrap(), version("0.1.5"));
+
+    let yesterday = std::time::SystemTime::now() - CHECK_INTERVAL;
+    let file = fs::OpenOptions::new().write(true).open(&saved).unwrap();
+    file.set_modified(yesterday).unwrap();
+    drop(file);
+    let found = latest_known(&saved, || Ok(version("0.1.6"))).unwrap();
+    assert_eq!(found, version("0.1.6"));
+}
+
+/// Serves a program and its checksum, as a release does, and returns its URL.
+fn serve_program(body: &'static [u8], sum: String) -> String {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/musicah", listener.local_addr().unwrap());
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut request = [0; 2048];
+            let read = stream.read(&mut request).unwrap_or(0);
+            let wants_sum = String::from_utf8_lossy(&request[..read]).contains(".sha256 ");
+            let body = if wants_sum { sum.as_bytes() } else { body };
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream
+                .write_all(head.as_bytes())
+                .and_then(|()| stream.write_all(body));
+        }
+    });
+    url
+}
+
+#[test]
+fn musicah_is_replaced_only_by_a_program_that_is_right_and_works() {
+    let root = TempDir::new();
+    let toolbox = Toolbox::open(root.join("tools"));
+    let program = root.join(format!("musicah{}", std::env::consts::EXE_SUFFIX));
+    fs::write(&program, "old").unwrap();
+    let new = b"#!/bin/sh\necho musicah 0.1.5\n";
+    let sum = format!("{}  musicah\n", hex(&Sha256::digest(new)));
+
+    let wrong = serve_program(new, format!("{}  musicah\n", "0".repeat(64)));
+    let err = renew(&toolbox, &wrong, &program, |_| true).unwrap_err();
+    assert!(err.to_string().contains("wrong checksum"), "{err}");
+    assert_eq!(fs::read(&program).unwrap(), b"old");
+
+    let url = serve_program(new, sum);
+    // On Windows this is tried again for ten seconds.
+    #[cfg(unix)]
+    {
+        let err = renew(&toolbox, &url, &program, |_| false).unwrap_err();
+        assert!(err.to_string().contains("does not start"), "{err}");
+        assert_eq!(fs::read(&program).unwrap(), b"old");
+    }
+
+    renew(&toolbox, &url, &program, |new| {
+        cfg!(windows) || program_version(new) == Some(version("0.1.5"))
+    })
+    .unwrap();
+    assert_eq!(fs::read(&program).unwrap(), new);
+    assert_eq!(fs::read_dir(&*root).unwrap().count(), 1, "nothing is left");
+
+    // Already the same file: it is not even downloaded.
+    renew(&toolbox, &url, &program, |_| panic!("not needed")).unwrap();
 }

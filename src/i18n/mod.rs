@@ -338,6 +338,12 @@ pub struct Text {
     pub tools_updated: &'static str,
     pub tools_failed: &'static str,
     pub tools_rolled_back: &'static str,
+    /// After `musicah` and the version.
+    pub new_musicah: &'static str,
+    pub update_done: &'static str,
+    pub update_current: &'static str,
+    pub update_not_ours: &'static str,
+    pub update_failed: &'static str,
     pub toast_offline_unavailable: &'static str,
     pub key_space: &'static str,
     pub key_delete: &'static str,

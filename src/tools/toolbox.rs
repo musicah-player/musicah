@@ -97,7 +97,7 @@ pub(super) struct Toolbox {
     pub(super) state: Mutex<State>,
     pub(super) changed: Condvar,
     /// Shows on the terminal how a download is going.
-    pub(super) shows_progress: AtomicBool,
+    shows_progress: AtomicBool,
 }
 
 impl Toolbox {
@@ -128,6 +128,10 @@ impl Toolbox {
             changed: Condvar::new(),
             shows_progress: AtomicBool::new(false),
         }
+    }
+
+    pub(super) fn show_progress(&self) {
+        self.shows_progress.store(true, Ordering::Relaxed);
     }
 
     pub(super) fn lock(&self) -> MutexGuard<'_, State> {
@@ -471,7 +475,7 @@ impl Toolbox {
     }
 
     /// Saves `url` to `path` and returns its SHA-256 in hexadecimal.
-    fn download(&self, url: &str, path: &Path) -> crate::Result<String> {
+    pub(super) fn download(&self, url: &str, path: &Path) -> crate::Result<String> {
         let body = get(url)?.into_body();
         let total = body
             .content_length()
@@ -503,12 +507,12 @@ impl Toolbox {
             eprint!("\r\x1b[K");
         }
         file.sync_all()?;
-        Ok(hasher
-            .finalize()
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect())
+        Ok(hex(&hasher.finalize()))
     }
+}
+
+pub(super) fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 fn is_older(unix_time: u64, age: Duration) -> bool {

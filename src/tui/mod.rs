@@ -70,6 +70,11 @@ pub fn run() -> ExitCode {
         }
     };
     app.run(&mut term.terminal);
+    drop(term);
+    // Again here, where the command can be typed.
+    if let Some(notice) = app.new_version_notice() {
+        println!("{notice}");
+    }
     logging::info("tui", "exiting musicah TUI");
     ExitCode::SUCCESS
 }

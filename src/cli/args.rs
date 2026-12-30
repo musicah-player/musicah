@@ -19,6 +19,7 @@ Usage:
   musicah search <search words> [--limit <N>] [--json]
   musicah <file | URL | search words> [options]
   musicah --info [--logo <NAME>]               Show versions, audio outputs and statistics
+  musicah --update                             Install the latest version of musicah
 
 Targets:
   a local audio file, a YouTube / YouTube Music / SoundCloud URL (resolved
@@ -52,6 +53,7 @@ pub(super) enum Action {
     Version,
     /// Information screen, with a logo other than the configured one.
     Info(Option<&'static Logo>),
+    Update,
     Play(PlayArgs),
     Download(DownloadArgs),
     Search(SearchArgs),
@@ -169,6 +171,11 @@ where
         Some("-h" | "--help") => Ok(Action::Help),
         Some("-V" | "--version") => Ok(Action::Version),
         Some("--info") => parse_info(&rest[1..]),
+        Some("--update") => match rest.get(1).map(|arg| arg.to_string_lossy()) {
+            None => Ok(Action::Update),
+            Some(arg) if matches!(&*arg, "-h" | "--help") => Ok(Action::Help),
+            Some(arg) => Err(CliError::UnknownOption(arg.into_owned())),
+        },
         Some("play") => parse_play(&rest[1..]),
         Some("download") => parse_download(&rest[1..]),
         Some("search") => parse_search(&rest[1..]),

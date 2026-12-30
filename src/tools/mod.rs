@@ -11,19 +11,22 @@
 //! - The previous copy stays as a spare: if the current one cannot resolve a
 //!   track that the spare can, musicah goes back to the spare until the next
 //!   release.
+//! - A new version of musicah itself is only announced; `musicah --update`
+//!   installs it.
 
 mod copies;
+mod own;
 mod release;
 mod toolbox;
 
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::OnceLock;
-use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use copies::{Version, ffmpeg_version, find_in_path, program_version, scan_dirs};
+pub use own::{OwnUpdate, update_own, updates_itself, watch_own_version};
 use release::{latest_release, ytdlp_asset};
 use toolbox::Toolbox;
 
@@ -59,6 +62,8 @@ pub enum ToolEvent {
     InstallFailed(String),
     /// The current version failed where this older one worked.
     RolledBack(String),
+    /// This version of musicah is out.
+    NewMusicah(String),
 }
 
 static TOOLBOX: OnceLock<Toolbox> = OnceLock::new();
@@ -95,7 +100,7 @@ pub fn prepare(root: PathBuf, update: bool) {
     if !update {
         return;
     }
-    toolbox.shows_progress.store(true, Ordering::Relaxed);
+    toolbox.show_progress();
     if ytdlp_asset().is_some() && toolbox.lock().ranked().is_empty() {
         eprintln!("getting yt-dlp (first time only) …");
         if let Err(err) = toolbox.update_ytdlp() {

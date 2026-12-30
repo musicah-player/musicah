@@ -57,6 +57,8 @@ pub struct Config {
     /// Keep a current yt-dlp (and Deno, if missing) in the data directory
     /// (default: `true`). `false` uses only what the system provides.
     pub update_tools: bool,
+    /// Say when a new version of musicah is out (default: `true`).
+    pub update_notice: bool,
     /// Look for the lyrics of each track that starts, and show them (default:
     /// `true`).
     pub lyrics: bool,
@@ -80,6 +82,7 @@ impl Default for Config {
             download_parallel: DEFAULT_DOWNLOAD_PARALLEL,
             stream_resolve_attempts: DEFAULT_STREAM_RESOLVE_ATTEMPTS,
             update_tools: true,
+            update_notice: true,
             lyrics: true,
             logo: crate::logo::DEFAULT.to_owned(),
             keys: BTreeMap::new(),
@@ -231,6 +234,7 @@ mod tests {
             download_parallel = 6
             stream_resolve_attempts = 7
             update_tools = false
+            update_notice = false
             lyrics = false
             logo = "soft"
             [normalization]
@@ -258,6 +262,7 @@ mod tests {
                 download_parallel: 6,
                 stream_resolve_attempts: 7,
                 update_tools: false,
+                update_notice: false,
                 lyrics: false,
                 logo: "soft".to_owned(),
                 keys: BTreeMap::from([

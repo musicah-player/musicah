@@ -9,6 +9,10 @@
 - When a search or a page fails, the message is in your language and says why
 - Without a connection, the message no longer suggests `Space` when that would pause the
   track that is playing
+- musicah says when a new version is out, for a few seconds when it opens and again when you
+  quit. `update_notice = false` turns this off
+- `musicah --update` installs the latest version, after checking it. Copies that came from
+  a package manager are left to it
 
 ## 0.1.4
 

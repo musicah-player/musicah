@@ -226,6 +226,11 @@ fn several_words_form_one_query() {
 
 #[test]
 fn info_takes_a_logo() {
+    assert_eq!(parse(&["musicah", "--update"]), Ok(Action::Update));
+    assert_eq!(
+        parse(&["musicah", "--update", "x"]),
+        Err(CliError::UnknownOption("x".to_owned()))
+    );
     assert_eq!(parse(&["musicah", "--info"]), Ok(Action::Info(None)));
     assert_eq!(
         parse(&["musicah", "--info", "--logo", "soft"]),

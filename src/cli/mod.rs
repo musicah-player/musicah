@@ -6,6 +6,7 @@ mod info;
 mod output;
 mod play;
 mod search;
+mod update;
 
 use std::process::ExitCode;
 
@@ -42,6 +43,7 @@ pub fn run() -> ExitCode {
             ExitCode::SUCCESS
         }
         Ok(Action::Info(logo)) => info::run(logo),
+        Ok(Action::Update) => update::run(),
         Ok(Action::Play(args)) => play(args),
         Ok(Action::Download(args)) => run_download(args),
         Ok(Action::Search(args)) => run_search(args),

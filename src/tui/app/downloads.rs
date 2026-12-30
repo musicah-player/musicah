@@ -93,6 +93,10 @@ impl App {
             ToolEvent::Updated(version) => format!("{} {version}", t.tools_updated),
             ToolEvent::InstallFailed(reason) => format!("{}: {reason}", t.tools_failed),
             ToolEvent::RolledBack(version) => format!("{} {version}", t.tools_rolled_back),
+            ToolEvent::NewMusicah(version) => {
+                self.new_version = Some(version);
+                self.new_version_notice().unwrap_or_default()
+            }
         };
         self.state.set_toast_for(message, FAILURE_TOAST_DURATION);
     }
