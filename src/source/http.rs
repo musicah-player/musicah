@@ -112,8 +112,11 @@ impl From<NetError> for Error {
 }
 
 struct State {
-    /// The whole track; zero-initialized, so untouched pages cost no RAM.
+    /// The whole track; zero-initialized, so untouched pages cost no RAM. While
+    /// `growing`, only what arrived so far.
     data: Vec<u8>,
+    /// The track arrives in order, and its size is known only at the end.
+    growing: bool,
     /// Valid bytes from the start of each block.
     filled: Vec<u32>,
     /// Where the decoder is reading (fetch priority).
@@ -138,7 +141,7 @@ impl State {
     }
 
     fn all_complete(&self) -> bool {
-        (0..self.filled.len()).all(|b| self.complete(b))
+        !self.growing && (0..self.filled.len()).all(|b| self.complete(b))
     }
 
     /// Bytes available contiguously from `pos`.
@@ -169,7 +172,19 @@ impl State {
     /// True if the reader is about to run out of data.
     fn starving(&self) -> bool {
         let needed = self.needed();
-        needed < self.data.len() as u64 && needed - self.read_pos < STARVING
+        !self.has_all_from(needed) && needed.saturating_sub(self.read_pos) < STARVING
+    }
+
+    /// Nothing comes after `pos`.
+    fn has_all_from(&self, pos: u64) -> bool {
+        !self.growing && pos >= self.data.len() as u64
+    }
+
+    /// Adds the next bytes of a track that is growing.
+    fn append(&mut self, bytes: &[u8]) {
+        self.data.extend_from_slice(bytes);
+        let blocks = self.data.chunks(BLOCK_SIZE as usize);
+        self.filled = blocks.map(|block| block.len() as u32).collect();
     }
 
     /// Next byte range to download: from the first incomplete block at or
@@ -215,7 +230,6 @@ impl State {
 pub struct NetBuffer {
     state: Mutex<State>,
     cond: Condvar,
-    len: u64,
 }
 
 impl NetBuffer {
@@ -224,18 +238,60 @@ impl NetBuffer {
         Self::holding(vec![0; len as usize], vec![0; blocks])
     }
 
-    /// A track downloaded in some other way.
+    /// A track that is here already.
+    #[cfg(test)]
     pub(super) fn full(data: Vec<u8>) -> Self {
         let blocks = data.chunks(BLOCK_SIZE as usize);
         let filled = blocks.map(|block| block.len() as u32).collect();
         Self::holding(data, filled)
     }
 
+    /// A track of unknown size: see [`Self::append`].
+    pub(super) fn growing() -> Self {
+        let buffer = Self::holding(Vec::new(), Vec::new());
+        buffer.lock().growing = true;
+        buffer
+    }
+
+    /// Adds the next bytes. `false` if nobody wants them any more.
+    pub(super) fn append(&self, bytes: &[u8]) -> bool {
+        let mut s = self.lock();
+        if s.closed || s.error.is_some() {
+            return false;
+        }
+        if (s.data.len() + bytes.len()) as u64 > MAX_LEN {
+            s.error = Some(NetError::Other("track too large to buffer in RAM".into()));
+        } else {
+            s.append(bytes);
+        }
+        let wanted = s.error.is_none();
+        drop(s);
+        self.cond.notify_all();
+        wanted
+    }
+
+    /// Nothing more to add: now the size is known.
+    pub(super) fn finish(&self) {
+        let mut s = self.lock();
+        s.data.shrink_to_fit();
+        s.growing = false;
+        drop(s);
+        self.cond.notify_all();
+    }
+
+    /// Waits until there is something after `pos`, or there will never be.
+    pub(super) fn wait_past(&self, pos: u64) {
+        let mut s = self.lock();
+        while s.growing && s.error.is_none() && s.data.len() as u64 <= pos {
+            s = self.cond.wait(s).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
     fn holding(data: Vec<u8>, filled: Vec<u32>) -> Self {
         NetBuffer {
-            len: data.len() as u64,
             state: Mutex::new(State {
                 data,
+                growing: false,
                 filled,
                 read_pos: 0,
                 error: None,
@@ -264,20 +320,21 @@ impl NetBuffer {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Total size of the track in bytes.
+    /// Total size of the track in bytes, or of what arrived so far if nobody
+    /// knows it yet.
     pub fn len(&self) -> u64 {
-        self.len
+        self.lock().data.len() as u64
     }
 
     pub fn is_empty(&self) -> bool {
-        self.len == 0
+        self.len() == 0
     }
 
     pub fn error(&self) -> Option<NetError> {
         self.lock().error.clone()
     }
 
-    fn fail(&self, error: NetError) {
+    pub(super) fn fail(&self, error: NetError) {
         self.lock().error = Some(error);
         self.cond.notify_all();
     }
@@ -313,7 +370,7 @@ impl NetBuffer {
 
     /// Waits before the next attempt. `false` after too many, if the reader has
     /// nothing left: the download is over.
-    fn retry(&self, retries: &mut u32, error: NetError) -> bool {
+    pub(super) fn retry(&self, retries: &mut u32, error: NetError) -> bool {
         *retries += 1;
         if *retries > MAX_RETRIES && self.lock().starving() {
             self.fail(error);
@@ -358,15 +415,17 @@ impl Drop for HttpSource {
 
 impl Read for HttpSource {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
-        if out.is_empty() || self.pos >= self.buffer.len {
+        let mut deadline = Instant::now() + self.read_timeout;
+        let mut s = self.buffer.lock();
+        if out.is_empty() || s.has_all_from(self.pos) {
             return Ok(0);
         }
-        let deadline = Instant::now() + self.read_timeout;
-        let mut s = self.buffer.lock();
+        let mut arrived = s.data.len();
         s.read_pos = self.pos;
         loop {
             let b = (self.pos / BLOCK_SIZE) as usize;
-            let valid_end = b as u64 * BLOCK_SIZE + u64::from(s.filled[b]);
+            let filled = s.filled.get(b).copied().unwrap_or(0);
+            let valid_end = b as u64 * BLOCK_SIZE + u64::from(filled);
             if valid_end > self.pos {
                 let n = ((valid_end - self.pos) as usize).min(out.len());
                 let at = self.pos as usize;
@@ -374,6 +433,9 @@ impl Read for HttpSource {
                 self.pos += n as u64;
                 s.read_pos = self.pos;
                 return Ok(n);
+            }
+            if s.has_all_from(self.pos) {
+                return Ok(0);
             }
             if s.closed {
                 return Err(io::Error::other("the stream was closed"));
@@ -383,6 +445,11 @@ impl Read for HttpSource {
                 return Err(e.to_io());
             }
             let now = Instant::now();
+            if s.data.len() > arrived {
+                // Far from here, but getting closer.
+                arrived = s.data.len();
+                deadline = now + self.read_timeout;
+            }
             if now >= deadline {
                 return Err(match &s.error {
                     Some(e) => e.to_io(), // expired and never refreshed
@@ -403,7 +470,13 @@ impl Read for HttpSource {
 
 impl Seek for HttpSource {
     fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
-        let len = self.buffer.len as i128;
+        let mut s = self.buffer.lock();
+        // The reader looks for the end only to know how far it may go.
+        let len = i128::from(if s.growing {
+            MAX_LEN
+        } else {
+            s.data.len() as u64
+        });
         let target = match to {
             SeekFrom::Start(p) => i128::from(p),
             SeekFrom::Current(d) => i128::from(self.pos) + i128::from(d),
@@ -416,7 +489,8 @@ impl Seek for HttpSource {
             ));
         }
         self.pos = target.min(len) as u64;
-        self.buffer.lock().read_pos = self.pos;
+        s.read_pos = self.pos;
+        drop(s);
         self.buffer.cond.notify_all();
         Ok(self.pos)
     }
@@ -428,13 +502,14 @@ impl MediaSource for HttpSource {
     }
 
     fn byte_len(&self) -> Option<u64> {
-        Some(self.buffer.len)
+        let s = self.buffer.lock();
+        (!s.growing).then_some(s.data.len() as u64)
     }
 }
 
 impl NetSource for NetBuffer {
     fn size(&self) -> u64 {
-        self.len
+        self.len()
     }
 
     fn ready_ahead(&self, min: u64) -> bool {
@@ -443,7 +518,7 @@ impl NetSource for NetBuffer {
             return true;
         }
         let needed = s.needed();
-        needed - s.read_pos >= min || needed >= self.len
+        needed.saturating_sub(s.read_pos) >= min || s.has_all_from(needed)
     }
 
     fn refresh(&self, stream: HttpStream) {
@@ -736,10 +811,10 @@ fn fetcher(
                     // one (start 0) carries the whole resource.
                     Fetch::Ok {
                         total: Some(total), ..
-                    } if total != buf.len => {
+                    } if total != buf.len() => {
                         return buf.fail(NetError::Other(format!(
                             "length changed: {} -> {total}",
-                            buf.len
+                            buf.len()
                         )));
                     }
                     Fetch::Ok {
@@ -750,7 +825,15 @@ fn fetcher(
                         ..
                     } => {
                         forbidden_retries = 0;
-                        (body, start, if ranged { end.min(buf.len) } else { buf.len })
+                        (
+                            body,
+                            start,
+                            if ranged {
+                                end.min(buf.len())
+                            } else {
+                                buf.len()
+                            },
+                        )
                     }
                     Fetch::Forbidden
                         if has_future_expiry(stream.expires_at)

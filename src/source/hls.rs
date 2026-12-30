@@ -4,29 +4,33 @@
 //! VOD with `#EXT-X-MAP` (fMP4 init segment), ~10 s `.m4s` AAC segments, no
 //! encryption, absolute signed URLs.
 //!
-//! Symphonia's MP4 reader needs the total length when it opens the stream
-//! (it seeks to the end) and seeks inside fragmented MP4 by reading every
-//! byte before the target (both verified). Streaming segment by segment would
-//! therefore gain nothing: [`open`] downloads the playlist and all segments
-//! ([`PARALLEL`] at a time, with retries) and returns `init ++ seg0 ++ …` as
-//! one in-memory buffer (never on disk). A SoundCloud track is 3–5 MB.
+//! The segments are downloaded in order, [`PARALLEL`] at a time, into one
+//! in-memory buffer (never on disk) that holds `init ++ seg0 ++ …`. [`open`]
+//! returns after the first one: Symphonia's MP4 reader goes from fragment to
+//! fragment, and needs to know neither the total size nor what follows. A seek
+//! reads every fragment before the target, so it may have to wait for them.
 //!
 //! Unsupported on purpose (clear `Error::Unsupported`): master playlists,
 //! live playlists, encryption, byte ranges, segments without `EXT-X-MAP`.
 
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::Duration;
 
 use ureq::Agent;
 
-use super::http::{MAX_LEN, MAX_RETRIES, NetError, agent, backoff};
+use super::NetSource;
+use super::http::{HttpSource, MAX_LEN, MAX_RETRIES, NetBuffer, NetError, agent, backoff};
 use crate::error::{Error, Result};
 use crate::types::HttpStream;
 
 /// Segments downloaded at the same time.
 pub const PARALLEL: usize = 4;
+
+/// The init segment and the first of the others: enough to start.
+const STARTING_PARTS: usize = 2;
 
 /// A parsed HLS media playlist.
 #[derive(Clone, Debug, PartialEq)]
@@ -150,118 +154,187 @@ fn resolve(base: &str, uri: &str) -> String {
 // ---------------------------------------------------------------------------
 // Network
 
-/// One whole GET, with retries for transient errors.
+/// One whole GET.
 fn get(
     agent: &Agent,
     url: &str,
     headers: &[(String, String)],
-    limit: u64,
 ) -> std::result::Result<Vec<u8>, NetError> {
+    let mut req = agent.get(url);
+    for (k, v) in headers {
+        req = req.header(k.as_str(), v.as_str());
+    }
+    let resp = req.call().map_err(|e| NetError::Network(e.to_string()))?;
+    match resp.status().as_u16() {
+        200 => resp
+            .into_body()
+            .into_with_config()
+            .limit(MAX_LEN)
+            .read_to_vec()
+            .map_err(|e| NetError::Network(e.to_string())),
+        401 | 403 | 410 => Err(NetError::Expired),
+        status => Err(NetError::Status(status)),
+    }
+}
+
+/// Whether another attempt may go better.
+fn is_transient(error: &NetError) -> bool {
+    matches!(
+        error,
+        NetError::Network(_) | NetError::Status(429 | 500..=599)
+    )
+}
+
+fn get_playlist(agent: &Agent, stream: &HttpStream) -> Result<Playlist> {
     let mut attempt = 0;
-    loop {
-        let mut req = agent.get(url);
-        for (k, v) in headers {
-            req = req.header(k.as_str(), v.as_str());
-        }
-        let outcome = match req.call() {
-            Err(e) => Err(NetError::Network(e.to_string())),
-            Ok(resp) => match resp.status().as_u16() {
-                200 => resp
-                    .into_body()
-                    .into_with_config()
-                    .limit(limit)
-                    .read_to_vec()
-                    .map_err(|e| NetError::Network(e.to_string())),
-                401 | 403 | 410 => return Err(NetError::Expired),
-                status @ (429 | 500..=599) => Err(NetError::Status(status)),
-                other => return Err(NetError::Status(other)),
-            },
-        };
-        match outcome {
-            Ok(bytes) => return Ok(bytes),
-            Err(error) => {
+    let text = loop {
+        match get(agent, &stream.url, &stream.headers) {
+            Err(error) if is_transient(&error) && attempt < MAX_RETRIES => {
                 attempt += 1;
-                if attempt > MAX_RETRIES {
-                    return Err(error);
-                }
                 thread::sleep(backoff(attempt));
+            }
+            answer => break answer?,
+        }
+    };
+    let text =
+        String::from_utf8(text).map_err(|_| Error::Media("HLS playlist is not UTF-8".into()))?;
+    parse_playlist(&text, &stream.url)
+}
+
+/// The parts of a track, on their way to the buffer.
+struct Parts {
+    agent: Agent,
+    urls: Vec<String>,
+    headers: Vec<(String, String)>,
+    /// The next one to ask for.
+    next: AtomicUsize,
+    arrived: Mutex<Arrived>,
+    buffer: Arc<NetBuffer>,
+}
+
+#[derive(Default)]
+struct Arrived {
+    /// Those that came before their turn.
+    early: BTreeMap<usize, Vec<u8>>,
+    /// How many are in the buffer.
+    stored: usize,
+    /// [`open`] has returned.
+    playing: bool,
+}
+
+impl Parts {
+    /// Downloads until there is nothing left, or nobody wants it any more.
+    fn fetch(&self) {
+        loop {
+            let number = self.next.fetch_add(1, Ordering::Relaxed);
+            let Some(url) = self.urls.get(number) else {
+                return;
+            };
+            let Some(bytes) = self.fetch_one(url) else {
+                return;
+            };
+            if !self.store(number, bytes) {
+                return;
+            }
+        }
+    }
+
+    fn fetch_one(&self, url: &str) -> Option<Vec<u8>> {
+        let mut retries = 0;
+        while !self.buffer.closed() && self.buffer.error().is_none() {
+            match get(&self.agent, url, &self.headers) {
+                Ok(bytes) => return Some(bytes),
+                Err(error) if is_transient(&error) => {
+                    if !self.buffer.retry(&mut retries, error) {
+                        return None;
+                    }
+                }
+                Err(error) => self.give_up(error),
+            }
+        }
+        None
+    }
+
+    fn wait_for_the_start(&self) -> std::result::Result<(), NetError> {
+        loop {
+            let len = self.buffer.len();
+            let mut arrived = self.lock();
+            if let Some(error) = self.buffer.error() {
+                return Err(error);
+            }
+            if arrived.stored >= STARTING_PARTS || self.buffer.complete() {
+                arrived.playing = true;
+                return Ok(());
+            }
+            drop(arrived);
+            self.buffer.wait_past(len);
+        }
+    }
+
+    fn give_up(&self, error: NetError) {
+        let arrived = self.lock();
+        let error = match error {
+            // A new address would have to go on from here.
+            NetError::Expired if arrived.playing => {
+                NetError::Other("the server refuses the rest of the track".into())
+            }
+            error => error,
+        };
+        self.buffer.fail(error);
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Arrived> {
+        self.arrived.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Puts a part in the buffer, when it is its turn.
+    fn store(&self, number: usize, bytes: Vec<u8>) -> bool {
+        let mut arrived = self.lock();
+        arrived.early.insert(number, bytes);
+        loop {
+            let turn = arrived.stored;
+            let Some(bytes) = arrived.early.remove(&turn) else {
+                return true;
+            };
+            if !self.buffer.append(&bytes) {
+                return false;
+            }
+            arrived.stored += 1;
+            if arrived.stored == self.urls.len() {
+                self.buffer.finish();
             }
         }
     }
 }
 
-/// Downloads all `urls`, [`PARALLEL`] at a time; results keep the order.
-fn fetch_all(
-    agent: &Agent,
-    urls: &[String],
-    headers: &[(String, String)],
-) -> std::result::Result<Vec<Vec<u8>>, NetError> {
-    let next = AtomicUsize::new(0);
-    let total = AtomicU64::new(0);
-    let failure: Mutex<Option<NetError>> = Mutex::new(None);
-    let results: Mutex<Vec<Option<Vec<u8>>>> = Mutex::new(vec![None; urls.len()]);
-    thread::scope(|scope| {
-        for _ in 0..PARALLEL.min(urls.len()) {
-            scope.spawn(|| {
-                loop {
-                    if failure.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
-                        return;
-                    }
-                    let i = next.fetch_add(1, Ordering::Relaxed);
-                    let Some(url) = urls.get(i) else { return };
-                    let outcome = get(agent, url, headers, MAX_LEN).and_then(|bytes| {
-                        if total.fetch_add(bytes.len() as u64, Ordering::Relaxed)
-                            + bytes.len() as u64
-                            > MAX_LEN
-                        {
-                            Err(NetError::Other(
-                                "HLS track too large to buffer in RAM".into(),
-                            ))
-                        } else {
-                            Ok(bytes)
-                        }
-                    });
-                    match outcome {
-                        Ok(bytes) => {
-                            results.lock().unwrap_or_else(|e| e.into_inner())[i] = Some(bytes)
-                        }
-                        Err(e) => {
-                            failure
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner())
-                                .get_or_insert(e);
-                            return;
-                        }
-                    }
-                }
-            });
-        }
-    });
-    if let Some(e) = failure.into_inner().unwrap_or_else(|e| e.into_inner()) {
-        return Err(e);
-    }
-    Ok(results
-        .into_inner()
-        .unwrap_or_else(|e| e.into_inner())
-        .into_iter()
-        .map(|r| r.expect("every part fetched"))
-        .collect())
-}
-
-/// Opens an HLS VOD stream: downloads the playlist and every segment
-/// (blocking) and returns them one after the other, with the duration
-/// from `#EXTINF`. An expired URL gives [`Error::StreamExpired`].
-pub fn open(stream: &HttpStream) -> Result<(Vec<u8>, Duration)> {
+/// Opens an HLS VOD stream: returns as soon as the first segment is here
+/// (blocking), and goes on downloading. The duration is that of the
+/// `#EXTINF`. An expired URL gives [`Error::StreamExpired`].
+pub fn open(stream: &HttpStream) -> Result<(HttpSource, Arc<NetBuffer>, Duration)> {
     let agent = agent();
-    let text = get(&agent, &stream.url, &stream.headers, 4 * 1024 * 1024)?;
-    let text =
-        String::from_utf8(text).map_err(|_| Error::Media("HLS playlist is not UTF-8".into()))?;
-    let playlist = parse_playlist(&text, &stream.url)?;
+    let playlist = get_playlist(&agent, stream)?;
     let mut urls = Vec::with_capacity(playlist.segments.len() + 1);
     urls.push(playlist.init);
     urls.extend(playlist.segments);
-    let data = fetch_all(&agent, &urls, &stream.headers)?.concat();
-    Ok((data, playlist.duration))
+    let buffer = Arc::new(NetBuffer::growing());
+    // Closes the buffer, and with it the download, if this fails.
+    let source = HttpSource::new(buffer.clone());
+    let parts = Arc::new(Parts {
+        agent,
+        urls,
+        headers: stream.headers.clone(),
+        next: AtomicUsize::new(0),
+        arrived: Mutex::default(),
+        buffer: buffer.clone(),
+    });
+    for _ in 0..PARALLEL.min(parts.urls.len()) {
+        let parts = parts.clone();
+        thread::Builder::new()
+            .name("musicah-hls".into())
+            .spawn(move || parts.fetch())?;
+    }
+    parts.wait_for_the_start()?;
+    Ok((source, buffer, playlist.duration))
 }
 
 #[cfg(test)]

@@ -178,15 +178,20 @@ pub fn open(input: &MediaInput) -> Result<OpenedInput> {
             })
         }
         MediaInput::Hls(stream) => {
-            // Fully downloaded in RAM by `open`: no network state to watch.
-            let (data, duration) = hls::open(stream)?;
-            let audio = Download {
-                buffer: Arc::new(NetBuffer::full(data)),
-                // Segments are fragmented MP4 (EXT-X-MAP is required).
-                container: Some("mp4".into()),
-                duration: Some(duration),
-            };
-            Ok(audio.open())
+            let (source, buffer, duration) = hls::open(stream)?;
+            // Segments are fragmented MP4 (EXT-X-MAP is required).
+            let container = Some("mp4".to_string());
+            Ok(OpenedInput {
+                stream: MediaSourceStream::new(Box::new(source), Default::default()),
+                hint: hint_for(container.as_deref()),
+                net: Some(buffer.clone()),
+                duration_hint: Some(duration),
+                audio: Some(Download {
+                    buffer,
+                    container,
+                    duration: Some(duration),
+                }),
+            })
         }
         MediaInput::Downloaded(audio) => Ok(audio.open()),
     }

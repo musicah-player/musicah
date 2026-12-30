@@ -3,7 +3,8 @@
 
 mod common;
 
-use std::time::Duration;
+use std::io::Read;
+use std::time::{Duration, Instant};
 
 use common::{ServerOpts, capturing_engine, hls_fixture, serve_files};
 use musicah::Error;
@@ -58,7 +59,10 @@ fn source_concatenates_init_and_segments() {
     let files = fixture_or_skip!(12);
     let expected = concat(&files);
     let server = serve_files(files, ServerOpts::default());
-    let (got, duration) = hls::open(&HttpStream::new(format!("{}/list.m3u8", server.url))).unwrap();
+    let stream = HttpStream::new(format!("{}/list.m3u8", server.url));
+    let (mut source, _buffer, duration) = hls::open(&stream).unwrap();
+    let mut got = Vec::new();
+    source.read_to_end(&mut got).unwrap();
     assert!(
         (duration.as_secs_f64() - 12.03).abs() < 0.05,
         "{duration:?}"
@@ -69,6 +73,66 @@ fn source_concatenates_init_and_segments() {
         got.len(),
         expected.len()
     );
+}
+
+#[test]
+fn starts_before_the_whole_track_is_here() {
+    let files = fixture_or_skip!(30);
+    let expected = concat(&files);
+    let slow = ServerOpts {
+        chunk_delay: Some(Duration::from_millis(150)),
+        ..Default::default()
+    };
+    let server = serve_files(files, slow);
+    let stream = HttpStream::new(format!("{}/list.m3u8", server.url));
+    let (mut source, buffer, _) = hls::open(&stream).unwrap();
+    assert!(
+        (buffer.len() as usize) < expected.len(),
+        "waited for it all"
+    );
+    let mut got = Vec::new();
+    source.read_to_end(&mut got).unwrap();
+    assert!(got == expected, "content differs");
+}
+
+#[test]
+fn what_arrived_plays_even_if_the_rest_is_refused() {
+    let files = fixture_or_skip!(60);
+    let expected = concat(&files);
+    let opts = ServerOpts {
+        forbid_from: Some(20),
+        chunk_delay: Some(Duration::from_millis(20)),
+        ..Default::default()
+    };
+    let server = serve_files(files, opts);
+    let stream = HttpStream::new(format!("{}/list.m3u8", server.url));
+    let (mut source, _buffer, _) = hls::open(&stream).unwrap();
+    let mut got = Vec::new();
+    assert!(source.read_to_end(&mut got).is_err());
+    assert!(!got.is_empty() && expected.starts_with(&got));
+}
+
+#[test]
+fn stops_downloading_when_closed() {
+    let slow = ServerOpts {
+        chunk_delay: Some(Duration::from_millis(50)),
+        ..Default::default()
+    };
+    let server = serve_files(fixture_or_skip!(60), slow);
+    let stream = HttpStream::new(format!("{}/list.m3u8", server.url));
+    let (source, _buffer, _) = hls::open(&stream).unwrap();
+    drop(source);
+    let asked = || server.paths.lock().unwrap().len();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut last = asked();
+    loop {
+        std::thread::sleep(Duration::from_millis(500));
+        if asked() == last {
+            break;
+        }
+        assert!(Instant::now() < deadline, "still downloading");
+        last = asked();
+    }
 }
 
 #[test]
@@ -162,11 +226,11 @@ fn expired_playlist_on_open_is_a_distinct_error() {
 #[test]
 fn expired_segment_fails_the_load_with_stream_expired() {
     let files = fixture_or_skip!(12);
-    // Playlist and init succeed, then segments get 403.
+    // The playlist and one part succeed, then the others get 403.
     let server = serve_files(
         files,
         ServerOpts {
-            forbid_from: Some(3),
+            forbid_from: Some(2),
             ..Default::default()
         },
     );
