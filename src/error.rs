@@ -49,6 +49,10 @@ impl Error {
         let message = format!("{what}: {error}");
         match error {
             ureq::Error::StatusCode(429) => Error::limited(message),
+            ureq::Error::Io(_)
+            | ureq::Error::Timeout(_)
+            | ureq::Error::HostNotFound
+            | ureq::Error::ConnectionFailed => Error::Offline(message),
             _ => Error::Io(std::io::Error::other(message)),
         }
     }

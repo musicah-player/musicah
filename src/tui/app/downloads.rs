@@ -39,7 +39,7 @@ impl App {
             Err(err) => {
                 if let Error::Limited(_) = err {
                     self.downloads_limited_by = Some(origin.kind());
-                    self.pause_guesses(Some(origin.kind()), &err);
+                    self.pause_guesses(origin.kind(), &err);
                 }
                 self.state.download_batch_failed += 1;
                 self.last_download_error = Some(format!("{title}: {err}"));

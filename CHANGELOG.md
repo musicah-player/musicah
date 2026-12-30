@@ -1,5 +1,15 @@
 # Changelog
 
+## Next
+
+- SoundCloud tracks start in about a second and a half instead of six: the music begins with
+  the first ten seconds of the track, while the rest arrives. Long mixes no longer wait for
+  the whole download
+- A SoundCloud track you stop on is looked up before you press `Enter`, as for YouTube
+- When a search or a page fails, the message is in your language and says why
+- Without a connection, the message no longer suggests `Space` when that would pause the
+  track that is playing
+
 ## 0.1.4
 
 Many more audio formats. Tried on Linux. On Windows it passes the automatic tests, but nobody

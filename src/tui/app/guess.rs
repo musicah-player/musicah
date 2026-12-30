@@ -1,6 +1,7 @@
 //! Guesses the track about to be played, so that its stream is ready by the
 //! time Enter is pressed: the one the user stopped on.
 
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use crate::Error;
@@ -14,7 +15,7 @@ use super::App;
 /// through a list must not ask for every row.
 const REST: Duration = Duration::from_millis(400);
 
-/// No guesses for a while after YouTube refused one.
+/// No guesses for a while from a source that refused one.
 const PAUSE: Duration = Duration::from_secs(60);
 
 /// And for longer after it said that there are too many requests.
@@ -24,7 +25,7 @@ pub(super) struct Guess {
     track: Option<TrackRef>,
     since: Instant,
     asked: bool,
-    paused_until: Option<Instant>,
+    paused_until: HashMap<SourceKind, Instant>,
 }
 
 impl Guess {
@@ -33,7 +34,7 @@ impl Guess {
             track: None,
             since: now,
             asked: false,
-            paused_until: None,
+            paused_until: HashMap::new(),
         }
     }
 
@@ -45,7 +46,9 @@ impl Guess {
             self.since = now;
             self.asked = false;
         }
-        let paused = self.paused_until.is_some_and(|until| now < until);
+        let paused = selected
+            .and_then(|track_ref| self.paused_until.get(&track_ref.kind()))
+            .is_some_and(|until| now < *until);
         if self.asked || paused || now.duration_since(self.since) < REST {
             return None;
         }
@@ -53,19 +56,21 @@ impl Guess {
         self.track.clone()
     }
 
-    pub(super) fn failed(&mut self, error: &Error, now: Instant) {
+    pub(super) fn failed(&mut self, source: SourceKind, error: &Error, now: Instant) {
         let pause = match error {
             // Those are about the track, not about asking too much.
             Error::AgeRestricted | Error::Protected | Error::Unavailable(_) => return,
             Error::Limited(_) => LONG_PAUSE,
             _ => PAUSE,
         };
-        self.paused_until = self.paused_until.max(Some(now + pause));
+        let until = self.paused_until.entry(source).or_insert(now);
+        *until = (*until).max(now + pause);
     }
 }
 
 impl App {
-    /// Looks up the track the user stopped on, if it has to come from YouTube.
+    /// Looks up the track the user stopped on, if it has to come from the
+    /// network.
     pub(super) fn sync_guess(&mut self) {
         let busy = self.state.overlay != Overlay::None || self.play_ctrl.pending.is_some();
         let selected = self
@@ -78,15 +83,13 @@ impl App {
         }
     }
 
-    /// After a refused request: only YouTube tracks are looked up ahead.
-    pub(super) fn pause_guesses(&mut self, source: Option<SourceKind>, error: &Error) {
-        if source == Some(SourceKind::YouTube) {
-            self.guess.failed(error, Instant::now());
-        }
+    /// After a refused request.
+    pub(super) fn pause_guesses(&mut self, source: SourceKind, error: &Error) {
+        self.guess.failed(source, error, Instant::now());
     }
 
     pub(super) fn look_ahead(&mut self, track_ref: &TrackRef) {
-        if matches!(track_ref, TrackRef::YouTube(_))
+        if matches!(track_ref, TrackRef::YouTube(_) | TrackRef::SoundCloud(_))
             && resolve_local_override(&self.library, &mut self.state, track_ref).is_none()
         {
             self.worker.look_ahead(track_ref);
@@ -123,18 +126,29 @@ mod tests {
         let start = Instant::now();
         let (a, b) = (track("aaaaaaaaaaa"), track("bbbbbbbbbbb"));
         let mut guess = Guess::new(start);
-        guess.failed(&Error::AgeRestricted, start);
+        guess.failed(SourceKind::YouTube, &Error::AgeRestricted, start);
         guess.follow(Some(&a), start);
         assert_eq!(guess.follow(Some(&a), start + REST), Some(a));
-        guess.failed(&Error::YtDlp("refused".into()), start);
+        guess.failed(SourceKind::YouTube, &Error::YtDlp("refused".into()), start);
+        // The other source did nothing wrong.
+        let elsewhere = TrackRef::soundcloud("https://soundcloud.com/a/b");
+        guess.follow(Some(&elsewhere), start);
+        assert_eq!(
+            guess.follow(Some(&elsewhere), start + REST),
+            Some(elsewhere)
+        );
         guess.follow(Some(&b), start + REST);
         assert_eq!(guess.follow(Some(&b), start + PAUSE / 2), None);
         assert_eq!(guess.follow(Some(&b), start + PAUSE), Some(b.clone()));
 
         let mut guess = Guess::new(start);
-        guess.failed(&Error::Limited("not a bot".into()), start);
+        guess.failed(
+            SourceKind::YouTube,
+            &Error::Limited("not a bot".into()),
+            start,
+        );
         // A lesser refusal does not shorten the pause.
-        guess.failed(&Error::YtDlp("refused".into()), start);
+        guess.failed(SourceKind::YouTube, &Error::YtDlp("refused".into()), start);
         guess.follow(Some(&b), start);
         assert_eq!(guess.follow(Some(&b), start + PAUSE), None);
         assert_eq!(guess.follow(Some(&b), start + LONG_PAUSE), Some(b));

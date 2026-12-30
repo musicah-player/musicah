@@ -15,13 +15,13 @@ use crate::tui::actions;
 use crate::tui::library_views::{
     self, refresh_local_files_view, reload_downloaded_refs, reload_playlists,
 };
-use crate::tui::playback::limited_message;
+use crate::tui::playback::{failure_message, limited_message};
 use crate::tui::state::{
     ActivityKind, AlbumListKind, ArtistListKind, ArtistSection, MainView, Overlay, Pane,
     SearchMode, TrackListKind, TrackRow,
 };
-use crate::tui::worker::{ArtistMore, JobResult, NotFoundKind, Reply};
-use crate::types::{MediaRequest, SourceKind, TrackInfo, TrackRef};
+use crate::tui::worker::{ArtistMore, Failure, JobResult, NotFoundKind, Reply};
+use crate::types::{MediaRequest, TrackInfo, TrackRef};
 
 use super::App;
 
@@ -60,16 +60,16 @@ impl App {
             }
             JobResult::Refreshed(Err(err)) => {
                 let source = self.active_ref.as_ref().map(TrackRef::kind);
-                self.pause_guesses(source, &err);
+                if let Some(source) = source {
+                    self.pause_guesses(source, &err);
+                }
                 let message = match (&err, source) {
                     (Error::Limited(_), Some(source)) => limited_message(source, t),
                     _ => format!("{}: {err}", t.toast_refresh_failed),
                 };
                 self.state.set_toast(message);
             }
-            JobResult::LookAheadFailed(error) => {
-                self.pause_guesses(Some(SourceKind::YouTube), &error);
-            }
+            JobResult::LookAheadFailed { source, error } => self.pause_guesses(source, &error),
             JobResult::SongsFound {
                 mode,
                 query,
@@ -127,10 +127,7 @@ impl App {
                 );
                 self.state.set_toast(msg);
             }
-            JobResult::Error(message) => {
-                logging::warn("worker", &message);
-                self.state.set_toast(message);
-            }
+            JobResult::Failed(what, error) => self.report_failure(what, &error),
         }
     }
 
@@ -218,7 +215,7 @@ impl App {
         &mut self,
         artist_id: &str,
         section: ArtistSection,
-        more: Result<ArtistMore, String>,
+        more: crate::Result<ArtistMore>,
     ) {
         let more = match more {
             Ok(ArtistMore::Albums(mut albums)) => {
@@ -226,11 +223,10 @@ impl App {
                 ArtistMore::Albums(albums)
             }
             Ok(songs) => songs,
-            Err(msg) => {
+            Err(error) => {
                 // Give the "Show all" row back.
                 self.state.update_artist_page(artist_id, section, |_| {});
-                logging::warn("worker", &msg);
-                self.state.set_toast(msg);
+                self.report_failure(Failure::Artist, &error);
                 return;
             }
         };
@@ -256,6 +252,12 @@ impl App {
                 }
                 _ => {}
             });
+    }
+
+    fn report_failure(&mut self, what: Failure, error: &Error) {
+        logging::warn("worker", &format!("{what:?} failed: {error}"));
+        self.state
+            .set_toast(failure_message(what, error, self.text()));
     }
 
     fn queue_album(&mut self, full: AlbumWithTracks, play_next: bool, shuffle_play: bool) {

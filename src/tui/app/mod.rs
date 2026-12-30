@@ -269,7 +269,7 @@ impl App {
             ..
         } = &outcome
         {
-            self.pause_guesses(Some(*source), error);
+            self.pause_guesses(*source, error);
         }
         let (mut ctx, state) = self.ctx();
         ctx.on_play_failure(state, outcome);

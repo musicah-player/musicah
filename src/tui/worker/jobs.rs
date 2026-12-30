@@ -22,7 +22,9 @@ use crate::types::{MediaRequest, TrackInfo, TrackRef};
 use super::ahead::Ahead;
 use super::lookup::{artist_search_queries, pick_album, pick_artist};
 use super::resolve::{Way, lock, resolve_for_play};
-use super::{ArtistMore, Cache, DetailsCache, Job, JobResult, NotFoundKind, Reply, Request};
+use super::{
+    ArtistMore, Cache, DetailsCache, Failure, Job, JobResult, NotFoundKind, Reply, Request,
+};
 
 /// Runs the jobs of one thread.
 pub(super) struct JobRunner {
@@ -50,7 +52,6 @@ impl JobRunner {
     /// `None` when there is nothing to tell, such as for a track that is no
     /// longer wanted.
     fn perform(&self, job: Job) -> Option<JobResult> {
-        let failed = |what: &str, err: crate::Error| JobResult::Error(format!("{what}: {err}"));
         Some(match job {
             Job::ResolveAndPlay {
                 generation,
@@ -91,19 +92,20 @@ impl JobRunner {
                     Ok(request) => JobResult::PreResolved {
                         request: Box::new(request),
                     },
-                    Err(err) => {
-                        logging::warn("worker", &format!("pre-resolve failed: {err}"));
-                        if !matches!(track.track_ref, TrackRef::YouTube(_)) {
-                            return None;
+                    Err(error) => {
+                        logging::warn("worker", &format!("pre-resolve failed: {error}"));
+                        JobResult::LookAheadFailed {
+                            source: track.track_ref.kind(),
+                            error,
                         }
-                        JobResult::LookAheadFailed(err)
                     }
                 }
             }
             Job::LookAhead { track_ref } => {
+                let source = track_ref.kind();
                 let error = self.look_ahead(track_ref).err()?;
                 logging::info("worker", &format!("look-ahead failed: {error}"));
-                JobResult::LookAheadFailed(error)
+                JobResult::LookAheadFailed { source, error }
             }
             Job::RefreshExpired {
                 generation,
@@ -126,7 +128,7 @@ impl JobRunner {
                     query,
                     tracks,
                 },
-                Err(err) => failed("search failed", err),
+                Err(err) => JobResult::Failed(Failure::Search, err),
             },
             Job::SearchSoundCloudToo {
                 number,
@@ -168,16 +170,16 @@ impl JobRunner {
                         query,
                         tracks,
                     },
-                    Err(err) => failed("search failed", err),
+                    Err(err) => JobResult::Failed(Failure::Search, err),
                 }
             }
             Job::SearchAlbums { query } => match self.catalog.search_ytm_albums(&query, 12) {
                 Ok(albums) => JobResult::AlbumListFound { query, albums },
-                Err(err) => failed("album search failed", err),
+                Err(err) => JobResult::Failed(Failure::Search, err),
             },
             Job::SearchArtists { query } => match self.catalog.search_ytm_artists(&query, 20) {
                 Ok(artists) => JobResult::ArtistListFound { query, artists },
-                Err(err) => failed("artist search failed", err),
+                Err(err) => JobResult::Failed(Failure::Search, err),
             },
             Job::FetchAlbum { browse_id } => self.fetch_album(&browse_id),
             Job::FetchArtist { browse_id } => self.fetch_artist(&browse_id),
@@ -201,7 +203,7 @@ impl JobRunner {
                 JobResult::ArtistMoreFetched {
                     artist_id,
                     section,
-                    more: more.map_err(|err| format!("artist expand failed: {err}")),
+                    more,
                 }
             }
             Job::FetchAlbumForQueue {
@@ -217,7 +219,7 @@ impl JobRunner {
                         shuffle_play,
                     }
                 }
-                Err(err) => failed("album fetch failed", err),
+                Err(err) => JobResult::Failed(Failure::Album, err),
             },
             Job::GoToArtist { name } => self.go_to_artist(&name),
             Job::GoToAlbum { title, artist } => self.go_to_album(&title, artist.as_deref()),
@@ -230,14 +232,14 @@ impl JobRunner {
                     tracks: report.tracks.len(),
                     errors: report.errors.len(),
                 },
-                Err(err) => failed("scan failed", err),
+                Err(err) => JobResult::Failed(Failure::Scan, err),
             },
             Job::ImportPlaylist {
                 path,
                 default_source,
             } => self
                 .import_playlist(&path, default_source)
-                .unwrap_or_else(|err| failed("playlist import failed", err)),
+                .unwrap_or_else(|err| JobResult::Failed(Failure::Import, err)),
         })
     }
 
@@ -262,7 +264,10 @@ impl JobRunner {
         if known || !self.ahead.begin(&track_ref) {
             return Ok(());
         }
-        let result = self.ytdlp.resolve_only_quickly(&track_ref);
+        let result = match track_ref {
+            TrackRef::YouTube(_) => self.ytdlp.resolve_only_quickly(&track_ref),
+            _ => self.ytdlp.resolve_quickly(&track_ref),
+        };
         lock(&self.cache).keep(&track_ref, &result);
         self.ahead.end();
         result.map(drop)
@@ -287,14 +292,14 @@ impl JobRunner {
     fn fetch_album(&self, browse_id: &str) -> JobResult {
         match self.catalog.fetch_ytm_album(browse_id) {
             Ok(album) => JobResult::AlbumFetched(album),
-            Err(err) => JobResult::Error(format!("album fetch failed: {err}")),
+            Err(err) => JobResult::Failed(Failure::Album, err),
         }
     }
 
     fn fetch_artist(&self, browse_id: &str) -> JobResult {
         match self.catalog.fetch_ytm_artist(browse_id) {
             Ok(page) => JobResult::ArtistFetched(Box::new(page)),
-            Err(err) => JobResult::Error(format!("artist fetch failed: {err}")),
+            Err(err) => JobResult::Failed(Failure::Artist, err),
         }
     }
 
@@ -307,7 +312,7 @@ impl JobRunner {
         });
         match (found, failure) {
             (Some(artist), _) => self.fetch_artist(&artist.id),
-            (None, Some(err)) => JobResult::Error(format!("artist search failed: {err}")),
+            (None, Some(err)) => JobResult::Failed(Failure::Artist, err),
             (None, None) => JobResult::NotFound(NotFoundKind::Artist),
         }
     }
@@ -322,7 +327,7 @@ impl JobRunner {
                 Some(album) => self.fetch_album(&album.id),
                 None => JobResult::NotFound(NotFoundKind::Album),
             },
-            Err(err) => JobResult::Error(format!("album search failed: {err}")),
+            Err(err) => JobResult::Failed(Failure::Album, err),
         }
     }
 

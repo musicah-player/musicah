@@ -13,7 +13,7 @@ use super::FAILURE_TOAST_DURATION;
 use super::actions::KeyCtx;
 use super::play_control::{FailureOutcome, MAX_SKIPPED_FAILURES};
 use super::state::AppState;
-use super::worker::Job;
+use super::worker::{Failure, Job};
 
 impl KeyCtx<'_> {
     pub(super) fn start_track(&mut self, state: &mut AppState, mut track: TrackInfo) {
@@ -104,7 +104,13 @@ impl KeyCtx<'_> {
                 state.starting_message = None;
                 state.resume = self.play_ctrl.start_at.take();
                 self.play_ctrl.failures += 1;
-                let (reason, skippable) = failure_reason(&error, source, t);
+                let (mut reason, skippable) = failure_reason(&error, source, t);
+                if matches!(error, Error::Offline(_))
+                    && self.engine.status().state != PlaybackState::Stopped
+                {
+                    // The key would pause the track that is still there.
+                    reason = t.fail_no_connection.into();
+                }
                 let reason = state.keymap.fill(&reason, t);
                 let may_skip = skippable
                     && self.play_ctrl.failures < MAX_SKIPPED_FAILURES.min(state.queue.len());
@@ -137,6 +143,23 @@ pub(super) fn limited_message(source: SourceKind, t: &i18n::Text) -> String {
         _ => "YouTube",
     };
     format!("{name} {}", t.fail_limited)
+}
+
+/// Why something other than playing did not work.
+pub(super) fn failure_message(what: Failure, error: &Error, t: &i18n::Text) -> String {
+    let what = match what {
+        Failure::Search => t.toast_search_failed,
+        Failure::Album => t.toast_album_failed,
+        Failure::Artist => t.toast_artist_failed,
+        Failure::Scan => t.toast_scan_failed,
+        Failure::Import => t.toast_import_failed,
+    };
+    let reason = match error {
+        Error::Offline(_) => t.fail_no_connection.to_string(),
+        Error::Limited(_) => t.fail_too_many.to_string(),
+        other => other.to_string(),
+    };
+    format!("{what}: {reason}")
 }
 
 /// Why a track could not be played, in words the user can act on, and whether
@@ -205,6 +228,16 @@ pub(super) fn attach_stored_gain(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failures_are_told_in_the_language_of_the_interface() {
+        let t = i18n::text(i18n::Language::It);
+        let offline = Error::Offline("youtubei: io: unreachable".into());
+        assert_eq!(
+            failure_message(Failure::Search, &offline, t),
+            "Ricerca non riuscita: nessuna connessione"
+        );
+    }
 
     #[test]
     fn failures_are_explained_and_only_track_problems_skip() {

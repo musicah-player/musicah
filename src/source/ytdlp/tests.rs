@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use super::parse::{extract_expire_timestamp, parse_resolved_json, parse_search_json};
+use super::parse::{extract_expiry, parse_resolved_json, parse_search_json};
 use super::process::classify_failure;
 use super::*;
 use crate::Error;
@@ -399,29 +399,27 @@ fn parses_soundcloud_search_with_missing_fields() {
 #[test]
 fn extracts_expire_timestamp() {
     assert_eq!(
-        extract_expire_timestamp(
+        extract_expiry(
             "https://rr1---sn-abc.googlevideo.com/videoplayback?expire=1797100000&foo=1"
         ),
         Some(1_797_100_000)
     );
     assert_eq!(
-        extract_expire_timestamp(
+        extract_expiry(
             "https://rr1---sn-abc.googlevideo.com/videoplayback?foo=1&expire=1797100000"
         ),
         Some(1_797_100_000)
     );
     assert_eq!(
-        extract_expire_timestamp("https://rr1---sn-abc.googlevideo.com/videoplayback?foo=1"),
+        extract_expiry("https://rr1---sn-abc.googlevideo.com/videoplayback?foo=1"),
         None
     );
     assert_eq!(
-        extract_expire_timestamp(
-            "https://rr1---sn-abc.googlevideo.com/videoplayback?expire=not-a-number"
-        ),
+        extract_expiry("https://rr1---sn-abc.googlevideo.com/videoplayback?expire=not-a-number"),
         None
     );
     assert_eq!(
-        extract_expire_timestamp(
+        extract_expiry(
             "https://rr1---sn-abc.googlevideo.com/videoplayback?expire=999999999999999999999999"
         ),
         None
@@ -700,4 +698,18 @@ echo '{{"id":"aB3-xY_7zQ9","title":"Song","extractor_key":"Youtube","format_id":
     assert_eq!(renewed(200, 2).unwrap(), Some(200));
     let other: crate::Result<_> = renewed(300, 1);
     assert!(other.is_err());
+}
+
+#[test]
+fn a_soundcloud_url_ends_with_its_policy() {
+    let url = |policy: &str| {
+        format!(
+            "https://playback.example/a/playlist.m3u8?expires=1798669534&Policy={policy}&Signature=x"
+        )
+    };
+    let policy = "eyJTdGF0ZW1lbnQiOlt7IlJlc291cmNlIjoiaHR0cHM6Ly9wbGF5YmFjay5leGFtcGxlL2EvcGxheWxpc3QubTN1OD9leHBpcmVzPTE3OTg2Njk1MzQiLCJDb25kaXRpb24iOnsiRGF0ZUxlc3NUaGFuIjp7IkFXUzpFcG9jaFRpbWUiOjE3OTg2NjI0NTR9fX1dfQ__";
+    assert_eq!(extract_expiry(&url(policy)), Some(1_798_662_454));
+    // Without knowing when it ends, it is not used twice.
+    assert_eq!(extract_expiry(&url("e30_")), None);
+    assert_eq!(extract_expiry(&url("not base64!")), None);
 }

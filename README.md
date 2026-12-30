@@ -273,8 +273,8 @@ and to [LRCLIB](https://lrclib.net) for lyrics. There are no other servers.
 <details>
 <summary>What it asks, and when</summary>
 
-To start at once, musicah asks YouTube for the address of a track as soon as you stop on
-it, and for the one you left when you open the program. At times it also reads the last
+To start at once, musicah asks YouTube or SoundCloud for the address of a track as soon as
+you stop on it, and for the one you left when you open the program. At times it also reads the last
 KiB of the track, to check that the address works. While a track plays, the next one in
 the queue is downloaded to memory. YouTube gives every anonymous visitor a number: musicah
 keeps it only while it runs.

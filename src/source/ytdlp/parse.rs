@@ -66,7 +66,7 @@ pub fn parse_resolved_json(json: &str) -> crate::Result<ResolvedTrack> {
     } else {
         selected.get("filesize").and_then(Value::as_u64)
     };
-    let expires_at = extract_expire_timestamp(&url);
+    let expires_at = extract_expiry(&url);
     let stream = HttpStream {
         url,
         headers,
@@ -116,9 +116,39 @@ pub fn parse_search_json(json: &str, source: SourceKind) -> crate::Result<Vec<Tr
     Ok(tracks)
 }
 
-/// Extracts the `expire` query parameter from a stream URL as Unix seconds.
-pub fn extract_expire_timestamp(url: &str) -> Option<u64> {
-    query_param(url, "expire")?.parse::<u64>().ok()
+/// When a stream URL stops working, as Unix seconds. YouTube writes it in
+/// `expire`. SoundCloud signs a policy, which ends long before its `expires`.
+pub fn extract_expiry(url: &str) -> Option<u64> {
+    match query_param(url, "Policy") {
+        Some(policy) => policy_expiry(policy),
+        None => query_param(url, "expire")?.parse().ok(),
+    }
+}
+
+/// The end of a CloudFront policy: JSON in base64, with `-_~` for `+=/`.
+fn policy_expiry(policy: &str) -> Option<u64> {
+    let mut json = Vec::with_capacity(policy.len() * 3 / 4);
+    let (mut bits, mut count) = (0u32, 0);
+    for byte in policy.bytes().take_while(|byte| *byte != b'_') {
+        let value = match byte {
+            b'A'..=b'Z' => byte - b'A',
+            b'a'..=b'z' => byte - b'a' + 26,
+            b'0'..=b'9' => byte - b'0' + 52,
+            b'-' => 62,
+            b'~' => 63,
+            _ => return None,
+        };
+        bits = bits << 6 | u32::from(value);
+        count += 6;
+        if count >= 8 {
+            count -= 8;
+            json.push((bits >> count) as u8);
+        }
+    }
+    let policy: Value = serde_json::from_slice(&json).ok()?;
+    policy
+        .pointer("/Statement/0/Condition/DateLessThan/AWS:EpochTime")?
+        .as_u64()
 }
 
 fn parse_json(json: &str) -> crate::Result<Value> {

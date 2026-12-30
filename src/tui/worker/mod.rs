@@ -33,7 +33,7 @@ use crate::source::StreamRefresh;
 use crate::source::ytdlp::YtDlp;
 use crate::track_details::TrackDetails;
 use crate::tui::state::{ArtistSection, SearchMode};
-use crate::types::{MediaRequest, TrackInfo, TrackRef};
+use crate::types::{MediaRequest, SourceKind, TrackInfo, TrackRef};
 
 use ahead::Ahead;
 use jobs::JobRunner;
@@ -145,7 +145,10 @@ pub enum JobResult {
         error: crate::Error,
     },
     Refreshed(crate::Result<()>),
-    LookAheadFailed(crate::Error),
+    LookAheadFailed {
+        source: SourceKind,
+        error: crate::Error,
+    },
     /// The next queued track, ready to be preloaded by the engine.
     PreResolved {
         request: Box<MediaRequest>,
@@ -172,7 +175,7 @@ pub enum JobResult {
     ArtistMoreFetched {
         artist_id: String,
         section: ArtistSection,
-        more: Result<ArtistMore, String>,
+        more: crate::Result<ArtistMore>,
     },
     AlbumForQueue {
         full: AlbumWithTracks,
@@ -195,7 +198,17 @@ pub enum JobResult {
         tracks: usize,
         skipped: usize,
     },
-    Error(String),
+    Failed(Failure, crate::Error),
+}
+
+/// What could not be done.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Failure {
+    Search,
+    Album,
+    Artist,
+    Scan,
+    Import,
 }
 
 impl JobResult {
@@ -209,7 +222,7 @@ impl JobResult {
                 | JobResult::ArtistListFound { .. }
                 | JobResult::ArtistFetched(_)
                 | JobResult::NotFound(_)
-                | JobResult::Error(_)
+                | JobResult::Failed(..)
                 | JobResult::AlbumForQueue {
                     shuffle_play: true,
                     ..
@@ -350,7 +363,7 @@ impl Worker {
         lock(&self.cache).arriving(track_ref)
     }
 
-    /// Looks up a YouTube track in the background. Only the last one asked for
+    /// Looks up an online track in the background. Only the last one asked for
     /// counts.
     pub fn look_ahead(&self, track_ref: &TrackRef) {
         self.looking_ahead.want(track_ref);
