@@ -1,9 +1,10 @@
 //! Copies of the programs found on this computer, and their versions.
 
 use std::ffi::OsString;
-use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
+use std::time::Duration;
+use std::{fs, io, thread};
 
 use super::YTDLP;
 
@@ -98,16 +99,29 @@ pub(super) fn parse_version_output(text: &str) -> Option<Version> {
 }
 
 pub(super) fn program_version(program: &Path) -> Option<Version> {
-    let output = Command::new(program)
-        .arg("--version")
-        .stdin(Stdio::null())
-        .output()
-        .ok()?;
+    let mut command = Command::new(program);
+    command.arg("--version").stdin(Stdio::null());
+    let output = output_when_free(&mut command).ok()?;
     output
         .status
         .success()
         .then(|| parse_version_output(&String::from_utf8_lossy(&output.stdout)))
         .flatten()
+}
+
+/// Runs a program that may have just been written. Another process that starts
+/// in that moment holds the file for an instant, and Linux refuses to run it:
+/// that does not mean that the program is broken.
+fn output_when_free(command: &mut Command) -> io::Result<Output> {
+    for _ in 0..50 {
+        match command.output() {
+            Err(err) if err.kind() == io::ErrorKind::ExecutableFileBusy => {
+                thread::sleep(Duration::from_millis(20));
+            }
+            result => return result,
+        }
+    }
+    command.output()
 }
 
 /// `ffmpeg version 8.1.3 Copyright …`, or `n8.1`, or the name of a build.

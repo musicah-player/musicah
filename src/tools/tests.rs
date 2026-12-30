@@ -197,6 +197,26 @@ fn altered_downloads_are_never_installed() {
     assert_eq!(program_version(&copies[0].program), Some(latest));
 }
 
+/// While another process starts, it may hold for a moment a file that was just
+/// written: Linux refuses to run it until then.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_program_still_busy_is_tried_again() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = TempDir::new();
+    let program = root.join("program");
+    fs::write(&program, "#!/bin/sh\necho 2026.12.12\n").unwrap();
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    let writing = fs::OpenOptions::new().append(true).open(&program).unwrap();
+    let holder = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(100));
+        drop(writing);
+    });
+    assert_eq!(program_version(&program), Some(version("2026.12.12")));
+    holder.join().unwrap();
+}
+
 #[test]
 fn a_deno_that_does_not_start_is_left_alone_for_a_day() {
     if deno_asset().is_none() || find_in_path("deno").is_some() {
