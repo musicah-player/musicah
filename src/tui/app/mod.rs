@@ -25,6 +25,7 @@ use crate::i18n::{self, Language, Text};
 use crate::keymap::Keymap;
 use crate::library::Library;
 use crate::logging;
+use crate::lyrics::{LyricsLoaded, LyricsLoader};
 use crate::media_controls::{MediaAction, MediaControls, MediaSnapshot};
 use crate::paths::{default_config_path, default_tools_dir, display_dir};
 use crate::queue::RepeatMode;
@@ -40,7 +41,7 @@ use super::play_control::{FailureOutcome, PlayControl};
 use super::playback::{attach_stored_gain, resolve_local_override};
 use super::resume::QueueSaver;
 use super::session::SessionState;
-use super::state::{AppState, Overlay, Pane, PreviewTarget};
+use super::state::{AppState, LyricsText, Overlay, Pane, PreviewTarget};
 use super::ui::{self, CoverProtocols, MeterState};
 use super::worker::{Job, Worker};
 use guess::Guess;
@@ -54,6 +55,7 @@ const POSITION_SAVE_INTERVAL: Duration = Duration::from_secs(30);
 pub(super) struct App {
     // Dropped in this order: who uses the library stops before it closes.
     covers: CoverLoader,
+    lyrics: LyricsLoader,
     media_controls: MediaControls,
     downloader: Downloader,
     worker: Worker,
@@ -126,6 +128,7 @@ impl App {
             state.view_sorts = s.view_sorts;
             state.show_meters = s.show_meters;
             state.compact = s.compact;
+            state.lyrics.beside = s.lyrics;
             if s.compact {
                 state.pane = Pane::Queue;
             }
@@ -140,6 +143,7 @@ impl App {
 
         let mut app = Self {
             covers,
+            lyrics: LyricsLoader::spawn(),
             media_controls,
             downloader,
             worker,
@@ -207,6 +211,9 @@ impl App {
             while let Some(cover) = self.covers.try_recv() {
                 self.on_cover(cover);
             }
+            while let Some(loaded) = self.lyrics.try_recv() {
+                self.on_lyrics(loaded);
+            }
             while let Some(action) = self.media_controls.try_recv() {
                 self.on_media_action(action);
             }
@@ -216,6 +223,7 @@ impl App {
 
             let status = self.publish_status();
             self.sync_preview_cover(&status);
+            self.sync_lyrics(&status);
             if let Err(err) = self.draw(terminal, &status) {
                 logging::error("tui", &format!("draw failed: {err}"));
                 break;
@@ -410,6 +418,52 @@ impl App {
         }
     }
 
+    /// Asks for the lyrics of each track that starts, or only while they are
+    /// open.
+    fn sync_lyrics(&mut self, status: &Status) {
+        let always = self.state.settings.lyrics;
+        if !always && !self.state.lyrics.is_on() {
+            return;
+        }
+        let (track, duration) = match &self.state.starting {
+            Some(track) => (Some(&**track), track.duration),
+            None => (status.track.as_ref(), status.duration),
+        };
+        let duration = duration.or(track.and_then(|track| track.duration));
+        // The right lyrics are found by length: it is known once the track plays.
+        if self.state.starting.is_some() && duration.is_none() {
+            return;
+        }
+        let track = track.cloned();
+        let track_ref = track.as_ref().map(|track| track.track_ref.clone());
+        if track_ref != self.state.lyrics.track {
+            self.state.lyrics.track = track_ref;
+            self.state.lyrics.beside |= always;
+            self.state.lyrics.text = match track {
+                Some(track) => {
+                    self.lyrics.request(track, duration);
+                    LyricsText::Loading
+                }
+                None => LyricsText::None,
+            };
+        }
+    }
+
+    fn on_lyrics(&mut self, loaded: LyricsLoaded) {
+        if self.state.lyrics.track.as_ref() != Some(&loaded.track_ref) {
+            return;
+        }
+        let t = self.text();
+        match loaded.lyrics {
+            Ok(Some(lyrics)) => self.state.lyrics_found(lyrics),
+            Ok(None) => self.state.lyrics_missing(t.lyrics_missing),
+            Err(err) => {
+                logging::warn("lyrics", &err.to_string());
+                self.state.lyrics_unreachable(t.lyrics_failed);
+            }
+        }
+    }
+
     fn draw<W: io::Write>(
         &mut self,
         terminal: &mut Terminal<CrosstermBackend<W>>,
@@ -430,17 +484,24 @@ impl App {
     /// 20 times per second while something moves, 4 when idle or without
     /// meters, to save battery.
     fn poll_timeout(&self, status: &Status) -> Duration {
+        let lyrics = self.state.lyrics.found();
         if (self.state.show_meters
             && !self.state.compact
             && (status.state == PlaybackState::Playing || !self.meters.is_idle()))
             || self.state.starting.is_some()
             || self.state.busy_message().is_some()
             || !self.state.pending_downloads.is_empty()
+            || (lyrics.is_some() && self.state.lyrics.scroll.get().moving)
         {
-            ACTIVE_TICK_RATE
-        } else {
-            IDLE_TICK_RATE
+            return ACTIVE_TICK_RATE;
         }
+        // The next line lights up on time.
+        lyrics
+            .filter(|_| status.state == PlaybackState::Playing)
+            .and_then(|lyrics| lyrics.until_next(ui::lyrics_position(&self.state, status)))
+            .map_or(IDLE_TICK_RATE, |next| {
+                next.clamp(Duration::from_millis(10), IDLE_TICK_RATE)
+            })
     }
 
     /// Waits a moment for a key, and carries it out.
@@ -486,6 +547,7 @@ impl App {
             view_sorts: self.state.view_sorts.clone(),
             show_meters: self.state.show_meters,
             compact: self.state.compact,
+            lyrics: self.state.lyrics.beside,
         };
         self.save_queue(&status);
         tools::stop();

@@ -49,16 +49,18 @@ pub enum Setting {
     Output,
     Loudness,
     Source,
+    Lyrics,
     Meters,
 }
 
 impl Setting {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Language,
         Self::Folder,
         Self::Output,
         Self::Loudness,
         Self::Source,
+        Self::Lyrics,
         Self::Meters,
     ];
 }

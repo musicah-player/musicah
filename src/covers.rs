@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, UNIX_EPOCH};
 
 use image::imageops::FilterType;
 use image::{DynamicImage, GenericImageView};
@@ -19,6 +19,7 @@ use ratatui_image::picker::Picker;
 use ratatui_image::protocol::StatefulProtocol;
 use ureq::Agent;
 
+use crate::disk_cache;
 use crate::hash::fnv1a_64;
 use crate::logging;
 use crate::paths::default_cache_dir;
@@ -96,27 +97,6 @@ impl CoverCache {
         Self { dir }
     }
 
-    /// Deletes the oldest covers beyond `max_bytes`.
-    fn prune(&self, max_bytes: u64) {
-        let mut files: Vec<(SystemTime, u64, PathBuf)> = fs::read_dir(&self.dir)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter_map(|entry| {
-                let metadata = entry.metadata().ok().filter(fs::Metadata::is_file)?;
-                Some((metadata.modified().ok()?, metadata.len(), entry.path()))
-            })
-            .collect();
-        files.sort_by(|a, b| b.cmp(a));
-        let mut total = 0;
-        for (_, size, path) in files {
-            total += size;
-            if total > max_bytes {
-                let _ = fs::remove_file(path);
-            }
-        }
-    }
-
     /// Deterministic cache file path for an arbitrary cover key (URL or path).
     pub fn cache_path(&self, key: &str) -> PathBuf {
         self.dir
@@ -173,16 +153,8 @@ impl CoverCache {
         }
         let bytes = fetch_image_bytes(url)?;
         let img = decode_square(&bytes)?;
-        self.store(&path, &bytes);
+        disk_cache::store(&path, &bytes);
         Ok(img)
-    }
-
-    /// Keeps an image for the next time; without it, it is only loaded again.
-    fn store(&self, path: &Path, bytes: &[u8]) {
-        let tmp = path.with_extension("tmp");
-        let _ = fs::create_dir_all(&self.dir)
-            .and_then(|()| fs::write(&tmp, bytes))
-            .and_then(|()| fs::rename(&tmp, path));
     }
 
     /// Extracts embedded picture art from a local audio file via `lofty`.
@@ -205,7 +177,7 @@ impl CoverCache {
             return Ok(None);
         }
         let img = decode_square(picture)?;
-        self.store(&path, picture);
+        disk_cache::store(&path, picture);
         Ok(Some(img))
     }
 }
@@ -235,7 +207,7 @@ impl Recent {
     }
 }
 
-/// An image saved by [`CoverCache::store`].
+/// An image saved by [`disk_cache::store`].
 fn cached(path: &Path) -> Option<DynamicImage> {
     decode_square(&fs::read(path).ok()?).ok()
 }
@@ -259,7 +231,7 @@ impl CoverLoader {
         let _ = thread::Builder::new()
             .name("musicah-covers".into())
             .spawn(move || {
-                cache.prune(DISK_CACHE_MAX);
+                disk_cache::prune(&cache.dir, DISK_CACHE_MAX);
                 let mut recent = Recent::default();
                 let mut loads = 0u32;
 
@@ -291,7 +263,7 @@ impl CoverLoader {
 
                         loads += 1;
                         if loads.is_multiple_of(PRUNE_EVERY) {
-                            cache.prune(DISK_CACHE_MAX);
+                            disk_cache::prune(&cache.dir, DISK_CACHE_MAX);
                         }
                         let protocol = match img_res {
                             Ok(Some((img, known))) => {
@@ -600,7 +572,7 @@ mod tests {
             file.set_modified(SystemTime::now() - Duration::from_secs(age as u64 * 60))
                 .unwrap();
         }
-        CoverCache::new(dir.to_path_buf()).prune(250);
+        disk_cache::prune(&dir, 250);
         assert!(dir.join("new").exists() && dir.join("middle").exists());
         assert!(!dir.join("old").exists());
     }

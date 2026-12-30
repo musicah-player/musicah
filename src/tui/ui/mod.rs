@@ -6,6 +6,7 @@
 mod cover;
 mod header;
 mod help;
+mod lyrics;
 mod main_list;
 mod meters;
 mod modals;
@@ -18,6 +19,7 @@ mod text;
 mod track_info;
 
 pub use cover::CoverProtocols;
+pub use lyrics::lyrics_position;
 pub use meters::MeterState;
 
 use ratatui::Frame;
@@ -28,10 +30,11 @@ use ratatui::widgets::{Block, Borders, Paragraph};
 
 use crate::engine::Status;
 use crate::i18n::{self, Text};
-use crate::tui::state::{AppState, Overlay, Pane};
+use crate::tui::state::{AppState, LyricsScroll, Overlay, Pane, PanesShown};
 
 use header::{draw_header, draw_hints};
 use help::draw_help;
+use lyrics::draw_full;
 use main_list::draw_center_pane;
 use modals::{
     draw_confirm_delete_modal, draw_input_modal, draw_playlist_picker, draw_search_modal,
@@ -45,6 +48,8 @@ use track_info::{TrackInfoModalView, draw_track_info_modal};
 /// Narrowest windows that fit three and two columns.
 const THREE_COLUMNS_MIN: u16 = 76;
 const TWO_COLUMNS_MIN: u16 = 50;
+/// In shorter windows the lyrics go above the cover, not next to it.
+const FULL_LYRICS_MIN_ROWS: u16 = 16;
 
 /// Draws the entire TUI frame.
 pub fn draw(
@@ -165,7 +170,8 @@ pub fn draw(
 }
 
 /// Three columns when there is room; narrower windows keep the list next to
-/// one side pane (the queue only while focused), or just the focused pane.
+/// one side pane (the queue only while focused, or for the lyrics), or just the
+/// focused pane.
 /// The queue alone always comes with its cover.
 fn draw_body(
     frame: &mut Frame<'_>,
@@ -176,10 +182,26 @@ fn draw_body(
     covers: &mut CoverProtocols,
     t: &Text,
 ) {
-    let queue_alone = state.compact || area.width < TWO_COLUMNS_MIN;
-    if queue_alone && state.pane == Pane::Queue {
+    let panes = match area.width {
+        THREE_COLUMNS_MIN.. => PanesShown::Three,
+        TWO_COLUMNS_MIN.. => PanesShown::Two,
+        _ => PanesShown::One,
+    };
+    state.panes_shown.set(panes);
+    // Lyrics that are not drawn do not move.
+    let scroll = state.lyrics.scroll.get();
+    state.lyrics.scroll.set(LyricsScroll {
+        moving: false,
+        ..scroll
+    });
+    let queue_alone = state.compact || state.lyrics.full || panes == PanesShown::One;
+    let queue_beside =
+        state.pane == Pane::Queue || state.pane == Pane::Main && state.lyrics_replace_queue();
+    if state.lyrics.full && panes == PanesShown::Three && area.height >= FULL_LYRICS_MIN_ROWS {
+        draw_full(frame, area, state, (status, meters), covers, t);
+    } else if queue_alone && state.pane == Pane::Queue {
         draw_compact(frame, area, state, status, covers, t);
-    } else if area.width >= THREE_COLUMNS_MIN {
+    } else if panes == PanesShown::Three {
         let [library, rule, center, other_rule, right] = Layout::horizontal([
             // Wide enough for the longest section name.
             Constraint::Length((area.width / 5).max(18)),
@@ -193,8 +215,8 @@ fn draw_body(
         draw_vrule(frame, rule);
         draw_center_pane(frame, center, state, status, meters, t);
         draw_vrule(frame, other_rule);
-        draw_right_column(frame, right, state, covers, t);
-    } else if area.width >= TWO_COLUMNS_MIN && state.pane == Pane::Queue {
+        draw_right_column(frame, right, state, status, covers, t);
+    } else if panes == PanesShown::Two && queue_beside {
         let [center, rule, queue] = Layout::horizontal([
             Constraint::Min(20),
             Constraint::Length(1),
@@ -203,8 +225,8 @@ fn draw_body(
         .areas(area);
         draw_center_pane(frame, center, state, status, meters, t);
         draw_vrule(frame, rule);
-        draw_right_column(frame, queue, state, covers, t);
-    } else if area.width >= TWO_COLUMNS_MIN {
+        draw_right_column(frame, queue, state, status, covers, t);
+    } else if panes == PanesShown::Two {
         let [library, rule, center] = Layout::horizontal([
             Constraint::Length(20),
             Constraint::Length(1),

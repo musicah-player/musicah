@@ -57,6 +57,9 @@ pub struct Config {
     /// Keep a current yt-dlp (and Deno, if missing) in the data directory
     /// (default: `true`). `false` uses only what the system provides.
     pub update_tools: bool,
+    /// Look for the lyrics of each track that starts, and show them (default:
+    /// `true`).
+    pub lyrics: bool,
     /// Name of the logo to show (see [`crate::logo`]); an unknown one means the
     /// default.
     pub logo: String,
@@ -77,6 +80,7 @@ impl Default for Config {
             download_parallel: DEFAULT_DOWNLOAD_PARALLEL,
             stream_resolve_attempts: DEFAULT_STREAM_RESOLVE_ATTEMPTS,
             update_tools: true,
+            lyrics: true,
             logo: crate::logo::DEFAULT.to_owned(),
             keys: BTreeMap::new(),
         }
@@ -227,6 +231,7 @@ mod tests {
             download_parallel = 6
             stream_resolve_attempts = 7
             update_tools = false
+            lyrics = false
             logo = "soft"
             [normalization]
             enabled = false
@@ -253,6 +258,7 @@ mod tests {
                 download_parallel: 6,
                 stream_resolve_attempts: 7,
                 update_tools: false,
+                lyrics: false,
                 logo: "soft".to_owned(),
                 keys: BTreeMap::from([
                     ("next".to_owned(), KeyNames::One(".".to_owned())),

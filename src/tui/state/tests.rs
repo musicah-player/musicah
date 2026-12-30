@@ -671,3 +671,40 @@ fn online_results_are_sorted_by_everyones_plays() {
     let titles: Vec<&str> = tracks.iter().map(|track| track.title.as_str()).collect();
     assert_eq!(titles, ["b", "c", "a"]);
 }
+
+#[test]
+fn a_queue_hidden_by_lyrics_is_known() {
+    let mut state = AppState::new(SearchSource::YouTubeMusic, Language::En);
+    let lyrics = crate::lyrics::Lyrics::parse("[00:01.00] line", None).unwrap();
+    state.lyrics_found(std::sync::Arc::new(lyrics));
+    state.toggle_lyrics();
+    assert!(state.lyrics_replace_queue() && !state.queue_hidden());
+    state.pane = Pane::Queue;
+    assert!(
+        !state.lyrics_replace_queue(),
+        "next to other panes it is seen"
+    );
+    state.lyrics.over_queue = true;
+    assert!(state.queue_hidden(), "after playing a track from it");
+    assert!(state.uncover_queue() && !state.queue_hidden());
+    state.toggle_compact();
+    assert!(state.queue_hidden());
+    assert!(!state.uncover_queue(), "there is no other place");
+    state.lyrics_missing("none");
+    assert!(state.toast_is_alert && !state.queue_hidden());
+    state.set_toast("another message");
+    assert!(!state.toast_is_alert);
+}
+
+#[test]
+fn unreachable_lyrics_are_reported_once() {
+    let mut state = AppState::new(SearchSource::YouTubeMusic, Language::En);
+    state.lyrics_unreachable("offline");
+    assert_eq!(state.toast.take().as_deref(), Some("offline"));
+    state.lyrics_unreachable("offline");
+    assert_eq!(state.toast, None);
+    // Who asks for them gets an answer.
+    assert!(state.toggle_lyrics());
+    state.lyrics_unreachable("offline");
+    assert!(state.toast.is_some());
+}

@@ -249,6 +249,7 @@ fn setting_name(setting: Setting, t: &Text) -> &'static str {
         Setting::Output => t.set_output,
         Setting::Loudness => t.set_loudness,
         Setting::Source => t.set_source,
+        Setting::Lyrics => t.set_lyrics,
         Setting::Meters => t.set_meters,
     }
 }
@@ -275,6 +276,7 @@ fn setting_value(
             SearchSource::SoundCloud => "SoundCloud",
         }
         .to_owned(),
+        Setting::Lyrics => on_off(state.settings.lyrics),
         Setting::Meters => on_off(state.show_meters),
     };
     let value = Span::styled(truncate_chars(&value, room), bold(ACCENT));
@@ -317,11 +319,12 @@ fn note_text(state: &AppState, window: &HelpWindow, t: &Text) -> (String, Style)
                 Setting::Output => t.set_output_note,
                 Setting::Loudness => t.set_loudness_note,
                 Setting::Source => t.set_source_note,
+                Setting::Lyrics => t.set_lyrics_note,
                 Setting::Meters => t.set_meters_note,
             };
             quiet(match window.setting() {
                 Setting::Folder | Setting::Output => format!("{note} {}", t.set_next_start),
-                _ => note.into(),
+                _ => state.keymap.fill(note, t),
             })
         }
     }

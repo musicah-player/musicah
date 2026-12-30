@@ -13,7 +13,7 @@ use crate::queue::RepeatMode;
 use crate::tui::state::{AppState, NavItem, Pane, TrackListKind};
 
 use super::rows::DOWNLOADED_SYMBOL;
-use super::style::{ACCENT, MUTED, NOTICE, PLAYING, bold};
+use super::style::{ACCENT, ALERT, MUTED, NOTICE, PLAYING, bold};
 use super::text::{text_width, truncate_chars};
 
 /// Narrowest window whose header also shows the audio format.
@@ -95,6 +95,28 @@ fn contextual_hints(state: &AppState, t: &Text) -> Vec<Hint> {
                 hint(Action::Back, t.hint_back);
             }
             hint(Action::Search, t.hint_search);
+            let queue_back = state.lyrics_replace_queue();
+            hint(
+                Action::Lyrics,
+                if queue_back {
+                    t.hint_show_queue
+                } else {
+                    t.hint_lyrics
+                },
+            );
+        }
+        Pane::Queue if state.lyrics.full => {
+            hint(Action::PlayPause, t.hint_pause);
+            hint(Action::Next, t.hint_next);
+            hint(Action::FullLyrics, t.hint_close);
+        }
+        Pane::Queue if state.queue_hidden() => {
+            if state.compact {
+                hint(Action::Compact, t.hint_everything);
+            }
+            hint(Action::Lyrics, t.hint_show_queue);
+            hint(Action::PlayPause, t.hint_pause);
+            hint(Action::Next, t.hint_next);
         }
         Pane::Queue => {
             if state.compact {
@@ -173,7 +195,12 @@ pub(super) fn draw_header(
         );
     }
     if let Some(toast) = &state.toast {
-        push(format!("   {toast}"), bold(NOTICE));
+        let style = if state.toast_is_alert {
+            Style::default().fg(ALERT)
+        } else {
+            bold(NOTICE)
+        };
+        push(format!("   {toast}"), style);
     }
 
     let [left, volume] = Layout::horizontal([

@@ -15,6 +15,7 @@ use crate::tui::state::{AppState, Pane};
 use crate::types::format_duration;
 
 use super::cover::{CoverProtocols, draw_cover, draw_preview_cover, square_rows_for_cols};
+use super::lyrics::draw_lyrics_pane;
 use super::main_list::draw_empty_message;
 use super::now_playing::draw_now_playing;
 use super::rows::{draw_rows, selection_prefix};
@@ -24,7 +25,9 @@ use super::{draw_hrule, draw_section_header};
 
 const COMPACT_MAX_WIDTH: u16 = 60;
 const MIN_QUEUE_ROWS: u16 = 6;
-const PLAYING_ROWS: u16 = 3;
+/// Heading, the line being sung and the next ones.
+const MIN_LYRICS_ROWS: u16 = 9;
+pub(super) const PLAYING_ROWS: u16 = 3;
 
 /// Draws the right column: borderless Up Next queue on top, hairline divider,
 /// and a dynamically scaled 1:1 square cover preview + centered caption below.
@@ -32,12 +35,13 @@ pub(super) fn draw_right_column(
     frame: &mut Frame<'_>,
     area: Rect,
     state: &AppState,
+    status: &Status,
     covers: &mut CoverProtocols,
     t: &Text,
 ) {
     let show_preview = area.height >= 12 && area.width >= 10;
     if !show_preview {
-        draw_queue_pane(frame, area, state, t);
+        draw_queue_or_lyrics(frame, area, state, status, t);
         return;
     }
 
@@ -58,9 +62,23 @@ pub(super) fn draw_right_column(
     ])
     .areas(area);
 
-    draw_queue_pane(frame, queue, state, t);
+    draw_queue_or_lyrics(frame, queue, state, status, t);
     draw_hrule(frame, divider);
     draw_preview_cover(frame, preview, covers, state.modal_open());
+}
+
+fn draw_queue_or_lyrics(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    state: &AppState,
+    status: &Status,
+    t: &Text,
+) {
+    if state.lyrics_replace_queue() {
+        draw_lyrics_pane(frame, area, state, status, t);
+    } else {
+        draw_queue_pane(frame, area, state, t);
+    }
 }
 
 /// Only queue, cover and what is playing, for a small window kept in a corner.
@@ -77,9 +95,12 @@ pub(super) fn draw_compact(
     let x = area.x + (area.width - width) / 2;
     let area = Rect::new(x, area.y, width, area.height);
 
-    let room = area
-        .height
-        .saturating_sub(MIN_QUEUE_ROWS + 1 + PLAYING_ROWS);
+    let min_rows = if state.queue_hidden() {
+        MIN_LYRICS_ROWS
+    } else {
+        MIN_QUEUE_ROWS
+    };
+    let room = area.height.saturating_sub(min_rows + 1 + PLAYING_ROWS);
     let cover_rows = square_rows_for_cols(width.saturating_sub(2), covers.font_size).min(room);
     // Smaller than this it would be a stain.
     let cover_rows = if cover_rows < 4 { 0 } else { cover_rows };
@@ -90,13 +111,13 @@ pub(super) fn draw_compact(
         Constraint::Length(PLAYING_ROWS),
     ])
     .areas(area);
-    draw_queue_pane(frame, queue, state, t);
+    draw_queue_or_lyrics(frame, queue, state, status, t);
     draw_hrule(frame, divider);
     draw_cover(frame, cover, covers, state.modal_open());
     draw_now_playing(frame, playing, state, status, t);
 }
 
-fn draw_queue_pane(frame: &mut Frame<'_>, area: Rect, state: &AppState, t: &Text) {
+pub(super) fn draw_queue_pane(frame: &mut Frame<'_>, area: Rect, state: &AppState, t: &Text) {
     let active = state.pane == Pane::Queue;
     let current_idx = state.queue.current_index();
 

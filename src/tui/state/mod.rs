@@ -4,6 +4,7 @@
 
 mod activity;
 mod help;
+mod lyrics;
 mod navigation;
 mod overlay;
 mod search;
@@ -13,6 +14,7 @@ mod view;
 
 pub use activity::ActivityKind;
 pub use help::{HelpMode, HelpTab, HelpWindow, KeyRefused, Setting};
+pub use lyrics::{LyricsScroll, LyricsState, LyricsText, PanesShown};
 pub use overlay::Overlay;
 pub use search::SearchMode;
 pub use selection::PreviewTarget;
@@ -126,6 +128,8 @@ pub struct AppState {
     pub show_meters: bool,
     /// Only queue and cover, as long as the queue is the focused pane.
     pub compact: bool,
+    pub lyrics: LyricsState,
+    pub panes_shown: Cell<PanesShown>,
     pub keymap: Keymap,
     /// The settings as they are now, also those good from the next start.
     pub settings: Config,
@@ -156,6 +160,8 @@ pub struct AppState {
     /// What is going on with `starting`.
     pub starting_message: Option<String>,
     pub toast: Option<String>,
+    /// It says that something is missing, in red.
+    pub toast_is_alert: bool,
     toast_until: Option<Instant>,
     pub should_quit: bool,
 }
@@ -181,6 +187,8 @@ impl AppState {
             resume: None,
             show_meters: true,
             compact: false,
+            lyrics: LyricsState::default(),
+            panes_shown: Cell::default(),
             keymap: Keymap::default(),
             settings: Config::default(),
             outputs: Vec::new(),
@@ -201,6 +209,7 @@ impl AppState {
             starting_message: None,
             starting: None,
             toast: None,
+            toast_is_alert: false,
             toast_until: None,
             should_quit: false,
         };
@@ -239,6 +248,7 @@ impl AppState {
 
     pub fn set_toast_for(&mut self, message: impl Into<String>, duration: Duration) {
         self.toast = Some(message.into());
+        self.toast_is_alert = false;
         self.toast_until = Some(Instant::now() + duration);
     }
 

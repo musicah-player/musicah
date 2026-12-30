@@ -14,6 +14,9 @@ pub(super) const PLAYING: Color = Color::Green;
 /// Messages, and a track that is starting.
 pub(super) const NOTICE: Color = Color::Yellow;
 
+/// Something that is missing.
+pub(super) const ALERT: Color = Color::Red;
+
 pub(super) fn bold(color: Color) -> Style {
     Style::default().fg(color).add_modifier(Modifier::BOLD)
 }

@@ -41,6 +41,7 @@ On Windows, set `APPDATA` and `LOCALAPPDATA`.
 | Folder in `src` | What is in it |
 |---|---|
 | `keymap` | The commands and their keys |
+| `lyrics` | Finds the lyrics and their times |
 | `tui/keys` | From a key to what it does |
 | `tui/actions` | What the keys do |
 | `tui/ui` | How the screen is drawn. The colors are in `style.rs` |

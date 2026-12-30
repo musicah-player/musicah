@@ -8,7 +8,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use crate::keymap::{Action, Key};
 use crate::library::Library;
 use crate::queue::RepeatMode;
-use crate::tui::state::{AppState, Overlay, Pane};
+use crate::tui::state::{AppState, LyricsText, Overlay, Pane};
 
 use super::actions::{
     KeyCtx, activate_selection, change_sort, clear_queue, download_selected, enqueue_selected,
@@ -33,12 +33,23 @@ pub(super) fn handle_key(key: KeyEvent, state: &mut AppState, ctx: &mut KeyCtx<'
     }
     // Elsewhere there would be nothing left to see.
     state.compact &= state.pane == Pane::Queue;
+    state.lyrics.full &= state.pane == Pane::Queue;
 }
 
 /// `key` tells apart the keys of the actions that have one for each choice.
 fn perform(action: Action, key: KeyCode, state: &mut AppState, ctx: &mut KeyCtx<'_>) {
     let engine = ctx.engine;
     let library = ctx.library;
+    if state.queue_hidden() {
+        // The only track in sight is the one that is playing.
+        state.queue_selected = state.queue.current_index().unwrap_or(0);
+        // The first key brings the queue back. Only moving is safe on the way.
+        if uses_queue(action) && !(state.uncover_queue() && moves_selection(action)) {
+            return;
+        }
+    } else if uses_queue(action) {
+        state.lyrics.over_queue = false;
+    }
     match action {
         Action::PlayPause => ctx.toggle_play(state),
         Action::Next => ctx.play_next(state),
@@ -52,7 +63,10 @@ fn perform(action: Action, key: KeyCode, state: &mut AppState, ctx: &mut KeyCtx<
         Action::Repeat => cycle_repeat(state),
         Action::Shuffle => toggle_shuffle(state),
 
-        Action::Open => activate_selection(state, ctx),
+        Action::Open => {
+            activate_selection(state, ctx);
+            state.lyrics.over_queue = state.pane == Pane::Queue && state.settings.lyrics;
+        }
         Action::Enqueue | Action::PlayNext if state.pane == Pane::Main => {
             enqueue_selected(state, ctx, action == Action::PlayNext);
         }
@@ -70,6 +84,7 @@ fn perform(action: Action, key: KeyCode, state: &mut AppState, ctx: &mut KeyCtx<
         Action::DownloadedOnly => toggle_offline_only(state),
         Action::Sort => change_sort(state, AppState::cycle_sort),
         Action::InvertSort => change_sort(state, AppState::invert_sort),
+        Action::Back if state.lyrics.full => state.close_full_lyrics(),
         Action::Back => go_back_or_clear_filter(state, library),
 
         Action::Remove => match state.pane {
@@ -98,6 +113,7 @@ fn perform(action: Action, key: KeyCode, state: &mut AppState, ctx: &mut KeyCtx<
 
         Action::Search => open_search(state, ctx),
         Action::SwitchPane => {
+            state.lyrics.over_queue = false;
             state.pane = match key {
                 KeyCode::Char('1') => Pane::Library,
                 KeyCode::Char('2') => Pane::Main,
@@ -122,6 +138,8 @@ fn perform(action: Action, key: KeyCode, state: &mut AppState, ctx: &mut KeyCtx<
         Action::Bottom => state.jump_bottom(),
 
         Action::Compact => state.toggle_compact(),
+        Action::Lyrics => toggle_lyrics(state, ctx),
+        Action::FullLyrics => state.toggle_full_lyrics(),
         Action::Meters => {
             state.show_meters = !state.show_meters;
             let t = state.text();
@@ -131,6 +149,41 @@ fn perform(action: Action, key: KeyCode, state: &mut AppState, ctx: &mut KeyCtx<
         Action::Language => switch_language(state, ctx),
         Action::Help => state.open_help(),
         Action::Quit => state.should_quit = true,
+    }
+}
+
+/// Not to be done on a queue that cannot be seen.
+fn uses_queue(action: Action) -> bool {
+    matches!(
+        action,
+        Action::Open
+            | Action::Remove
+            | Action::MoveDown
+            | Action::MoveUp
+            | Action::SaveQueue
+            | Action::ClearQueue
+    ) || moves_selection(action)
+}
+
+fn moves_selection(action: Action) -> bool {
+    matches!(
+        action,
+        Action::Down
+            | Action::Up
+            | Action::PageDown
+            | Action::PageUp
+            | Action::Top
+            | Action::Bottom
+    )
+}
+
+fn toggle_lyrics(state: &mut AppState, ctx: &KeyCtx<'_>) {
+    let playing = ctx.engine.status().track.is_some() || state.starting.is_some();
+    let was_missing = state.lyrics.text == LyricsText::Missing;
+    let on = state.toggle_lyrics();
+    // Otherwise nothing would seem to happen.
+    if !playing && state.resume.is_none() || was_missing && !on {
+        announce(state, state.text().toast_lyrics, on);
     }
 }
 

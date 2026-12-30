@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::time::Duration;
 
 use ratatui::Terminal;
@@ -14,6 +15,7 @@ use crate::i18n;
 use crate::i18n::Language;
 use crate::keymap::{Action, Key};
 use crate::library::AlbumInfo;
+use crate::lyrics::Lyrics;
 use crate::track_details::TrackDetails;
 use crate::tui::state::{
     AppState, HelpTab, HelpWindow, MainView, Overlay, Pane, SearchMode, TrackListKind, TrackRow,
@@ -342,6 +344,71 @@ fn compact_shows_queue_and_track_alone_at_any_size() {
         assert!(!screen.contains(t.pane_library), "{screen}");
     }
     state.toggle_compact();
+    assert!(rendered(&state, 130, 38).contains(t.pane_library));
+}
+
+fn state_with_lyrics() -> AppState {
+    let mut state = AppState::new(SearchSource::YouTubeMusic, Language::En);
+    state.queue.push(sample_status().track.unwrap());
+    state.pane = Pane::Main;
+    let lyrics = "[01:20.00] The rain draws a map\n[01:28.00] Last tram, take us where\n\
+                  [01:35.00] the night ends on the sea\n[04:00.00] Far away";
+    let lyrics = Lyrics::parse(lyrics, None).unwrap();
+    state.lyrics_found(Arc::new(lyrics));
+    state
+}
+
+#[test]
+fn lyrics_take_the_place_of_the_queue() {
+    let mut state = state_with_lyrics();
+    let t = i18n::text(Language::En);
+    let sung = "Last tram, take us where";
+    assert!(!rendered(&state, 130, 38).contains(sung), "only if asked");
+    for (width, height) in [(130, 38), (60, 30), (40, 30)] {
+        rendered(&state, width, height);
+        assert!(state.toggle_lyrics());
+        let screen = rendered(&state, width, height);
+        assert!(
+            screen.contains(t.pane_lyrics) && screen.contains(sung),
+            "{screen}"
+        );
+        assert!(!screen.contains(t.pane_queue), "{screen}");
+        assert!(!state.toggle_lyrics());
+        assert!(!rendered(&state, width, height).contains(sung));
+    }
+
+    // Focused, the queue comes back; `t` shows the lyrics again.
+    rendered(&state, 130, 38);
+    state.pane = Pane::Main;
+    state.toggle_lyrics();
+    state.pane = Pane::Queue;
+    assert!(rendered(&state, 130, 38).contains(t.pane_queue));
+    assert!(state.toggle_lyrics());
+    assert!(rendered(&state, 130, 38).contains(sung));
+
+    state.lyrics_missing(t.lyrics_missing);
+    let screen = rendered(&state, 130, 38);
+    assert!(screen.contains(t.lyrics_missing), "{screen}");
+    assert!(screen.contains(t.pane_queue), "{screen}");
+}
+
+#[test]
+fn full_lyrics_fill_any_window_and_close() {
+    let mut state = state_with_lyrics();
+    let t = i18n::text(Language::En);
+    state.toggle_full_lyrics();
+    for (width, height) in [(130, 38), (76, 20), (76, 14), (40, 30), (24, 10)] {
+        let screen = rendered(&state, width, height);
+        assert!(screen.contains("Last tram"), "{screen}");
+        assert!(screen.contains("●"), "progress\n{screen}");
+        assert!(!screen.contains(t.pane_library), "{screen}");
+    }
+    assert!(rendered(&state, 130, 38).contains("T close"));
+    assert!(rendered(&state, 130, 38).contains("LUFS"));
+    state.lyrics_missing(t.lyrics_missing);
+    assert!(rendered(&state, 130, 38).contains(t.pane_queue));
+    state.toggle_full_lyrics();
+    assert_eq!(state.pane, Pane::Main);
     assert!(rendered(&state, 130, 38).contains(t.pane_library));
 }
 

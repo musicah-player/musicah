@@ -99,6 +99,14 @@ pub(in crate::tui) fn change_setting(
                 );
             });
         }
+        Setting::Lyrics => {
+            let enabled = !state.settings.lyrics;
+            state.settings.lyrics = enabled;
+            state.lyrics.beside = enabled;
+            save(state, path, |document| {
+                set(document, None, "lyrics", Some(enabled.into()));
+            });
+        }
         Setting::Source => {
             let sources = [
                 (SearchSource::YouTubeMusic, "youtube_music"),

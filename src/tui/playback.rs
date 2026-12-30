@@ -19,6 +19,8 @@ impl KeyCtx<'_> {
     pub(super) fn start_track(&mut self, state: &mut AppState, mut track: TrackInfo) {
         let t = i18n::text(state.language);
         state.resume = None;
+        // Also for the track that was already playing, its lyrics are shown again.
+        state.lyrics.track = None;
         let local_override = resolve_local_override(self.library, state, &track.track_ref);
         attach_stored_gain(self.library, &mut track, local_override.as_deref());
         state.starting_message = Some(format!("{}: {}…", t.busy_loading, track.title));

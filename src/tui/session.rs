@@ -27,6 +27,8 @@ pub struct SessionState {
     pub show_meters: bool,
     /// Only queue and cover.
     pub compact: bool,
+    /// Lyrics in the place of the queue.
+    pub lyrics: bool,
 }
 
 impl SessionState {
@@ -55,6 +57,7 @@ impl SessionState {
             view_sorts: file.view_sorts,
             show_meters: file.show_meters,
             compact: file.compact,
+            lyrics: file.lyrics,
         })
     }
 
@@ -90,6 +93,7 @@ impl SessionState {
                 .collect(),
             show_meters: self.show_meters,
             compact: self.compact,
+            lyrics: self.lyrics,
         };
         let body = toml::to_string(&file).map_err(toml_error)?;
         std::fs::write(path, body)?;
@@ -113,6 +117,8 @@ struct SessionFile {
     show_meters: bool,
     #[serde(default)]
     compact: bool,
+    #[serde(default)]
+    lyrics: bool,
     #[serde(default)]
     view_sorts: HashMap<String, SortSpec>,
 }
@@ -147,6 +153,7 @@ mod tests {
             )]),
             show_meters: false,
             compact: true,
+            lyrics: true,
         };
         state.save(&path).unwrap();
         assert_eq!(SessionState::load(&path), Some(state));

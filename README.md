@@ -83,6 +83,7 @@ On Windows:
 - Artist pages, full albums, favorites, playlists and listening history
 - A queue with undo, that you find again the next time
 - Downloads for listening offline, in the original format
+- Lyrics that follow the song
 
 <details>
 <summary>See the library, the queue and the playlists</summary>
@@ -152,6 +153,8 @@ Type `musicah`. The last row always shows the keys that matter where you are, an
 | `m` | Add to a playlist |
 | `R` | Read the music in your folder |
 | `0` | Show only queue and cover, for a small window in a corner of the screen |
+| `t` | From the lyrics to the queue, and back. Lyrics come by themselves when a track starts |
+| `T` | Lyrics and a large cover on the whole window |
 | `F1` | All the commands. `Enter` on one of them gives it the key you like |
 | `q` | Quit: next time you find the queue where you left it |
 
@@ -181,6 +184,7 @@ volume = 0.85
 | `download_parallel` | `4` | Downloads at the same time, from `1` to `8` |
 | `stream_resolve_attempts` | `5` | Attempts to open an online track, from `1` to `10` |
 | `update_tools` | `true` | Keep yt-dlp and Deno current. `false` uses only those of your system |
+| `lyrics` | `true` | Look for the lyrics of each track that starts, and show them |
 | `logo` | `"sources"` | Logo of `musicah --info`: `square`, `soft`, `rise`, `shadow`, `double`, `letter`, `sources`, `levels`, `beam`, `slope`, `rails`, `arch`, `relief` or `tall` |
 
 The volume of the tracks is evened out by these, in their own section:
@@ -209,8 +213,8 @@ Commands: `play_pause`, `next`, `previous`, `forward`, `rewind`, `forward_more`,
 `shuffle_list`, `save_album`, `filter`, `downloaded_only`, `sort`, `invert_sort`,
 `back`, `remove`, `move_down`, `move_up`, `save_queue`, `clear_queue`, `undo`,
 `new_playlist`, `rename_playlist`, `import_playlist`, `search`, `down`, `up`,
-`page_down`, `page_up`, `top`, `bottom`, `compact`, `meters`, `rescan`, `language`,
-`help`, `quit`.
+`page_down`, `page_up`, `top`, `bottom`, `compact`, `lyrics`, `full_lyrics`, `meters`,
+`rescan`, `language`, `help`, `quit`.
 
 </details>
 
@@ -221,7 +225,7 @@ Commands: `play_pause`, `next`, `previous`, `forward`, `rewind`, `forward_more`,
 |---|---|---|
 | Library and playlists | `~/.local/share/musicah` | `%LOCALAPPDATA%\musicah\data` |
 | Queue and log | `~/.local/state/musicah` | `%LOCALAPPDATA%\musicah\state` |
-| Covers | `~/.cache/musicah` | `%LOCALAPPDATA%\musicah\cache` |
+| Covers and lyrics | `~/.cache/musicah` | `%LOCALAPPDATA%\musicah\cache` |
 
 </details>
 
@@ -230,15 +234,15 @@ Commands: `play_pause`, `next`, `previous`, `forward`, `rewind`, `forward_more`,
 - **More ways to make it yours**: themes, more languages, and plugins later on
 - **More sources**, such as Spotify and Apple Music, starting from your playlists. Their
   music is protected, so how far it can go depends on what they allow
-- Lyrics, and media keys on Windows
+- Media keys on Windows
 
 No dates, since this is made in spare time. If one of these matters to you, or
 something is missing, [say it in an issue](https://github.com/musicah-player/musicah/issues).
 
 ## Online music
 
-musicah talks directly to YouTube, YouTube Music and SoundCloud, and to GitHub for
-updates. There are no other servers.
+musicah talks directly to YouTube, YouTube Music and SoundCloud, to GitHub for updates,
+and to [LRCLIB](https://lrclib.net) for lyrics. There are no other servers.
 
 <details>
 <summary>What it asks, and when</summary>
@@ -248,6 +252,11 @@ it, and for the one you left when you open the program. At times it also reads t
 KiB of the track, to check that the address works. While a track plays, the next one in
 the queue is downloaded to memory. YouTube gives every anonymous visitor a number: musicah
 keeps it only while it runs.
+
+When a track starts, musicah asks LRCLIB, a free collection made by its users, for the
+lyrics. LRCLIB gets the title, artist, album and length of the track, also for your own
+files. What it finds stays on your computer, and is not asked again. To ask only when you
+open the lyrics, turn them off in the settings (`F1`, then `Tab`).
 
 </details>
 

@@ -115,6 +115,8 @@ actions! {
     Bottom "bottom" Navigation [ch('G')] []
 
     Compact "compact" General [ch('0')] []
+    Lyrics "lyrics" General [ch('t')] []
+    FullLyrics "full_lyrics" General [ch('T')] []
     Meters "meters" General [ch('M')] []
     Rescan "rescan" General [ch('R')] []
     Language "language" General [ch('L')] []

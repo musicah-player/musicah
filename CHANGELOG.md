@@ -5,7 +5,11 @@
 - `F1` opens a menu with every command and its key. `Enter` on a command gives it the key
   you press next: handy on small keyboards
 - The same menu has the settings: language, music folder, audio output, even volume, where to
-  search first, level meters
+  search first, lyrics, level meters
+- Lyrics, in the place of the queue as soon as a track starts. They follow the song line by
+  line, and come from [LRCLIB](https://lrclib.net). `t` goes back to the queue, `T` shows them
+  on the whole window with a large cover, and the settings can turn them off. When a song
+  has none, a message says so and the queue stays
 - `0` shows only the queue, the cover and what is playing, for a small window
 - Narrow windows show the cover under the queue
 - The installer for Windows waits for the antivirus to finish with the new file, instead of
