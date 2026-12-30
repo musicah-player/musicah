@@ -37,6 +37,7 @@ jobs:
     name: Try on ${{ matrix.system }}
     needs: build
     strategy:
+      fail-fast: false
       matrix:
         include:
           - { system: Linux, runner: ubuntu-24.04, file: musicah-formats-linux-x86_64, name: musicah-formats }
@@ -66,9 +67,12 @@ jobs:
           path: dist
       - name: Play the rarer formats
         run: |
-          # Next to the program that asks for it, as the installer does.
-          mkdir -p target/debug/deps
-          cp "dist/${{ matrix.file }}" "target/debug/deps/${{ matrix.name }}"
-          chmod +x "target/debug/deps/${{ matrix.name }}"
-          "target/debug/deps/${{ matrix.name }}" -version
+          # Next to the program that asks for it, as the installer does. Only
+          # cargo knows where that is.
+          test=$(cargo test --locked --test formats --no-run --message-format=json |
+            jq -r 'select(.target.name == "formats") | .executable // empty' | tr -d '\r')
+          program="$(dirname "${test//\\//}")/${{ matrix.name }}"
+          cp "dist/${{ matrix.file }}" "$program"
+          chmod +x "$program"
+          "$program" -version
           MUSICAH_TEST_OWN_FORMATS=1 cargo test --locked --test formats
