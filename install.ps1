@@ -59,6 +59,7 @@ $Text = @{
   ErrorCheck = 'The downloaded file does not match its SHA-256: nothing was installed.'
   ErrorRun = 'The program does not start on this system.'
   ErrorBusy = 'musicah is open: close it and try again.'
+  ErrorLocked = 'Another program, maybe the antivirus, is still using the new file. Wait a minute and run the command again.'
 }
 if ((Get-UICulture).TwoLetterISOLanguageName -eq 'it') {
   $Text = @{
@@ -77,6 +78,7 @@ if ((Get-UICulture).TwoLetterISOLanguageName -eq 'it') {
     ErrorCheck = 'Il file scaricato non corrisponde al suo SHA-256: non installo nulla.'
     ErrorRun = 'Su questo sistema il programma non parte.'
     ErrorBusy = 'musicah e'' aperto: chiudilo e riprova.'
+    ErrorLocked = 'Un altro programma, forse l''antivirus, sta ancora usando il file nuovo. Aspetta un minuto e rilancia il comando.'
   }
 }
 
@@ -134,6 +136,15 @@ function Show-Logo {
   }
   Write-Host '  musicah'
   Write-Host "  $($Text.Tagline)`n" -ForegroundColor DarkGray
+}
+
+# An antivirus may hold for a few seconds a program that was just downloaded or
+# started: whatever fails is tried again for about ten.
+function Wait-Unlocked([scriptblock]$work, [string]$failure) {
+  for ($attempt = 1; ; $attempt++) {
+    try { return & $work } catch { if ($attempt -ge 20) { throw $failure } }
+    Start-Sleep -Milliseconds 500
+  }
 }
 
 function Get-Version($program) {
@@ -194,7 +205,8 @@ function Install-Musicah {
     Write-Done "$($Text.Download) ($([math]::Round((Get-Item -LiteralPath $new).Length / 1MB)) MB)  "
 
     $want = "$(Get-Content -LiteralPath "$new.sha256" -TotalCount 1)".Split(' ')[0]
-    if (-not $want -or (Get-FileHash -LiteralPath $new -Algorithm SHA256).Hash -ne $want) { throw $Text.ErrorCheck }
+    $have = Wait-Unlocked { (Get-FileHash -LiteralPath $new -Algorithm SHA256 -ErrorAction Stop).Hash } $Text.ErrorLocked
+    if (-not $want -or $have -ne $want) { throw $Text.ErrorCheck }
     Write-Done $Text.Check
 
     $version = Get-Version $new
@@ -202,9 +214,14 @@ function Install-Musicah {
     $old = Get-Version $program
     # A program that is running can be renamed, not overwritten.
     if (Test-Path -LiteralPath $program) {
-      try { Move-Item -LiteralPath $program $previous -Force } catch { throw $Text.ErrorBusy }
+      Wait-Unlocked { Move-Item -LiteralPath $program $previous -Force -ErrorAction Stop } $Text.ErrorBusy
     }
-    Move-Item -LiteralPath $new $program -Force
+    try { Wait-Unlocked { Move-Item -LiteralPath $new $program -Force -ErrorAction Stop } $Text.ErrorLocked }
+    catch {
+      # Better the version of before than none.
+      if (Test-Path -LiteralPath $previous) { Move-Item -LiteralPath $previous $program -Force }
+      throw
+    }
     Remove-Item -LiteralPath $previous -Force -ErrorAction SilentlyContinue
   } finally {
     Remove-Item -LiteralPath $new, "$new.sha256" -Force -ErrorAction SilentlyContinue
