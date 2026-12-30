@@ -1,0 +1,74 @@
+# Builds musicah-formats, the small ffmpeg for the rarer audio formats, and plays
+# some of them with it on both systems.
+name: Formats
+
+on:
+  workflow_call:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["packaging/**", ".github/workflows/formats.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    # The same old system as musicah itself.
+    container: debian:12
+    timeout-minutes: 20
+    steps:
+      - name: Install tools
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates curl gcc \
+            gcc-mingw-w64-x86-64 git libc6-dev make xz-utils
+      - uses: actions/checkout@v7
+      - run: sh packaging/build-formats.sh linux dist
+      - run: sh packaging/build-formats.sh windows dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: formats
+          path: dist
+
+  try:
+    name: Try on ${{ matrix.system }}
+    needs: build
+    strategy:
+      matrix:
+        include:
+          - { system: Linux, runner: ubuntu-24.04, file: musicah-formats-linux-x86_64, name: musicah-formats }
+          - { system: Windows, runner: windows-latest, file: musicah-formats-windows-x86_64.exe, name: musicah-formats.exe }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      # The complete ffmpeg writes the files that the small one has to read.
+      - name: Install ffmpeg and libraries
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends clang ffmpeg libasound2-dev \
+              libopus-dev libpipewire-0.3-dev libsqlite3-dev
+          else
+            choco install ffmpeg --no-progress -y
+          fi
+      - run: rustup update stable --no-self-update
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/download-artifact@v8
+        with:
+          name: formats
+          path: dist
+      - name: Play the rarer formats
+        run: |
+          # Next to the program that asks for it, as the installer does.
+          mkdir -p target/debug/deps
+          cp "dist/${{ matrix.file }}" "target/debug/deps/${{ matrix.name }}"
+          chmod +x "target/debug/deps/${{ matrix.name }}"
+          "target/debug/deps/${{ matrix.name }}" -version
+          MUSICAH_TEST_OWN_FORMATS=1 cargo test --locked --test formats

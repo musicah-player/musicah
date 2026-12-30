@@ -16,6 +16,7 @@ usage() {
 Options:
   --uninstall   remove musicah
   --yes         ask nothing: only install, update or remove the program
+  --formats     add the rarer audio formats without asking
   --dir DIR     where to install (default: ~/.local/bin)
   --help        show this help
 
@@ -68,6 +69,8 @@ say_setup() {
       Q_PATH='Aggiungo questa cartella al PATH in'
       T_PATH='Per avviarlo scrivendo solo musicah, aggiungi questa riga alla configurazione della shell:'
       T_PATH_DONE='Aggiunta. Vale dai prossimi terminali che apri'
+      T_FORMATS='Formati rari'; T_GET_FORMATS='Scarico i formati rari'; T_FFMPEG='con ffmpeg, che hai già'
+      Q_FORMATS='Vuoi anche i formati audio rari, come APE, WavPack, DSD, WMA e DTS? Sono 5 MB'
       Q_START='Lo avvio adesso?'; T_START='Per iniziare scrivi'
       T_KEYS='/ cerca   R legge la tua musica   Spazio pausa   F1 tutti i tasti   q esci'
       T_REMOVED='Tolto'; T_ABSENT='Qui non è installato:'
@@ -93,6 +96,8 @@ say_setup() {
       Q_PATH='Shall I add this folder to your PATH in'
       T_PATH='To start it by typing just musicah, add this line to your shell configuration:'
       T_PATH_DONE='Added. It works in the terminals you open from now on'
+      T_FORMATS='Rarer formats'; T_GET_FORMATS='Downloading the rarer formats'; T_FFMPEG='with ffmpeg, which you have'
+      Q_FORMATS='Do you want the rarer audio formats too, such as APE, WavPack, DSD, WMA and DTS? They take 5 MB'
       Q_START='Start it now?'; T_START='To start, type'
       T_KEYS='/ search   R reads your music   Space pause   F1 all keys   q quit'
       T_REMOVED='Removed'; T_ABSENT='It is not installed here:'
@@ -162,14 +167,14 @@ fetch() { # url, file
 }
 
 # Downloads while three little notes bounce next to the text.
-download() { # url, file
+download() { # url, file, text
   fetch "$1" "$2" 2>"$TMP/error" &
   PID=$!
   if [ -n "$FANCY" ]; then
     while kill -0 "$PID" 2>/dev/null; do
       for b in '▁▄▇' '▂▆▆' '▄▇▄' '▆▆▂' '▇▄▁' '▆▂▂' '▄▁▄' '▂▂▆'; do
         kill -0 "$PID" 2>/dev/null || break
-        printf '\r  %s%s%s %s' "$CYAN" "$b" "$OFF" "$T_DOWNLOAD"
+        printf '\r  %s%s%s %s' "$CYAN" "$b" "$OFF" "$3"
         sleep 0.09 2>/dev/null || sleep 1
       done
     done
@@ -182,6 +187,26 @@ download() { # url, file
 
 sha256() {
   if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d ' ' -f 1
+}
+
+# Downloads a program of the release to $TMP, and checks it.
+get_program() { # file, text
+  download "$URL/$1" "$TMP/$1" "$2"
+  download "$URL/$1.sha256" "$TMP/$1.sha256" "$2"
+  ok "$2 ($(( ($(wc -c < "$TMP/$1") + 524288) / 1048576 )) MB)"
+
+  want=$(cut -d ' ' -f 1 < "$TMP/$1.sha256")
+  { [ -n "$want" ] && [ "$(sha256 "$TMP/$1")" = "$want" ]; } || fail "$E_CHECK"
+  ok "$T_CHECK"
+  chmod 755 "$TMP/$1"
+}
+
+# Copies next to the target and renames: a program that is running is never left
+# half written.
+put_program() { # file, name
+  NEW="$DIR/.$2.new.$$"
+  { cp "$TMP/$1" "$NEW" 2>/dev/null && mv -f "$NEW" "$DIR/$2"; } || fail "$E_WRITE $DIR"
+  NEW=''
 }
 
 # The command that installs PipeWire and ALSA on this distribution, if known.
@@ -267,6 +292,20 @@ check_path() {
   fi
 }
 
+# The rarer formats are read by a small ffmpeg, a separate program. Whoever has
+# it already gets the new one without a question.
+rare_formats() {
+  if [ -z "$FORMATS" ] && [ ! -e "$DIR/musicah-formats" ]; then
+    if command -v ffmpeg >/dev/null 2>&1; then ok "$T_FORMATS: $T_FFMPEG"; return; fi
+    agree "$Q_FORMATS" no || return 0
+  fi
+  file=musicah-formats-linux-x86_64
+  get_program "$file" "$T_GET_FORMATS"
+  "$TMP/$file" -version >/dev/null 2>&1 || fail "$E_RUN $file"
+  put_program "$file" musicah-formats
+  ok "$T_FORMATS: $(tilde "$DIR")/musicah-formats"
+}
+
 install_musicah() {
   system="$(uname -s) $(uname -m)"
   [ "$system" = 'Linux x86_64' ] || fail "$E_SYSTEM $system"
@@ -275,18 +314,10 @@ install_musicah() {
   command -v sha256sum >/dev/null 2>&1 || command -v shasum >/dev/null 2>&1 || fail "$E_SHA"
   ok "$T_SYSTEM: $( (. /etc/os-release && printf '%s' "$PRETTY_NAME") 2>/dev/null || echo "$system")"
 
-  url=${MUSICAH_URL:-https://github.com/$REPO/releases/latest/download}
+  URL=${MUSICAH_URL:-https://github.com/$REPO/releases/latest/download}
   file=musicah-linux-x86_64
   TMP=$(mktemp -d) || exit 1
-  download "$url/$file" "$TMP/$file"
-  download "$url/$file.sha256" "$TMP/$file.sha256"
-  ok "$T_DOWNLOAD ($(( ($(wc -c < "$TMP/$file") + 524288) / 1048576 )) MB)"
-
-  want=$(cut -d ' ' -f 1 < "$TMP/$file.sha256")
-  { [ -n "$want" ] && [ "$(sha256 "$TMP/$file")" = "$want" ]; } || fail "$E_CHECK"
-  ok "$T_CHECK"
-
-  chmod 755 "$TMP/$file"
+  get_program "$file" "$T_DOWNLOAD"
   check_libraries "$TMP/$file"
   version=$("$TMP/$file" --version 2>&1) || case $version in
     *'undefined symbol: pw_'*) fail "$E_PIPEWIRE" ;;
@@ -297,14 +328,12 @@ install_musicah() {
   old=$("$DIR/musicah" --version 2>/dev/null) && [ "$old" != "$version" ] &&
     result="$T_UPDATED ${old#musicah } → ${version#musicah }"
   mkdir -p "$DIR" 2>/dev/null || fail "$E_WRITE $DIR"
-  # Copy next to the target and rename: a running musicah is never left half written.
-  NEW="$DIR/.musicah.new.$$"
-  { cp "$TMP/$file" "$NEW" 2>/dev/null && mv -f "$NEW" "$DIR/musicah"; } || fail "$E_WRITE $DIR"
-  NEW=''
+  put_program "$file" musicah
   ok "$result $T_IN $(tilde "$DIR")"
 
   first_settings
   check_path
+  rare_formats
   printf '\n  %s %smusicah%s\n  %s%s%s\n\n' "$T_START" "$BOLD" "$OFF" "$DIM" "$T_KEYS" "$OFF"
   if agree "$Q_START" yes; then
     cleanup
@@ -315,7 +344,7 @@ install_musicah() {
 
 uninstall_musicah() {
   if [ -e "$DIR/musicah" ]; then
-    rm -f "$DIR/musicah" || fail "$E_WRITE $DIR"
+    rm -f "$DIR/musicah" "$DIR/musicah-formats" || fail "$E_WRITE $DIR"
     ok "$T_REMOVED: $(tilde "$DIR")/musicah"
   else
     note "$T_ABSENT $(tilde "$DIR")"
@@ -341,12 +370,13 @@ uninstall_musicah() {
 main() {
   PID=''; TMP=''; NEW=''; FANCY=''
   GREEN=''; RED=''; CYAN=''; BOLD=''; DIM=''; OFF=''
-  ACTION=install_musicah; ASK=1; DIR="$HOME/.local/bin"
+  ACTION=install_musicah; ASK=1; FORMATS=''; DIR="$HOME/.local/bin"
   say_setup
   while [ $# -gt 0 ]; do
     case $1 in
       --uninstall) ACTION=uninstall_musicah ;;
       --yes) ASK='' ;;
+      --formats) FORMATS=1 ;;
       --dir) [ $# -gt 1 ] || fail "$E_VALUE --dir"; DIR=$2; shift ;;
       --help) usage; exit 0 ;;
       *) fail "$E_OPTION $1" ;;

@@ -1,12 +1,18 @@
 # Changelog
 
-## Unreleased
+## 0.1.4
 
-- Many more audio formats: Monkey's Audio, WavPack, DSD, WMA, Musepack, TTA, DTS and others
-  play through ffmpeg, if it is installed. AIFF, CAF, MP2 and ADPCM need nothing
+Many more audio formats. Tried on Linux. On Windows it passes the automatic tests, but nobody
+has used this version there yet: reports are welcome.
+
+- Monkey's Audio, WavPack, DSD, WMA, Musepack, TTA, DTS and many others play. The installer
+  asks if you want them, since they take 5 MB more. With ffmpeg on your system they just work
+- AIFF, CAF, MP2 and ADPCM play without adding anything
 - A file is recognized by what is inside, also with a wrong extension or without one
 - HE-AAC, common in recordings from the radio, has its high frequencies back
 - AAC and Opus with more than two channels play, in stereo
+- Lists show the format of your files
+- A yt-dlp that was just downloaded is no longer taken for a broken one by chance
 - `musicah play` no longer makes loud noise with some formats that it did not know
 
 ## 0.1.3

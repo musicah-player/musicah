@@ -14,8 +14,13 @@ permissions:
   contents: read
 
 jobs:
+  formats:
+    name: Formats
+    uses: ./.github/workflows/formats.yml
+
   linux:
     name: Linux
+    needs: formats
     runs-on: ubuntu-latest
     # An old system on purpose: the program also runs on those that are newer.
     container: debian:12
@@ -37,13 +42,22 @@ jobs:
           mkdir dist
           cp target/release/musicah "dist/$FILE"
           cd dist && sha256sum "$FILE" > "$FILE.sha256"
+      - uses: actions/download-artifact@v8
+        with:
+          name: formats
+          path: formats
       - name: Try the installer
         run: |
-          export MUSICAH_URL="file://$PWD/dist"
+          mkdir site && cp dist/* formats/* site
+          export MUSICAH_URL="file://$PWD/site"
           sh install.sh --yes --dir "$PWD/try"
           try/musicah --version
+          test ! -e try/musicah-formats
+          sh install.sh --yes --formats --dir "$PWD/try"
+          try/musicah-formats -version
           sh install.sh --yes --dir "$PWD/try" --uninstall
           test ! -e try/musicah
+          test ! -e try/musicah-formats
       - uses: actions/upload-artifact@v7
         with:
           name: linux
@@ -51,6 +65,7 @@ jobs:
 
   windows:
     name: Windows
+    needs: formats
     runs-on: windows-latest
     env:
       FILE: musicah-windows-x86_64.exe
@@ -67,11 +82,17 @@ jobs:
           mkdir dist
           cp target/release/musicah.exe "dist/$FILE"
           cd dist && sha256sum "$FILE" | sed 's/ \*/  /' > "$FILE.sha256"
+      - uses: actions/download-artifact@v8
+        with:
+          name: formats
+          path: formats
       # Windows PowerShell 5.1, the one that every Windows has.
       - name: Try the installer
         shell: powershell
         run: |
-          $server = Start-Process python '-m', 'http.server', '8000', '--directory', 'dist' -PassThru
+          New-Item -ItemType Directory site | Out-Null
+          Copy-Item dist\*, formats\* site
+          $server = Start-Process python '-m', 'http.server', '8000', '--directory', 'site' -PassThru
           Start-Sleep 3
           $env:MUSICAH_URL = 'http://127.0.0.1:8000'
           $program = "$env:LOCALAPPDATA\Programs\musicah\musicah.exe"
@@ -79,8 +100,13 @@ jobs:
           & $program --version
           if ($LASTEXITCODE) { throw 'the program does not start' }
           if ([Environment]::GetEnvironmentVariable('Path', 'User') -notlike '*musicah*') { throw 'not in PATH' }
+          $formats = "$env:LOCALAPPDATA\Programs\musicah\musicah-formats.exe"
+          if (Test-Path $formats) { throw 'formats that nobody asked for' }
+          & ([scriptblock]::Create((Get-Content -Raw install.ps1))) -Formats -Yes
+          & $formats -version
+          if ($LASTEXITCODE) { throw 'the formats do not start' }
           & ([scriptblock]::Create((Get-Content -Raw install.ps1))) -Uninstall
-          if (Test-Path $program) { throw 'not removed' }
+          if ((Test-Path $program) -or (Test-Path $formats)) { throw 'not removed' }
           if ([Environment]::GetEnvironmentVariable('Path', 'User') -like '*musicah*') { throw 'still in PATH' }
           Stop-Process $server.Id
       - uses: actions/upload-artifact@v7

@@ -80,7 +80,10 @@ impl fmt::Display for Error {
             Error::StreamExpired => write!(f, "stream URL expired"),
             Error::Offline(m) => write!(f, "network error: {m}"),
             Error::NoYtDlp(m) | Error::YtDlp(m) | Error::Unavailable(m) => write!(f, "{m}"),
-            Error::NoFfmpeg => write!(f, "this format needs ffmpeg, which is not installed"),
+            Error::NoFfmpeg => write!(
+                f,
+                "rare format: run the installer again to add it, or install ffmpeg"
+            ),
             Error::Limited(m) => write!(f, "requests limited: {m}"),
             Error::AgeRestricted => write!(f, "YouTube asks to confirm the age"),
             Error::Protected => write!(f, "protected by DRM"),

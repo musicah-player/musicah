@@ -11,6 +11,7 @@
 param(
   [switch]$Uninstall,  # remove musicah
   [switch]$Yes,        # ask nothing: only install, update or remove the program
+  [switch]$Formats,    # add the rarer audio formats without asking
   [string]$Dir = "$env:LOCALAPPDATA\Programs\musicah",
   [string]$Url = $env:MUSICAH_URL  # where to download from (default: the latest GitHub release)
 )
@@ -51,6 +52,8 @@ $Text = @{
   Path = 'Added to your PATH. In other terminals it works from the next time you open them'
   StartNow = 'Start it now?'; Start = 'To start, type'; Yes = '[Y/n]'; No = '[y/N]'
   Keys = '/ search   R reads your music   Space pause   F1 all keys   q quit'
+  Rare = 'Rarer formats'; GetRare = 'Downloading the rarer formats'; HasFfmpeg = 'with ffmpeg, which you have'
+  AskRare = 'Do you want the rarer audio formats too, such as APE, WavPack, DSD, WMA and DTS? They take 5 MB'
   Removed = 'Removed'; Absent = 'It is not installed here:'
   Data = 'Delete settings, playlists and history too? Downloaded music stays'
   Kept = 'Settings and library are still there: you will find them if you install it again.'
@@ -70,6 +73,8 @@ if ((Get-UICulture).TwoLetterISOLanguageName -eq 'it') {
     Path = 'Aggiunto al PATH. Negli altri terminali vale dalla prossima volta che li apri'
     StartNow = 'Lo avvio adesso?'; Start = 'Per iniziare scrivi'; Yes = '[S/n]'; No = '[s/N]'
     Keys = '/ cerca   R legge la tua musica   Spazio pausa   F1 tutti i tasti   q esci'
+    Rare = 'Formati rari'; GetRare = 'Scarico i formati rari'; HasFfmpeg = 'con ffmpeg, che hai gia'''
+    AskRare = 'Vuoi anche i formati audio rari, come APE, WavPack, DSD, WMA e DTS? Sono 5 MB'
     Removed = 'Tolto'; Absent = 'Qui non e'' installato:'
     Data = 'Cancello anche impostazioni, playlist e cronologia? La musica scaricata resta'
     Kept = 'Impostazioni e libreria sono rimaste dove erano: le ritrovi se lo reinstalli.'
@@ -185,33 +190,27 @@ function Set-FirstSettings {
   Write-Done "$($Text.Config) $config"
 }
 
-function Install-Musicah {
-  if (-not [Environment]::Is64BitOperatingSystem -or [Environment]::OSVersion.Version.Major -lt 10) { throw $Text.ErrorSystem }
-  Write-Done "$($Text.System): Windows $([Environment]::OSVersion.Version.Build)"
-
-  if (-not $Url) { $Url = "https://github.com/$Repo/releases/latest/download" }
-  $file = 'musicah-windows-x86_64.exe'
-  $program = Join-Path $Dir 'musicah.exe'
-  $new = Join-Path $Dir 'musicah.new.exe'
-  $previous = Join-Path $Dir 'musicah.old.exe'
-  New-Item -ItemType Directory -Force $Dir | Out-Null
+# Downloads a program of the release, checks it and puts it in place of the one
+# that is there. $accept looks at the new one before, and returns what to say.
+function Install-Program([string]$file, [string]$name, [string]$label, [scriptblock]$accept) {
+  $program = Join-Path $Dir "$name.exe"
+  $new = Join-Path $Dir "$name.new.exe"
+  $previous = Join-Path $Dir "$name.old.exe"
   try {
-    Write-Host "  ... $($Text.Download)" -ForegroundColor DarkGray -NoNewline
+    Write-Host "  ... $label" -ForegroundColor DarkGray -NoNewline
     try {
       Invoke-WebRequest "$Url/$file" -OutFile $new -UseBasicParsing
       Invoke-WebRequest "$Url/$file.sha256" -OutFile "$new.sha256" -UseBasicParsing
     } catch { Write-Host; throw "$($Text.ErrorDownload) $Url/$file $($_.Exception.Message)" }
     Write-Host "`r" -NoNewline
-    Write-Done "$($Text.Download) ($([math]::Round((Get-Item -LiteralPath $new).Length / 1MB)) MB)  "
+    Write-Done "$label ($([math]::Round((Get-Item -LiteralPath $new).Length / 1MB)) MB)  "
 
     $want = "$(Get-Content -LiteralPath "$new.sha256" -TotalCount 1)".Split(' ')[0]
     $have = Wait-Unlocked { (Get-FileHash -LiteralPath $new -Algorithm SHA256 -ErrorAction Stop).Hash } $Text.ErrorLocked
     if (-not $want -or $have -ne $want) { throw $Text.ErrorCheck }
     Write-Done $Text.Check
 
-    $version = Get-Version $new
-    if (-not $version) { throw $Text.ErrorRun }
-    $old = Get-Version $program
+    $message = & $accept $new $program
     # A program that is running can be renamed, not overwritten.
     if (Test-Path -LiteralPath $program) {
       Wait-Unlocked { Move-Item -LiteralPath $program $previous -Force -ErrorAction Stop } $Text.ErrorBusy
@@ -226,23 +225,59 @@ function Install-Musicah {
   } finally {
     Remove-Item -LiteralPath $new, "$new.sha256" -Force -ErrorAction SilentlyContinue
   }
-  if ($old -and $old -ne $version) { Write-Done "$($Text.Updated) $($old -replace '^musicah ') -> $($version -replace '^musicah ') $($Text.In) $Dir" }
-  else { Write-Done "$($Text.Installed) $version $($Text.In) $Dir" }
+  Write-Done $message
+}
+
+# The rarer formats are read by a small ffmpeg, a separate program. Whoever has
+# it already gets the new one without a question.
+function Install-Formats {
+  if (-not $Formats -and -not (Test-Path -LiteralPath (Join-Path $Dir 'musicah-formats.exe'))) {
+    if (Get-Command ffmpeg.exe -CommandType Application -ErrorAction SilentlyContinue) {
+      Write-Done "$($Text.Rare): $($Text.HasFfmpeg)"
+      return
+    }
+    if (-not (Confirm-Answer $Text.AskRare $false)) { return }
+  }
+  Install-Program 'musicah-formats-windows-x86_64.exe' 'musicah-formats' $Text.GetRare {
+    param($new, $program)
+    & $new -version | Out-Null
+    if ($LASTEXITCODE) { throw $Text.ErrorRun }
+    "$($Text.Rare): $program"
+  }
+}
+
+function Install-Musicah {
+  if (-not [Environment]::Is64BitOperatingSystem -or [Environment]::OSVersion.Version.Major -lt 10) { throw $Text.ErrorSystem }
+  Write-Done "$($Text.System): Windows $([Environment]::OSVersion.Version.Build)"
+
+  if (-not $Url) { $Url = "https://github.com/$Repo/releases/latest/download" }
+  New-Item -ItemType Directory -Force $Dir | Out-Null
+  Install-Program 'musicah-windows-x86_64.exe' 'musicah' $Text.Download {
+    param($new, $program)
+    $version = Get-Version $new
+    if (-not $version) { throw $Text.ErrorRun }
+    $old = Get-Version $program
+    if ($old -and $old -ne $version) { "$($Text.Updated) $($old -replace '^musicah ') -> $($version -replace '^musicah ') $($Text.In) $Dir" }
+    else { "$($Text.Installed) $version $($Text.In) $Dir" }
+  }
 
   if (Edit-UserPath $Dir $true) { Write-Done $Text.Path }
   if ($env:Path.Split(';') -notcontains $Dir) { $env:Path = "$env:Path;$Dir" }
   Set-FirstSettings
+  Install-Formats
 
   Write-Host "`n  $($Text.Start) musicah"
   Write-Host "  $($Text.Keys)`n" -ForegroundColor DarkGray
-  if (Confirm-Answer $Text.StartNow $true) { & $program }
+  if (Confirm-Answer $Text.StartNow $true) { & (Join-Path $Dir 'musicah.exe') }
 }
 
 function Uninstall-Musicah {
   $program = Join-Path $Dir 'musicah.exe'
   if (Test-Path -LiteralPath $program) {
     try { Remove-Item -LiteralPath $program -Force } catch { throw $Text.ErrorBusy }
-    Remove-Item -LiteralPath (Join-Path $Dir 'musicah.old.exe') -Force -ErrorAction SilentlyContinue
+    foreach ($name in 'musicah.old.exe', 'musicah-formats.exe', 'musicah-formats.old.exe') {
+      Remove-Item -LiteralPath (Join-Path $Dir $name) -Force -ErrorAction SilentlyContinue
+    }
     # Only if nothing else is in there.
     if (-not (Get-ChildItem -LiteralPath $Dir -Force)) { Remove-Item -LiteralPath $Dir }
     Write-Done "$($Text.Removed): $program"

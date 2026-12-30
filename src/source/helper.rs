@@ -1,4 +1,5 @@
-//! The formats musicah does not read by itself, through ffmpeg.
+//! The formats musicah does not read by itself, through ffmpeg: the one of the
+//! system, or a small one that the installer adds (`packaging/build-formats.sh`).
 //!
 //! ffmpeg runs as a separate program, only while such a track is open: the
 //! others do not pay for it, and a damaged file cannot take musicah down. It
@@ -81,9 +82,9 @@ impl Description {
     }
 }
 
-/// Whether there is an ffmpeg to use.
-pub fn available() -> bool {
-    tools::ffmpeg().is_some()
+/// The ffmpeg in use, if there is one.
+pub fn program() -> Option<PathBuf> {
+    tools::ffmpeg()
 }
 
 /// Describes the file at `path` without decoding it.
@@ -118,7 +119,7 @@ pub fn picture(path: &Path, limit: usize) -> Option<Vec<u8>> {
 
 /// ffmpeg with `path` as its input, from the position `from`.
 fn command(path: &Path, from: Option<Duration>) -> Result<Command> {
-    let program = tools::ffmpeg().ok_or(Error::NoFfmpeg)?;
+    let program = program().ok_or(Error::NoFfmpeg)?;
     let mut command = Command::new(program);
     // A playlist in disguise must not open other addresses.
     command.args(["-hide_banner", "-nostdin", "-nostats", "-threads", "1"]);

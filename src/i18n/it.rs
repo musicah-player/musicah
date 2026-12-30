@@ -251,7 +251,7 @@ pub const IT: Text = Text {
     fail_age: "YouTube chiede la verifica dell'età",
     fail_protected: "protetto, non riproducibile",
     fail_unavailable: "non disponibile",
-    fail_ffmpeg: "serve ffmpeg, che non è installato",
+    fail_ffmpeg: "formato raro, rilancia l'installer per aggiungerlo",
     fail_offline: "nessuna connessione. Premi {play_pause} per riprovare",
     fail_limited: "sta limitando le richieste, riprova tra un attimo",
     fail_generic: "non riproducibile",

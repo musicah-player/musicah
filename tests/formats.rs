@@ -70,6 +70,16 @@ fn played(path: &Path) -> (Playing, Vec<f32>) {
     (*playing, samples)
 }
 
+/// Where the small ffmpeg is tried, it must be the one in use.
+#[test]
+fn the_formats_of_musicah_come_first() {
+    if std::env::var_os("MUSICAH_TEST_OWN_FORMATS").is_none() {
+        return;
+    }
+    let program = musicah::source::helper::program().unwrap();
+    assert!(program.to_string_lossy().contains("musicah-formats"));
+}
+
 #[test]
 fn a_rare_lossless_file_plays_every_sample() {
     let Some(path) = converted("song.wv", &["-c:a", "wavpack"]) else {

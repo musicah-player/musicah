@@ -144,7 +144,7 @@ pub fn installed(root: PathBuf) -> [Installed; 3] {
         },
         Installed {
             name: "ffmpeg",
-            managed: false,
+            managed: own_ffmpeg().is_some(),
             version: ffmpeg().and_then(|program| ffmpeg_version(&program)),
         },
     ]
@@ -169,9 +169,16 @@ pub fn next_event() -> Option<ToolEvent> {
     TOOLBOX.get()?.lock().events.pop_front()
 }
 
-/// The ffmpeg to use for the rarer formats.
+/// The ffmpeg to use for the rarer formats: the small one that the installer
+/// puts next to musicah, or that of the system.
 pub fn ffmpeg() -> Option<PathBuf> {
-    find_in_path("ffmpeg")
+    own_ffmpeg().or_else(|| find_in_path("ffmpeg"))
+}
+
+fn own_ffmpeg() -> Option<PathBuf> {
+    let name = format!("musicah-formats{}", std::env::consts::EXE_SUFFIX);
+    let program = std::env::current_exe().ok()?.with_file_name(name);
+    program.is_file().then_some(program)
 }
 
 /// A command for `binary`. [`YTDLP`] means the best copy available, waiting
