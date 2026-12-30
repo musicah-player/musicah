@@ -53,10 +53,8 @@ pub(in crate::tui) fn remove_selected_queue_item(state: &mut AppState) {
     let index = state.queue_selected;
     if let Some((track, was_current)) = state.queue.remove_keep_playing(index) {
         state.queue_selected = index.min(state.queue.len().saturating_sub(1));
-        let msg = format!(
-            "{} ({}): {}",
-            t.toast_removed_from_queue, t.undo_suffix, track.title
-        );
+        let undo = state.keymap.fill(t.undo_suffix, t);
+        let msg = format!("{} ({undo}): {}", t.toast_removed_from_queue, track.title);
         state.push_undo(UndoAction::QueueRemoved {
             index,
             track: Box::new(track),
@@ -76,7 +74,8 @@ pub(in crate::tui) fn clear_queue(state: &mut AppState) {
     state.queue.clear_keep_playing();
     state.queue_selected = 0;
     state.push_undo(UndoAction::QueueCleared(cleared));
-    state.set_toast(format!("{} ({})", t.toast_queue_cleared, t.undo_suffix));
+    let undo = state.keymap.fill(t.undo_suffix, t);
+    state.set_toast(format!("{} ({undo})", t.toast_queue_cleared));
 }
 
 /// `u`: takes back the last removal from the queue or from a playlist.

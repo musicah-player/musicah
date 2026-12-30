@@ -2,12 +2,11 @@
 
 use std::collections::HashSet;
 
-use crate::i18n::{self, HelpEntry, HelpScope, Language};
 use crate::track_details::TrackDetails;
 use crate::types::TrackInfo;
 
 use super::search::SearchMode;
-use super::{AppState, Pane};
+use super::{AppState, HelpWindow};
 
 /// Active modal popup over the 3-column layout.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -55,10 +54,7 @@ pub enum Overlay {
         error: Option<String>,
         scroll: u16,
     },
-    Help {
-        filter: String,
-        scroll: usize,
-    },
+    Help(HelpWindow),
     /// Asks before deleting a playlist (`y`/`Enter` confirm, `n`/`Esc` cancel).
     ConfirmDeletePlaylist {
         id: i64,
@@ -76,13 +72,6 @@ impl AppState {
         };
     }
 
-    pub fn open_help(&mut self) {
-        self.overlay = Overlay::Help {
-            filter: String::new(),
-            scroll: 0,
-        };
-    }
-
     pub fn open_track_info(&mut self, track: TrackInfo, play_count: u64, is_favorite: bool) {
         self.overlay = Overlay::TrackInfo {
             track: Box::new(track),
@@ -93,36 +82,5 @@ impl AppState {
             error: None,
             scroll: 0,
         };
-    }
-
-    /// Help rows matching `filter`, grouped by section with the sections about
-    /// the focused pane first.
-    pub fn filtered_help(lang: Language, filter: &str, pane: Pane) -> Vec<&'static HelpEntry> {
-        use HelpScope::{General, List, Navigation, Playback, Playlist, Queue, Search, Track};
-        let order = match pane {
-            Pane::Library => [
-                Navigation, Playlist, Search, Playback, Track, List, Queue, General,
-            ],
-            Pane::Main => [
-                Track, List, Search, Playback, Navigation, Playlist, Queue, General,
-            ],
-            Pane::Queue => [
-                Queue, Track, Playback, Search, Navigation, List, Playlist, General,
-            ],
-        };
-        let text = i18n::text(lang);
-        let needle = filter.trim().to_lowercase();
-        let mut entries: Vec<&'static HelpEntry> = text
-            .help
-            .iter()
-            .filter(|e| {
-                needle.is_empty()
-                    || e.keys.to_lowercase().contains(&needle)
-                    || e.action.to_lowercase().contains(&needle)
-                    || e.scope.label(text).to_lowercase().contains(&needle)
-            })
-            .collect();
-        entries.sort_by_key(|e| order.iter().position(|scope| *scope == e.scope));
-        entries
     }
 }

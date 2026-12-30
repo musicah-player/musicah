@@ -49,7 +49,7 @@ pub(super) fn draw_library_pane(frame: &mut Frame<'_>, area: Rect, state: &AppSt
             ])));
             if state.playlists.is_empty() {
                 items.push(ListItem::new(Line::styled(
-                    format!("  {}", t.empty_playlists),
+                    format!("  {}", state.keymap.fill(t.empty_playlists, t)),
                     MUTED,
                 )));
             }

@@ -5,6 +5,7 @@
 
 mod cover;
 mod header;
+mod help;
 mod main_list;
 mod meters;
 mod modals;
@@ -30,12 +31,12 @@ use crate::i18n::{self, Text};
 use crate::tui::state::{AppState, Overlay, Pane};
 
 use header::{draw_header, draw_hints};
+use help::draw_help;
 use main_list::draw_center_pane;
 use modals::{
-    draw_confirm_delete_modal, draw_help_modal, draw_input_modal, draw_playlist_picker,
-    draw_search_modal,
+    draw_confirm_delete_modal, draw_input_modal, draw_playlist_picker, draw_search_modal,
 };
-use queue::{draw_queue_pane, draw_right_column};
+use queue::{draw_compact, draw_right_column};
 use sidebar::draw_library_pane;
 use style::{ACCENT, MUTED, bold};
 use text::{text_width, truncate_chars};
@@ -156,7 +157,7 @@ pub fn draw(
             );
             state.track_info_max_scroll.set(max_scroll);
         }
-        Overlay::Help { filter, scroll } => draw_help_modal(frame, state, filter, *scroll, t),
+        Overlay::Help(window) => draw_help(frame, state, window, t),
         Overlay::ConfirmDeletePlaylist {
             name, track_count, ..
         } => draw_confirm_delete_modal(frame, name, *track_count, t),
@@ -165,6 +166,7 @@ pub fn draw(
 
 /// Three columns when there is room; narrower windows keep the list next to
 /// one side pane (the queue only while focused), or just the focused pane.
+/// The queue alone always comes with its cover.
 fn draw_body(
     frame: &mut Frame<'_>,
     area: Rect,
@@ -174,7 +176,10 @@ fn draw_body(
     covers: &mut CoverProtocols,
     t: &Text,
 ) {
-    if area.width >= THREE_COLUMNS_MIN {
+    let queue_alone = state.compact || area.width < TWO_COLUMNS_MIN;
+    if queue_alone && state.pane == Pane::Queue {
+        draw_compact(frame, area, state, status, covers, t);
+    } else if area.width >= THREE_COLUMNS_MIN {
         let [library, rule, center, other_rule, right] = Layout::horizontal([
             // Wide enough for the longest section name.
             Constraint::Length((area.width / 5).max(18)),
@@ -198,7 +203,7 @@ fn draw_body(
         .areas(area);
         draw_center_pane(frame, center, state, status, meters, t);
         draw_vrule(frame, rule);
-        draw_queue_pane(frame, queue, state, t);
+        draw_right_column(frame, queue, state, covers, t);
     } else if area.width >= TWO_COLUMNS_MIN {
         let [library, rule, center] = Layout::horizontal([
             Constraint::Length(20),
@@ -212,8 +217,7 @@ fn draw_body(
     } else {
         match state.pane {
             Pane::Library => draw_library_pane(frame, area, state, t),
-            Pane::Main => draw_center_pane(frame, area, state, status, meters, t),
-            Pane::Queue => draw_queue_pane(frame, area, state, t),
+            _ => draw_center_pane(frame, area, state, status, meters, t),
         }
     }
 }

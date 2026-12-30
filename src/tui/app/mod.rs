@@ -7,7 +7,7 @@ mod guess;
 mod worker_results;
 
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
@@ -22,10 +22,11 @@ use crate::covers::{CoverKey, CoverLoaded, CoverLoader, CoverSlot};
 use crate::engine::output::CpalOutput;
 use crate::engine::{Command, Engine, Event, PlaybackState, Status};
 use crate::i18n::{self, Language, Text};
+use crate::keymap::Keymap;
 use crate::library::Library;
 use crate::logging;
 use crate::media_controls::{MediaAction, MediaControls, MediaSnapshot};
-use crate::paths::{default_tools_dir, display_dir};
+use crate::paths::{default_config_path, default_tools_dir, display_dir};
 use crate::queue::RepeatMode;
 use crate::tools;
 use crate::types::{SourceKind, TrackInfo, TrackRef};
@@ -39,7 +40,7 @@ use super::play_control::{FailureOutcome, PlayControl};
 use super::playback::{attach_stored_gain, resolve_local_override};
 use super::resume::QueueSaver;
 use super::session::SessionState;
-use super::state::{AppState, Overlay, PreviewTarget};
+use super::state::{AppState, Overlay, Pane, PreviewTarget};
 use super::ui::{self, CoverProtocols, MeterState};
 use super::worker::{Job, Worker};
 use guess::Guess;
@@ -61,6 +62,7 @@ pub(super) struct App {
     library: Library,
 
     config: Config,
+    config_path: PathBuf,
     state: AppState,
     play_ctrl: PlayControl,
     cover_protocols: CoverProtocols,
@@ -113,6 +115,9 @@ impl App {
         let language = session_language_override.unwrap_or(config.language);
         let mut state = AppState::new(config.default_source, language);
         state.music_dir = display_dir(&config.music_dir);
+        state.settings = config.clone();
+        let (keymap, wrong_keys) = Keymap::new(&config.keys);
+        state.keymap = keymap;
         let mut shuffle = false;
         if let Some(s) = session {
             shuffle = s.shuffle;
@@ -120,6 +125,10 @@ impl App {
             state.queue.set_shuffle(s.shuffle);
             state.view_sorts = s.view_sorts;
             state.show_meters = s.show_meters;
+            state.compact = s.compact;
+            if s.compact {
+                state.pane = Pane::Queue;
+            }
         }
         // The previous queue comes back paused; until Space only the URL of its
         // current track is looked up.
@@ -139,6 +148,7 @@ impl App {
             library,
             play_ctrl: PlayControl::new(config.stream_resolve_attempts),
             config,
+            config_path: default_config_path(),
             state,
             cover_protocols,
             meters: MeterState::default(),
@@ -155,6 +165,11 @@ impl App {
             downloads_limited_by: None,
             session_language_override,
         };
+        if !wrong_keys.is_empty() {
+            let wrong = wrong_keys.join(", ");
+            let message = format!("{}: {wrong}", app.text().toast_keys_ignored);
+            app.state.set_toast_for(message, FAILURE_TOAST_DURATION);
+        }
         // Space will most likely be the first key.
         let left = app.state.resume.and(app.state.queue.current());
         if let Some(track_ref) = left.map(|track| track.track_ref.clone()) {
@@ -227,6 +242,7 @@ impl App {
             covers: &self.covers,
             cover_protocols: &mut self.cover_protocols,
             config: &self.config,
+            config_path: &self.config_path,
             play_ctrl: &mut self.play_ctrl,
             session_language_override: &mut self.session_language_override,
         };
@@ -415,6 +431,7 @@ impl App {
     /// meters, to save battery.
     fn poll_timeout(&self, status: &Status) -> Duration {
         if (self.state.show_meters
+            && !self.state.compact
             && (status.state == PlaybackState::Playing || !self.meters.is_idle()))
             || self.state.starting.is_some()
             || self.state.busy_message().is_some()
@@ -468,6 +485,7 @@ impl App {
             language: self.session_language_override,
             view_sorts: self.state.view_sorts.clone(),
             show_meters: self.state.show_meters,
+            compact: self.state.compact,
         };
         self.save_queue(&status);
         tools::stop();

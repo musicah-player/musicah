@@ -23,8 +23,10 @@ pub struct SessionState {
     pub language: Option<Language>,
     /// Per-view sort preferences keyed by stable bucket name (e.g. `"favorites"`).
     pub view_sorts: HashMap<String, SortSpec>,
-    /// Level meters under the track list (`M` in the TUI).
+    /// Level meters under the track list.
     pub show_meters: bool,
+    /// Only queue and cover.
+    pub compact: bool,
 }
 
 impl SessionState {
@@ -52,6 +54,7 @@ impl SessionState {
             language: file.language,
             view_sorts: file.view_sorts,
             show_meters: file.show_meters,
+            compact: file.compact,
         })
     }
 
@@ -86,6 +89,7 @@ impl SessionState {
                 .map(|(k, v)| (k.clone(), *v))
                 .collect(),
             show_meters: self.show_meters,
+            compact: self.compact,
         };
         let body = toml::to_string(&file).map_err(toml_error)?;
         std::fs::write(path, body)?;
@@ -107,6 +111,8 @@ struct SessionFile {
     // Scalars must precede tables in TOML.
     #[serde(default = "enabled")]
     show_meters: bool,
+    #[serde(default)]
+    compact: bool,
     #[serde(default)]
     view_sorts: HashMap<String, SortSpec>,
 }
@@ -140,6 +146,7 @@ mod tests {
                 },
             )]),
             show_meters: false,
+            compact: true,
         };
         state.save(&path).unwrap();
         assert_eq!(SessionState::load(&path), Some(state));

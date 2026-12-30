@@ -12,9 +12,12 @@ use crate::config::SearchSource;
 use crate::engine::{AudioMeters, PlaybackState, Status};
 use crate::i18n;
 use crate::i18n::Language;
+use crate::keymap::{Action, Key};
 use crate::library::AlbumInfo;
 use crate::track_details::TrackDetails;
-use crate::tui::state::{AppState, MainView, Overlay, Pane, SearchMode, TrackListKind, TrackRow};
+use crate::tui::state::{
+    AppState, HelpTab, HelpWindow, MainView, Overlay, Pane, SearchMode, TrackListKind, TrackRow,
+};
 use crate::types::{StreamFormat, TrackInfo, TrackRef};
 
 fn sample_status() -> Status {
@@ -277,22 +280,69 @@ fn rendered(state: &AppState, width: u16, height: u16) -> String {
     buffer_text(&terminal)
 }
 
+fn help_window(state: &mut AppState) -> &mut HelpWindow {
+    match &mut state.overlay {
+        Overlay::Help(window) => window,
+        other => panic!("{other:?}"),
+    }
+}
+
 #[test]
-fn help_scrolls_to_its_last_row_in_small_windows() {
+fn commands_scroll_to_the_last_one_in_small_windows() {
     let mut state = AppState::new(SearchSource::YouTubeMusic, Language::En);
     state.open_help();
-    assert!(!rendered(&state, 80, 24).contains("Quit"));
-    assert!(state.help_max_scroll.get() > 0);
-    if let Overlay::Help { scroll, .. } = &mut state.overlay {
-        *scroll = usize::MAX;
+    for (width, height) in [(80, 24), (50, 14), (34, 10)] {
+        help_window(&mut state).selected = 0;
+        assert!(!rendered(&state, width, height).contains("Quit"));
+        help_window(&mut state).selected = Action::ALL.len() - 1;
+        assert!(rendered(&state, width, height).contains("Quit"));
     }
-    assert!(rendered(&state, 80, 24).contains("Quit"));
-
-    state.overlay = Overlay::Help {
-        filter: "zzz".into(),
-        scroll: 0,
-    };
+    help_window(&mut state).filter = "zzz".into();
     assert!(rendered(&state, 80, 24).contains("No command matches"));
+}
+
+#[test]
+fn a_changed_key_shows_up_everywhere() {
+    let mut state = AppState::new(SearchSource::YouTubeMusic, Language::En);
+    state.pane = Pane::Queue;
+    assert!(rendered(&state, 130, 38).contains("Press a on a track"));
+    state.keymap.assign(Action::Enqueue, Key::char('t'));
+    state.keymap.assign(Action::Search, Key::char('.'));
+    let screen = rendered(&state, 130, 38);
+    assert!(screen.contains("Press t on a track"), "{screen}");
+    assert!(screen.contains(". search"), "{screen}");
+    state.open_help();
+    help_window(&mut state).filter = "queue".into();
+    assert!(rendered(&state, 130, 38).contains("• t"));
+}
+
+#[test]
+fn settings_are_all_visible_in_a_small_terminal() {
+    for lang in [Language::En, Language::It] {
+        let mut state = AppState::new(SearchSource::YouTubeMusic, lang);
+        state.overlay = Overlay::Help(HelpWindow::open(HelpTab::Settings));
+        let t = i18n::text(lang);
+        let screen = rendered(&state, 80, 24);
+        for name in [t.set_language, t.set_folder, t.set_output, t.set_meters] {
+            assert!(screen.contains(name), "{name}\n{screen}");
+        }
+    }
+}
+
+#[test]
+fn compact_shows_queue_and_track_alone_at_any_size() {
+    let mut state = AppState::new(SearchSource::YouTubeMusic, Language::En);
+    let t = i18n::text(Language::En);
+    state.queue.push(sample_status().track.unwrap());
+    state.toggle_compact();
+    for (width, height) in [(130, 38), (40, 30), (30, 14), (24, 8)] {
+        let screen = rendered(&state, width, height);
+        assert!(screen.contains(t.pane_queue), "{screen}");
+        assert!(screen.contains("●"), "progress\n{screen}");
+        assert!(!screen.contains(t.pane_library), "{screen}");
+    }
+    state.toggle_compact();
+    assert!(rendered(&state, 130, 38).contains(t.pane_library));
 }
 
 #[test]
@@ -303,7 +353,7 @@ fn hints_follow_the_pane_and_empty_views_explain_themselves() {
     state.pane = Pane::Queue;
     state.queue.push(sample_status().track.unwrap());
     for width in [130, 80, 50] {
-        assert!(rendered(&state, width, 24).contains("F1 all keys"));
+        assert!(rendered(&state, width, 24).contains("F1 menu"));
     }
     assert!(rendered(&state, 130, 38).contains("c clear"));
     state.show_tracks("Local", TrackListKind::LocalFiles, Vec::new());

@@ -9,6 +9,7 @@ use crate::library::Library;
 use crate::tui::state::{AppState, Overlay};
 use crate::types::TrackInfo;
 
+use super::help::handle_help_key;
 use super::types_text;
 use crate::tui::actions::{
     KeyCtx, add_to_playlist, confirm_delete_playlist, confirm_rename_playlist,
@@ -17,6 +18,10 @@ use crate::tui::actions::{
 
 pub(super) fn handle_overlay_key(key: KeyEvent, state: &mut AppState, ctx: &mut KeyCtx<'_>) {
     let library = ctx.library;
+    if matches!(state.overlay, Overlay::Help(_)) {
+        // There Ctrl+letter counts, to choose it.
+        return handle_help_key(key, state, ctx);
+    }
     if !types_text(key) {
         return;
     }
@@ -128,27 +133,7 @@ pub(super) fn handle_overlay_key(key: KeyEvent, state: &mut AppState, ctx: &mut 
             KeyCode::Char('g') => *scroll = 0,
             _ => {}
         },
-        Overlay::Help { filter, scroll } => {
-            let max = state.help_max_scroll.get();
-            match key.code {
-                KeyCode::Esc | KeyCode::F(1) => state.overlay = Overlay::None,
-                KeyCode::Down => *scroll = (*scroll + 1).min(max),
-                KeyCode::Up => *scroll = scroll.saturating_sub(1),
-                KeyCode::PageDown => *scroll = (*scroll + 10).min(max),
-                KeyCode::PageUp => *scroll = scroll.saturating_sub(10),
-                KeyCode::Home => *scroll = 0,
-                KeyCode::End => *scroll = max,
-                KeyCode::Backspace => {
-                    filter.pop();
-                    *scroll = 0;
-                }
-                KeyCode::Char(c) => {
-                    filter.push(c);
-                    *scroll = 0;
-                }
-                _ => {}
-            }
-        }
+        Overlay::Help(_) => {}
     }
 }
 

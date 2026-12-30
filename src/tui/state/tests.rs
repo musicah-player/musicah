@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use super::activity::ActivityKind;
+use super::help::find_commands;
 use super::navigation::MAX_NAV_DEPTH;
 use super::overlay::Overlay;
 use super::search::{MAX_SEARCH_HISTORY, SearchMode};
@@ -13,6 +14,7 @@ use crate::catalog::{ArtistPage, ArtistSummary};
 use crate::config::SearchSource;
 use crate::i18n;
 use crate::i18n::{HelpScope, Language};
+use crate::keymap::Action;
 use crate::library::{AlbumInfo, PlaylistSummary};
 use crate::tui::sort::{SortDir, SortKey, SortSpec};
 use crate::types::{TrackInfo, TrackRef};
@@ -403,13 +405,15 @@ fn sidebar_keeps_its_playlist_when_the_order_changes() {
 }
 
 #[test]
-fn help_filter_matches_keywords_in_both_languages() {
+fn commands_are_found_by_word_and_by_key() {
+    let keymap = Keymap::default();
     for lang in [Language::En, Language::It] {
-        let all = AppState::filtered_help(lang, "", Pane::Main);
-        assert_eq!(all.len(), i18n::text(lang).help.len());
-        let album = AppState::filtered_help(lang, "album", Pane::Main);
-        assert!(album.len() >= 2);
-        assert!(AppState::filtered_help(lang, "zzzz-none", Pane::Main).is_empty());
+        let find = |filter| find_commands(&keymap, filter, Pane::Main, i18n::text(lang));
+        assert_eq!(find("").len(), Action::ALL.len());
+        assert!(find("album").len() >= 2);
+        assert!(find("+").contains(&Action::VolumeUp));
+        assert!(find("ctrl").contains(&Action::PageDown));
+        assert!(find("zzzz-none").is_empty());
     }
 }
 
@@ -525,15 +529,16 @@ fn opening_and_refreshing_sorted_view_keeps_selection_accurate() {
 }
 
 #[test]
-fn help_starts_with_the_focused_pane() {
+fn commands_start_with_the_focused_pane() {
+    let t = i18n::text(Language::En);
     for (pane, scope) in [
         (Pane::Library, HelpScope::Navigation),
         (Pane::Main, HelpScope::Track),
         (Pane::Queue, HelpScope::Queue),
     ] {
-        let entries = AppState::filtered_help(Language::En, "", pane);
-        assert_eq!(entries[0].scope, scope);
-        assert_eq!(entries.len(), i18n::text(Language::En).help.len());
+        let commands = find_commands(&Keymap::default(), "", pane, t);
+        assert_eq!(commands[0].scope(), scope);
+        assert_eq!(commands.len(), Action::ALL.len());
     }
 }
 

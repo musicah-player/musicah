@@ -82,7 +82,10 @@ pub(super) fn draw_now_playing(
         }
         None => (
             Line::styled(format!(" {icon} {}", t.nothing_playing), MUTED),
-            Line::styled(format!("   {}", t.press_slash_hint), MUTED),
+            Line::styled(
+                format!("   {}", state.keymap.fill(t.press_slash_hint, t)),
+                MUTED,
+            ),
         ),
     };
 

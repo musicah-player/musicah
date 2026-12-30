@@ -50,19 +50,7 @@ pub(super) fn draw_preview_cover(
     ])
     .areas(area);
 
-    if !modal_open {
-        let padded = Rect::new(
-            img_slot.x.saturating_add(1),
-            img_slot.y,
-            img_slot.width.saturating_sub(2),
-            img_slot.height,
-        );
-        let font_size = covers.font_size;
-        if let Some(proto) = covers.preview.as_mut() {
-            let sq = square_area_in(padded, font_size);
-            render_square_cover(frame, sq, proto);
-        }
-    }
+    draw_cover(frame, img_slot, covers, modal_open);
 
     if has_caption && let Some(title) = &covers.preview_title {
         let max_w = caption_slot.width.saturating_sub(2) as usize;
@@ -81,11 +69,29 @@ pub(super) fn draw_preview_cover(
     }
 }
 
+/// The cover alone, one column away from the sides.
+pub(super) fn draw_cover(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    covers: &mut CoverProtocols,
+    modal_open: bool,
+) {
+    if modal_open {
+        return;
+    }
+    let width = area.width.saturating_sub(2);
+    let padded = Rect::new(area.x.saturating_add(1), area.y, width, area.height);
+    let font_size = covers.font_size;
+    if let Some(proto) = covers.preview.as_mut() {
+        render_square_cover(frame, square_area_in(padded, font_size), proto);
+    }
+}
+
 pub(super) fn render_square_cover(frame: &mut Frame<'_>, area: Rect, proto: &mut StatefulProtocol) {
     if area.width == 0 || area.height == 0 {
         return;
     }
-    let widget = StatefulImage::new().resize(Resize::Fit(Some(FilterType::Triangle)));
+    let widget = StatefulImage::new().resize(Resize::Scale(Some(FilterType::Triangle)));
     frame.render_stateful_widget(widget, area, proto);
 }
 

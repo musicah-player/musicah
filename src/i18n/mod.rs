@@ -7,6 +7,8 @@ mod it;
 
 use serde::{Deserialize, Serialize};
 
+use crate::keymap::Action;
+
 use en::EN;
 use it::IT;
 
@@ -42,24 +44,14 @@ impl Language {
     }
 }
 
-/// A single row in the searchable `F1` help modal.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct HelpEntry {
-    pub keys: &'static str,
-    pub action: &'static str,
-    pub scope: HelpScope,
-}
-
-/// Help section: the ones about the focused pane are listed first.
+/// Section of the commands: the ones about the focused pane are listed first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HelpScope {
     Playback,
     Track,
     List,
     Queue,
-    Playlist,
     Navigation,
-    Search,
     General,
 }
 
@@ -79,7 +71,7 @@ pub struct Text {
     pub shuffle_label: &'static str,
     pub on: &'static str,
     pub off: &'static str,
-    pub f1_help: &'static str,
+    pub f1_menu: &'static str,
 
     // Navigation / panes
     pub pane_library: &'static str,
@@ -126,8 +118,6 @@ pub struct Text {
     pub modal_import_hint: &'static str,
     pub modal_add_to_playlist_prefix: &'static str,
     pub modal_add_to_playlist_suffix: &'static str,
-    pub modal_help_title: &'static str,
-    pub modal_help_filter: &'static str,
 
     // Track info modal
     pub info_title: &'static str,
@@ -284,9 +274,10 @@ pub struct Text {
     pub hint_playlist: &'static str,
     pub hint_save_album: &'static str,
     pub hint_remove: &'static str,
-    pub hint_move: &'static str,
+    pub hint_move_up: &'static str,
     pub hint_save: &'static str,
     pub hint_clear: &'static str,
+    pub hint_everything: &'static str,
     pub hint_undo: &'static str,
     pub hint_back: &'static str,
     pub hint_search: &'static str,
@@ -294,8 +285,7 @@ pub struct Text {
     pub hint_rename: &'static str,
     pub hint_delete: &'static str,
     pub hint_favorite: &'static str,
-    pub hint_all_keys: &'static str,
-    pub hint_scroll: &'static str,
+    pub hint_menu: &'static str,
     pub hint_close: &'static str,
     pub empty_favorites: &'static str,
     pub empty_local: &'static str,
@@ -331,9 +321,49 @@ pub struct Text {
     pub tools_failed: &'static str,
     pub tools_rolled_back: &'static str,
     pub toast_offline_unavailable: &'static str,
+    pub key_space: &'static str,
+    pub key_delete: &'static str,
+    pub key_insert: &'static str,
+    pub key_home: &'static str,
+    pub key_end: &'static str,
+    pub key_page_up: &'static str,
+    pub key_page_down: &'static str,
+    pub key_shift: &'static str,
+    pub tab_commands: &'static str,
+    pub tab_settings: &'static str,
+    pub help_type_to_search: &'static str,
+    pub hint_change_key: &'static str,
+    pub hint_reset: &'static str,
+    pub hint_change: &'static str,
+    pub hint_cancel: &'static str,
+    pub key_press: &'static str,
+    pub key_none: &'static str,
+    pub key_fixed: &'static str,
+    pub key_reserved: &'static str,
+    pub key_unusable: &'static str,
+    pub key_taken: &'static str,
+    pub key_take: &'static str,
+    pub set_language: &'static str,
+    pub set_language_note: &'static str,
+    pub set_folder: &'static str,
+    pub set_folder_note: &'static str,
+    pub set_output: &'static str,
+    pub set_output_system: &'static str,
+    pub set_output_note: &'static str,
+    pub set_loudness: &'static str,
+    pub set_loudness_note: &'static str,
+    pub set_source: &'static str,
+    pub set_source_note: &'static str,
+    pub set_meters: &'static str,
+    pub set_meters_note: &'static str,
+    pub set_next_start: &'static str,
+    pub toast_settings_not_saved: &'static str,
+    pub toast_folder_missing: &'static str,
+    pub toast_keys_ignored: &'static str,
     /// Labels indexed by [`HelpScope`].
-    pub help_scopes: [&'static str; 8],
-    pub help: &'static [HelpEntry],
+    pub help_scopes: [&'static str; 6],
+    /// What a command does.
+    pub action: fn(Action) -> &'static str,
     pub about: AboutText,
 }
 

@@ -3,6 +3,7 @@
 //! No terminal and no threads here, so that every change can be tested.
 
 mod activity;
+mod help;
 mod navigation;
 mod overlay;
 mod search;
@@ -11,6 +12,7 @@ mod sort_filter;
 mod view;
 
 pub use activity::ActivityKind;
+pub use help::{HelpMode, HelpTab, HelpWindow, KeyRefused, Setting};
 pub use overlay::Overlay;
 pub use search::SearchMode;
 pub use selection::PreviewTarget;
@@ -23,8 +25,9 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use crate::config::SearchSource;
+use crate::config::{Config, SearchSource};
 use crate::i18n::{self, Language};
+use crate::keymap::Keymap;
 use crate::library::{LibraryTrack, PlaylistSummary};
 use crate::queue::Queue;
 use crate::tui::sort::SortSpec;
@@ -121,11 +124,16 @@ pub struct AppState {
     /// something plays.
     pub resume: Option<Duration>,
     pub show_meters: bool,
+    /// Only queue and cover, as long as the queue is the focused pane.
+    pub compact: bool,
+    pub keymap: Keymap,
+    /// The settings as they are now, also those good from the next start.
+    pub settings: Config,
+    /// Audio outputs to choose from, read when the settings are opened.
+    pub outputs: Vec<String>,
     /// Local music folder as shown to the user.
     pub music_dir: String,
-    /// Largest useful help scroll, measured while drawing.
-    pub help_max_scroll: Cell<usize>,
-    /// The same for the Track Info modal.
+    /// Largest useful scroll of the Track Info modal, measured while drawing.
     pub track_info_max_scroll: Cell<u16>,
     pub playlists: Vec<PlaylistSummary>,
     pub favorite_refs: HashSet<TrackRef>,
@@ -172,8 +180,11 @@ impl AppState {
             undo: Vec::new(),
             resume: None,
             show_meters: true,
+            compact: false,
+            keymap: Keymap::default(),
+            settings: Config::default(),
+            outputs: Vec::new(),
             music_dir: "~/Music".into(),
-            help_max_scroll: Cell::new(0),
             track_info_max_scroll: Cell::new(0),
             playlists: Vec::new(),
             favorite_refs: HashSet::new(),

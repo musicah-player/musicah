@@ -106,7 +106,8 @@ On Windows:
 
 **Yours**
 
-- [Settings](#settings) in one readable file, and a library that stays on your computer
+- The keys you prefer, and [settings](#settings) in a menu or in one readable file
+- A library that stays on your computer
 - In English or Italian, and easy to [translate](CONTRIBUTING.md#adding-a-language)
 - Media keys and desktop controls on Linux
 - Free software, with code that is meant to be [read and changed](CONTRIBUTING.md)
@@ -139,7 +140,7 @@ Linux, other programs can also control the interface through MPRIS, for example 
 ## First steps
 
 Type `musicah`. The last row always shows the keys that matter where you are, and
-`F1` lists them all.
+`F1` opens the menu: every command with its key, and the settings.
 
 | Key | What it does |
 |---|---|
@@ -150,13 +151,16 @@ Type `musicah`. The last row always shows the keys that matter where you are, an
 | `s` | Keep in Favorites |
 | `m` | Add to a playlist |
 | `R` | Read the music in your folder |
-| `L` | Switch between English and Italian |
+| `0` | Show only queue and cover, for a small window in a corner of the screen |
+| `F1` | All the commands. `Enter` on one of them gives it the key you like |
 | `q` | Quit: next time you find the queue where you left it |
 
 ## Settings
 
-They are all optional, in `~/.config/musicah/config.toml` on Linux and
-`%APPDATA%\musicah\config.toml` on Windows.
+The most common ones are in the menu: `F1`, then `Tab`. They are all in
+`~/.config/musicah/config.toml` on Linux and `%APPDATA%\musicah\config.toml` on Windows,
+and they are all optional. The menu changes only its own values there, and leaves your
+comments alone.
 
 ```toml
 music_dir = "~/Music"
@@ -188,6 +192,26 @@ target_lufs = -14.0    # higher is louder
 max_boost_db = 6.0     # how much a quiet track can be raised
 ```
 
+The keys you choose in the menu go in a section too. One key or more for each command;
+an empty one means no key:
+
+```toml
+[keys]
+volume_up = "."
+volume_down = ","
+next = ["n", "ctrl+right"]
+meters = ""
+```
+
+Commands: `play_pause`, `next`, `previous`, `forward`, `rewind`, `forward_more`,
+`rewind_more`, `volume_up`, `volume_down`, `repeat`, `shuffle`, `enqueue`, `play_next`,
+`favorite`, `add_to_playlist`, `go_to_artist`, `go_to_album`, `info`, `download`,
+`shuffle_list`, `save_album`, `filter`, `downloaded_only`, `sort`, `invert_sort`,
+`back`, `remove`, `move_down`, `move_up`, `save_queue`, `clear_queue`, `undo`,
+`new_playlist`, `rename_playlist`, `import_playlist`, `search`, `down`, `up`,
+`page_down`, `page_up`, `top`, `bottom`, `compact`, `meters`, `rescan`, `language`,
+`help`, `quit`.
+
 </details>
 
 <details>
@@ -203,8 +227,7 @@ max_boost_db = 6.0     # how much a quiet track can be raised
 
 ## What comes next
 
-- **More ways to make it yours**: themes, keys of your choice, more languages, and
-  plugins later on
+- **More ways to make it yours**: themes, more languages, and plugins later on
 - **More sources**, such as Spotify and Apple Music, starting from your playlists. Their
   music is protected, so how far it can go depends on what they allow
 - Lyrics, and media keys on Windows

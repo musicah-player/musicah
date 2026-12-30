@@ -4,12 +4,14 @@
 //! is optional as well, so a partial file keeps the defaults for everything it
 //! does not mention.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
 use crate::dsp::gain::Normalization;
 use crate::i18n::Language;
+use crate::keymap::KeyNames;
 use crate::paths::expand_tilde;
 
 /// Default online catalog source for searches.
@@ -58,6 +60,9 @@ pub struct Config {
     /// Name of the logo to show (see [`crate::logo`]); an unknown one means the
     /// default.
     pub logo: String,
+    /// Keys chosen by the user, by the name of what they do (see
+    /// [`crate::keymap`]).
+    pub keys: BTreeMap<String, KeyNames>,
 }
 
 impl Default for Config {
@@ -73,6 +78,7 @@ impl Default for Config {
             stream_resolve_attempts: DEFAULT_STREAM_RESOLVE_ATTEMPTS,
             update_tools: true,
             logo: crate::logo::DEFAULT.to_owned(),
+            keys: BTreeMap::new(),
         }
     }
 }
@@ -226,6 +232,9 @@ mod tests {
             enabled = false
             target_lufs = -18.0
             max_boost_db = 3.0
+            [keys]
+            next = "."
+            quit = ["q", "ctrl+q"]
             "#,
         );
         assert_eq!(
@@ -245,6 +254,13 @@ mod tests {
                 stream_resolve_attempts: 7,
                 update_tools: false,
                 logo: "soft".to_owned(),
+                keys: BTreeMap::from([
+                    ("next".to_owned(), KeyNames::One(".".to_owned())),
+                    (
+                        "quit".to_owned(),
+                        KeyNames::Many(vec!["q".to_owned(), "ctrl+q".to_owned()])
+                    ),
+                ]),
             }
         );
     }

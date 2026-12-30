@@ -8,17 +8,23 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::ListItem;
 
+use crate::engine::Status;
 use crate::i18n::Text;
 use crate::tui::state::{AppState, Pane};
 
 use crate::types::format_duration;
 
-use super::cover::{CoverProtocols, draw_preview_cover, square_rows_for_cols};
+use super::cover::{CoverProtocols, draw_cover, draw_preview_cover, square_rows_for_cols};
 use super::main_list::draw_empty_message;
+use super::now_playing::draw_now_playing;
 use super::rows::{draw_rows, selection_prefix};
 use super::style::{ACCENT, MUTED, PLAYING, SECONDARY, bold};
 use super::text::{text_width, truncate_chars};
 use super::{draw_hrule, draw_section_header};
+
+const COMPACT_MAX_WIDTH: u16 = 60;
+const MIN_QUEUE_ROWS: u16 = 6;
+const PLAYING_ROWS: u16 = 3;
 
 /// Draws the right column: borderless Up Next queue on top, hairline divider,
 /// and a dynamically scaled 1:1 square cover preview + centered caption below.
@@ -57,7 +63,40 @@ pub(super) fn draw_right_column(
     draw_preview_cover(frame, preview, covers, state.modal_open());
 }
 
-pub(super) fn draw_queue_pane(frame: &mut Frame<'_>, area: Rect, state: &AppState, t: &Text) {
+/// Only queue, cover and what is playing, for a small window kept in a corner.
+pub(super) fn draw_compact(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    state: &AppState,
+    status: &Status,
+    covers: &mut CoverProtocols,
+    t: &Text,
+) {
+    // In a large window it stays a column, in the middle.
+    let width = area.width.min(COMPACT_MAX_WIDTH);
+    let x = area.x + (area.width - width) / 2;
+    let area = Rect::new(x, area.y, width, area.height);
+
+    let room = area
+        .height
+        .saturating_sub(MIN_QUEUE_ROWS + 1 + PLAYING_ROWS);
+    let cover_rows = square_rows_for_cols(width.saturating_sub(2), covers.font_size).min(room);
+    // Smaller than this it would be a stain.
+    let cover_rows = if cover_rows < 4 { 0 } else { cover_rows };
+    let [queue, divider, cover, playing] = Layout::vertical([
+        Constraint::Min(2),
+        Constraint::Length(1),
+        Constraint::Length(cover_rows),
+        Constraint::Length(PLAYING_ROWS),
+    ])
+    .areas(area);
+    draw_queue_pane(frame, queue, state, t);
+    draw_hrule(frame, divider);
+    draw_cover(frame, cover, covers, state.modal_open());
+    draw_now_playing(frame, playing, state, status, t);
+}
+
+fn draw_queue_pane(frame: &mut Frame<'_>, area: Rect, state: &AppState, t: &Text) {
     let active = state.pane == Pane::Queue;
     let current_idx = state.queue.current_index();
 
@@ -77,7 +116,7 @@ pub(super) fn draw_queue_pane(frame: &mut Frame<'_>, area: Rect, state: &AppStat
 
     let list_w = list.width as usize;
     if state.queue.is_empty() {
-        draw_empty_message(frame, list, t.empty_queue);
+        draw_empty_message(frame, list, &state.keymap.fill(t.empty_queue, t));
         return;
     }
     let tracks = state.queue.items();

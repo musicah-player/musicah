@@ -8,6 +8,7 @@ use ratatui::widgets::Paragraph;
 
 use crate::engine::Status;
 use crate::i18n::Text;
+use crate::keymap::Action;
 use crate::queue::RepeatMode;
 use crate::tui::state::{AppState, NavItem, Pane, TrackListKind};
 
@@ -22,8 +23,8 @@ const HEADER_FORMAT_MIN: u16 = 100;
 /// do not fit are left out; the way to the full help always stays.
 pub(super) fn draw_hints(frame: &mut Frame<'_>, area: Rect, state: &AppState, t: &Text) {
     let hints = contextual_hints(state, t);
-    let hint_width = |(key, label): &(&str, &str)| text_width(key) + 1 + text_width(label);
-    let help = ("F1", t.hint_all_keys);
+    let hint_width = |(key, label): &Hint| text_width(key) + 1 + text_width(label);
+    let help = ("F1".to_owned(), t.hint_menu);
     let mut room = (area.width as usize).saturating_sub(2 + hint_width(&help));
     let mut shown = Vec::new();
     for hint in hints {
@@ -48,56 +49,68 @@ pub(super) fn draw_hints(frame: &mut Frame<'_>, area: Rect, state: &AppState, t:
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
-fn contextual_hints(state: &AppState, t: &Text) -> Vec<(&'static str, &'static str)> {
+/// The key of an action and what it does here.
+type Hint = (String, &'static str);
+
+fn contextual_hints(state: &AppState, t: &Text) -> Vec<Hint> {
     let mut hints = Vec::new();
+    // Without a key there is nothing to suggest.
+    let mut hint = |action, label| {
+        if let Some(key) = state.keymap.label(action, t) {
+            hints.push((key, label));
+        }
+    };
     match state.pane {
         Pane::Library => {
-            hints.push((t.key_enter, t.hint_open));
-            hints.push(("/", t.hint_search));
-            hints.push(("4-9", t.hint_sections));
-            hints.push(("n", t.hint_new_playlist));
+            hint(Action::Open, t.hint_open);
+            hint(Action::Search, t.hint_search);
+            hint(Action::OpenSection, t.hint_sections);
+            hint(Action::NewPlaylist, t.hint_new_playlist);
             if matches!(state.selected_nav(), Some(NavItem::Playlist(_))) {
-                hints.push(("e", t.hint_rename));
-                hints.push(("d", t.hint_delete));
+                hint(Action::RenamePlaylist, t.hint_rename);
+                hint(Action::Remove, t.hint_delete);
             }
         }
         Pane::Main => {
             let on_track = state.selected_track().is_some();
             let on_album = state.highlighted_album().is_some();
             if on_track {
-                hints.push((t.key_enter, t.hint_play));
-                hints.push(("a", t.hint_queue));
-                hints.push(("s", t.hint_favorite));
-                hints.push(("m", t.hint_playlist));
+                hint(Action::Open, t.hint_play);
+                hint(Action::Enqueue, t.hint_queue);
+                hint(Action::Favorite, t.hint_favorite);
+                hint(Action::AddToPlaylist, t.hint_playlist);
                 if state.current_playlist_id().is_some() {
-                    hints.push(("d", t.hint_remove));
+                    hint(Action::Remove, t.hint_remove);
                 } else if matches!(state.track_list_kind(), Some(TrackListKind::Album(_))) {
-                    hints.push(("b", t.hint_save_album));
+                    hint(Action::SaveAlbum, t.hint_save_album);
                 }
             } else if on_album {
-                hints.push((t.key_enter, t.hint_open));
-                hints.push(("a", t.hint_queue));
-                hints.push(("b", t.hint_save_album));
+                hint(Action::Open, t.hint_open);
+                hint(Action::Enqueue, t.hint_queue);
+                hint(Action::SaveAlbum, t.hint_save_album);
             } else if !state.main_view.is_empty() {
-                hints.push((t.key_enter, t.hint_open));
+                hint(Action::Open, t.hint_open);
             }
             if state.can_go_back() {
-                hints.push(("Esc", t.hint_back));
+                hint(Action::Back, t.hint_back);
             }
-            hints.push(("/", t.hint_search));
+            hint(Action::Search, t.hint_search);
         }
         Pane::Queue => {
+            if state.compact {
+                hint(Action::Compact, t.hint_everything);
+            }
             if !state.queue.is_empty() {
-                hints.push((t.key_enter, t.hint_play));
-                hints.push(("d", t.hint_remove));
-                hints.push(("J/K", t.hint_move));
-                hints.push(("w", t.hint_save));
-                hints.push(("c", t.hint_clear));
+                hint(Action::Open, t.hint_play);
+                hint(Action::Remove, t.hint_remove);
+                hint(Action::MoveUp, t.hint_move_up);
+                hint(Action::SaveQueue, t.hint_save);
+                hint(Action::ClearQueue, t.hint_clear);
             }
             if !state.undo.is_empty() {
-                hints.push(("u", t.hint_undo));
+                hint(Action::Undo, t.hint_undo);
             }
-            hints.push(("/", t.hint_search));
+            hint(Action::Search, t.hint_search);
         }
     }
     hints
@@ -150,7 +163,7 @@ pub(super) fn draw_header(
             Style::default().fg(MUTED),
         );
         if show_help_key {
-            push(format!(" · {}", t.f1_help), bold(ACCENT));
+            push(format!(" · {}", t.f1_menu), bold(ACCENT));
         }
     }
     if let Some((done, total)) = state.download_progress() {

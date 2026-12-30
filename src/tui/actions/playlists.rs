@@ -146,10 +146,8 @@ pub(in crate::tui) fn remove_selected_playlist_entry(state: &mut AppState, libra
                 state.show_db_error(&err);
                 return;
             }
-            let msg = format!(
-                "{} ({}): {}",
-                t.toast_removed_from_playlist, t.undo_suffix, info.title
-            );
+            let undo = state.keymap.fill(t.undo_suffix, t);
+            let msg = format!("{} ({undo}): {}", t.toast_removed_from_playlist, info.title);
             state.push_undo(UndoAction::PlaylistRemoved {
                 playlist_id: pid,
                 position,
@@ -234,7 +232,7 @@ pub(in crate::tui) fn import_playlist(state: &mut AppState, ctx: &mut KeyCtx<'_>
     let message = format!("{} {path}…", t.busy_importing);
     let job = Job::ImportPlaylist {
         path: expand_tilde(Path::new(path)),
-        default_source: ctx.config.default_source,
+        default_source: state.settings.default_source,
     };
     ctx.start_job(state, ActivityKind::Library, message, job);
 }

@@ -40,7 +40,8 @@ On Windows, set `APPDATA` and `LOCALAPPDATA`.
 
 | Folder in `src` | What is in it |
 |---|---|
-| `tui/keys` | Which key does what |
+| `keymap` | The commands and their keys |
+| `tui/keys` | From a key to what it does |
 | `tui/actions` | What the keys do |
 | `tui/ui` | How the screen is drawn. The colors are in `style.rs` |
 | `tui/state` | What the interface knows: views, selection, search |
@@ -58,7 +59,7 @@ On Windows, set `APPDATA` and `LOCALAPPDATA`.
    text does not compile, so nothing can be forgotten.
 2. Add the language to `Language` in `src/i18n/mod.rs`; the compiler points at the few
    other places.
-3. `cargo test` checks that the help has the same entries in every language.
+3. Texts name a key by its command, as in `{search}`: `cargo test` checks the names.
 
 ## Pull requests
 

@@ -12,6 +12,7 @@ pub(crate) mod hash;
 pub(crate) mod i18n;
 pub(crate) mod import;
 mod json;
+pub(crate) mod keymap;
 pub(crate) mod library;
 pub(crate) mod links;
 pub(crate) mod logging;
@@ -19,6 +20,7 @@ pub(crate) mod logo;
 pub(crate) mod media_controls;
 pub(crate) mod paths;
 pub(crate) mod queue;
+pub(crate) mod settings_file;
 pub mod source;
 #[cfg(test)]
 mod temp_dir;

@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- `F1` opens a menu with every command and its key. `Enter` on a command gives it the key
+  you press next: handy on small keyboards
+- The same menu has the settings: language, music folder, audio output, even volume, where to
+  search first, level meters
+- `0` shows only the queue, the cover and what is playing, for a small window
+- Narrow windows show the cover under the queue
+- The installer for Windows waits for the antivirus to finish with the new file, instead of
+  stopping with an error, and an update that fails leaves the version you had
+
 ## 0.1.2
 
 The first song starts sooner, and going back to a song is immediate. Tried on Linux. On

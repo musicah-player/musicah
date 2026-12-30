@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, List, ListItem, ListState, Paragraph};
@@ -146,73 +146,6 @@ pub(super) fn draw_playlist_picker(
     let mut list_state = ListState::default();
     list_state.select(Some(selected.min(state.playlists.len())));
     frame.render_stateful_widget(list, area, &mut list_state);
-}
-
-pub(super) fn draw_help_modal(
-    frame: &mut Frame<'_>,
-    state: &AppState,
-    filter: &str,
-    scroll: usize,
-    t: &Text,
-) {
-    let entries = AppState::filtered_help(state.language, filter, state.pane);
-    let mut lines: Vec<Line<'_>> = Vec::with_capacity(entries.len() * 2);
-    let mut section = None;
-    for entry in &entries {
-        if section != Some(entry.scope) {
-            if section.is_some() {
-                lines.push(Line::raw(""));
-            }
-            section = Some(entry.scope);
-            lines.push(Line::styled(
-                format!(" {}", entry.scope.label(t).to_uppercase()),
-                bold(MUTED),
-            ));
-        }
-        lines.push(Line::from(vec![
-            Span::styled(format!("   {:<17}", entry.keys), bold(ACCENT)),
-            Span::raw(entry.action),
-        ]));
-    }
-    if lines.is_empty() {
-        lines.push(Line::styled(format!(" {}", t.help_no_match), MUTED));
-    }
-
-    let total = lines.len();
-    let height = u16::try_from(total + 4).unwrap_or(u16::MAX).max(12);
-    let area = centered_rect(78, height, frame.area());
-    let visible = usize::from(area.height.saturating_sub(4));
-    let max_scroll = total.saturating_sub(visible);
-    state.help_max_scroll.set(max_scroll);
-    let scroll = scroll.min(max_scroll);
-
-    let mut footer = vec![Span::raw(" ")];
-    if max_scroll > 0 {
-        footer.push(Span::styled("↑↓", ACCENT));
-        footer.push(Span::raw(format!(
-            " {} {}/{total} · ",
-            t.hint_scroll,
-            (scroll + visible).min(total)
-        )));
-    }
-    footer.push(Span::styled("Esc", ACCENT));
-    footer.push(Span::raw(format!(" {} ", t.hint_close)));
-
-    frame.render_widget(Clear, area);
-    let block = modal_block(format!(" {} ", t.modal_help_title)).title_bottom(Line::from(footer));
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    let [search, list] = Layout::vertical([Constraint::Length(2), Constraint::Min(1)]).areas(inner);
-    frame.render_widget(
-        Paragraph::new(Line::from(vec![
-            Span::styled(format!(" {}", t.modal_help_filter), MUTED),
-            Span::raw(filter),
-            Span::styled("█", ACCENT),
-        ])),
-        search,
-    );
-    let rows: Vec<Line<'_>> = lines.into_iter().skip(scroll).take(visible).collect();
-    frame.render_widget(Paragraph::new(rows), list);
 }
 
 pub(super) fn centered_rect(width: u16, height: u16, area: Rect) -> Rect {

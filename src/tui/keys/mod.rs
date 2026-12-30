@@ -1,10 +1,12 @@
 //! Which key does what. What they do is in [`super::actions`].
 
+mod help;
 pub(super) mod overlay;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use crate::i18n;
+use crate::keymap::{Action, Key};
+use crate::library::Library;
 use crate::queue::RepeatMode;
 use crate::tui::state::{AppState, Overlay, Pane};
 
@@ -24,142 +26,143 @@ pub(super) fn handle_key(key: KeyEvent, state: &mut AppState, ctx: &mut KeyCtx<'
         state.should_quit = true;
         return;
     }
-
-    if !matches!(state.overlay, Overlay::None) {
+    if state.modal_open() {
         handle_overlay_key(key, state, ctx);
-        return;
+    } else if let Some(action) = state.keymap.action(Key::from_event(key)) {
+        perform(action, key.code, state, ctx);
     }
-
-    if handle_global_key(key, state, ctx) {
-        return;
-    }
-    handle_list_key(key, state, ctx);
+    // Elsewhere there would be nothing left to see.
+    state.compact &= state.pane == Pane::Queue;
 }
 
-/// Pane switching, playback, language, help/search/info. Returns `true` if
-/// the key was consumed.
-fn handle_global_key(key: KeyEvent, state: &mut AppState, ctx: &mut KeyCtx<'_>) -> bool {
-    let t = i18n::text(state.language);
-    let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+/// `key` tells apart the keys of the actions that have one for each choice.
+fn perform(action: Action, key: KeyCode, state: &mut AppState, ctx: &mut KeyCtx<'_>) {
     let engine = ctx.engine;
-    match key.code {
-        KeyCode::Char('q') => state.should_quit = true,
-        KeyCode::F(1) | KeyCode::Char('?') => state.open_help(),
-        KeyCode::Char('/') => open_search(state, ctx),
-        KeyCode::Tab => state.pane = state.pane.next(),
-        KeyCode::BackTab => state.pane = state.pane.prev(),
-        KeyCode::Char('1') => state.pane = Pane::Library,
-        KeyCode::Char('2') => state.pane = Pane::Main,
-        KeyCode::Char('3') => state.pane = Pane::Queue,
-        // The Library sections, in sidebar order.
-        KeyCode::Char(c @ '4'..='9') => {
-            let index = c as usize - '4' as usize;
-            if let Some(item) = state.nav_items.get(index).cloned() {
-                open_nav_item(state, ctx, item);
-            }
-        }
-        KeyCode::Char('L') => switch_language(state, ctx),
-        KeyCode::Char('i') => open_track_info(state, ctx),
-
-        KeyCode::Char(' ') | KeyCode::Char('p') => ctx.toggle_play(state),
-        KeyCode::Left => engine.seek_by(if shift { -30 } else { -5 }),
-        KeyCode::Right => engine.seek_by(if shift { 30 } else { 5 }),
-        KeyCode::Char('+') | KeyCode::Char('=') => engine.step_volume(5),
-        KeyCode::Char('-') => engine.step_volume(-5),
-        KeyCode::Char('N') => ctx.play_next(state),
-        KeyCode::Char('P') => ctx.play_previous(state),
-        KeyCode::Char('r') => {
-            let mode_str = match state.queue.cycle_repeat() {
-                RepeatMode::Off => t.repeat_off,
-                RepeatMode::All => t.repeat_all,
-                RepeatMode::One => t.repeat_one,
-            };
-            state.set_toast(format!("{}: {mode_str}", t.toast_repeat));
-        }
-        KeyCode::Char('z') => {
-            let next = !state.queue.shuffle();
-            state.queue.set_shuffle(next);
-            state.queue_selected = state.queue.current_index().unwrap_or(0);
-            let label = if next { t.on } else { t.off };
-            state.set_toast(format!("{}: {label}", t.toast_shuffle));
-        }
-        KeyCode::Char('M') => {
-            state.show_meters = !state.show_meters;
-            let label = if state.show_meters { t.on } else { t.off };
-            state.set_toast(format!("{}: {label}", t.toast_meters));
-        }
-        _ => return false,
-    }
-    true
-}
-
-/// Navigation inside panes and actions on the selected track / list / queue.
-fn handle_list_key(key: KeyEvent, state: &mut AppState, ctx: &mut KeyCtx<'_>) {
     let library = ctx.library;
-    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-    match key.code {
-        KeyCode::Char('d') if ctrl => state.move_selection(10),
-        KeyCode::Char('u') if ctrl => state.move_selection(-10),
-        KeyCode::Char('u') => undo_last(state, library),
-        KeyCode::PageDown => state.move_selection(10),
-        KeyCode::PageUp => state.move_selection(-10),
-        KeyCode::Char('j') | KeyCode::Down => state.move_selection(1),
-        KeyCode::Char('k') | KeyCode::Up => state.move_selection(-1),
-        KeyCode::Char('g') => state.jump_top(),
-        KeyCode::Char('G') => state.jump_bottom(),
-        KeyCode::Backspace | KeyCode::Esc => go_back_or_clear_filter(state, library),
-        KeyCode::Enter => activate_selection(state, ctx),
-        KeyCode::Char('Z') => shuffle_play_selection(state, ctx),
+    match action {
+        Action::PlayPause => ctx.toggle_play(state),
+        Action::Next => ctx.play_next(state),
+        Action::Previous => ctx.play_previous(state),
+        Action::Forward => engine.seek_by(5),
+        Action::Rewind => engine.seek_by(-5),
+        Action::ForwardMore => engine.seek_by(30),
+        Action::RewindMore => engine.seek_by(-30),
+        Action::VolumeUp => engine.step_volume(5),
+        Action::VolumeDown => engine.step_volume(-5),
+        Action::Repeat => cycle_repeat(state),
+        Action::Shuffle => toggle_shuffle(state),
 
-        // Sorting & filtering
-        KeyCode::Char('o') => change_sort(state, AppState::cycle_sort),
-        KeyCode::Char('O') => change_sort(state, AppState::invert_sort),
-        KeyCode::Char('f') => open_filter(state),
-        KeyCode::Char('F') => toggle_offline_only(state),
-
-        KeyCode::Char('s') => toggle_favorite_selected(state, library),
-        KeyCode::Char('D') => download_selected(state, ctx),
-        KeyCode::Char('b') => toggle_saved(state, library),
-        KeyCode::Char(c @ ('a' | 'A')) if state.pane == Pane::Main => {
-            enqueue_selected(state, ctx, c == 'A')
+        Action::Open => activate_selection(state, ctx),
+        Action::Enqueue | Action::PlayNext if state.pane == Pane::Main => {
+            enqueue_selected(state, ctx, action == Action::PlayNext);
         }
-        KeyCode::Char('v') => go_to_artist(state, ctx),
-        KeyCode::Char('V') => go_to_album(state, ctx),
-        KeyCode::Char('m') => open_playlist_picker(state, library),
-        KeyCode::Char('n') => {
+        Action::Enqueue | Action::PlayNext => {}
+        Action::Favorite => toggle_favorite_selected(state, library),
+        Action::AddToPlaylist => open_playlist_picker(state, library),
+        Action::GoToArtist => go_to_artist(state, ctx),
+        Action::GoToAlbum => go_to_album(state, ctx),
+        Action::Info => open_track_info(state, ctx),
+        Action::Download => download_selected(state, ctx),
+
+        Action::ShuffleList => shuffle_play_selection(state, ctx),
+        Action::SaveAlbum => toggle_saved(state, library),
+        Action::Filter => open_filter(state),
+        Action::DownloadedOnly => toggle_offline_only(state),
+        Action::Sort => change_sort(state, AppState::cycle_sort),
+        Action::InvertSort => change_sort(state, AppState::invert_sort),
+        Action::Back => go_back_or_clear_filter(state, library),
+
+        Action::Remove => match state.pane {
+            Pane::Library => request_delete_playlist(state),
+            Pane::Main => remove_selected_playlist_entry(state, library),
+            Pane::Queue => remove_selected_queue_item(state),
+        },
+        Action::MoveDown => move_track(state, library, 1),
+        Action::MoveUp => move_track(state, library, -1),
+        Action::SaveQueue if state.pane == Pane::Queue => request_save_queue(state),
+        Action::ClearQueue if state.pane == Pane::Queue => clear_queue(state),
+        Action::SaveQueue | Action::ClearQueue => {}
+        Action::Undo => undo_last(state, library),
+        Action::NewPlaylist => {
             state.overlay = Overlay::NewPlaylist {
                 name: String::new(),
                 add_track: None,
             };
         }
-        KeyCode::Char('e') => request_rename_playlist(state),
-        KeyCode::Char('I') => {
+        Action::RenamePlaylist => request_rename_playlist(state),
+        Action::ImportPlaylist => {
             state.overlay = Overlay::ImportPlaylist {
                 path: String::new(),
             };
         }
-        KeyCode::Char('R') => scan_music(state, ctx),
-        KeyCode::Char('d') | KeyCode::Delete => match state.pane {
-            Pane::Library => request_delete_playlist(state),
-            Pane::Main => remove_selected_playlist_entry(state, library),
-            Pane::Queue => remove_selected_queue_item(state),
-        },
-        KeyCode::Char('x') if state.pane == Pane::Queue => {
-            remove_selected_queue_item(state);
+
+        Action::Search => open_search(state, ctx),
+        Action::SwitchPane => {
+            state.pane = match key {
+                KeyCode::Char('1') => Pane::Library,
+                KeyCode::Char('2') => Pane::Main,
+                KeyCode::Char('3') => Pane::Queue,
+                KeyCode::BackTab => state.pane.prev(),
+                _ => state.pane.next(),
+            }
         }
-        KeyCode::Char('c') if state.pane == Pane::Queue => {
-            clear_queue(state);
+        Action::OpenSection => {
+            // In the order of the sidebar.
+            if let KeyCode::Char(c @ '4'..='9') = key
+                && let Some(item) = state.nav_items.get(c as usize - '4' as usize).cloned()
+            {
+                open_nav_item(state, ctx, item);
+            }
         }
-        KeyCode::Char('w') if state.pane == Pane::Queue => request_save_queue(state),
-        KeyCode::Char('J') if state.pane == Pane::Queue => move_queue_item(state, 1),
-        KeyCode::Char('K') if state.pane == Pane::Queue => move_queue_item(state, -1),
-        KeyCode::Char('J') if state.pane == Pane::Main => {
-            reorder_playlist_entry(state, library, 1);
+        Action::Down => state.move_selection(1),
+        Action::Up => state.move_selection(-1),
+        Action::PageDown => state.move_selection(10),
+        Action::PageUp => state.move_selection(-10),
+        Action::Top => state.jump_top(),
+        Action::Bottom => state.jump_bottom(),
+
+        Action::Compact => state.toggle_compact(),
+        Action::Meters => {
+            state.show_meters = !state.show_meters;
+            let t = state.text();
+            announce(state, t.toast_meters, state.show_meters);
         }
-        KeyCode::Char('K') if state.pane == Pane::Main => {
-            reorder_playlist_entry(state, library, -1);
-        }
-        _ => {}
+        Action::Rescan => scan_music(state, ctx),
+        Action::Language => switch_language(state, ctx),
+        Action::Help => state.open_help(),
+        Action::Quit => state.should_quit = true,
+    }
+}
+
+fn cycle_repeat(state: &mut AppState) {
+    let t = state.text();
+    let mode = match state.queue.cycle_repeat() {
+        RepeatMode::Off => t.repeat_off,
+        RepeatMode::All => t.repeat_all,
+        RepeatMode::One => t.repeat_one,
+    };
+    state.set_toast(format!("{}: {mode}", t.toast_repeat));
+}
+
+fn toggle_shuffle(state: &mut AppState) {
+    let next = !state.queue.shuffle();
+    state.queue.set_shuffle(next);
+    state.queue_selected = state.queue.current_index().unwrap_or(0);
+    let t = state.text();
+    announce(state, t.toast_shuffle, next);
+}
+
+fn announce(state: &mut AppState, what: &str, on: bool) {
+    let t = state.text();
+    state.set_toast(format!("{what}: {}", if on { t.on } else { t.off }));
+}
+
+/// In the queue or in a playlist.
+fn move_track(state: &mut AppState, library: &Library, by: isize) {
+    match state.pane {
+        Pane::Queue => move_queue_item(state, by),
+        Pane::Main => reorder_playlist_entry(state, library, by),
+        Pane::Library => {}
     }
 }
 

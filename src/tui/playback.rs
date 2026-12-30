@@ -103,6 +103,7 @@ impl KeyCtx<'_> {
                 state.resume = self.play_ctrl.start_at.take();
                 self.play_ctrl.failures += 1;
                 let (reason, skippable) = failure_reason(&error, source, t);
+                let reason = state.keymap.fill(&reason, t);
                 let may_skip = skippable
                     && self.play_ctrl.failures < MAX_SKIPPED_FAILURES.min(state.queue.len());
                 let next = if may_skip {

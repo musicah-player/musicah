@@ -7,6 +7,7 @@ mod albums;
 mod list;
 mod playlists;
 mod queue;
+mod settings;
 mod tracks;
 
 pub(super) use albums::{album_queued_toast, enqueue_tracks, toggle_saved};
@@ -21,7 +22,10 @@ pub(super) use queue::{
     clear_queue, enqueue_selected, move_queue_item, remove_selected_queue_item, request_save_queue,
     shuffle_play_selection, undo_last,
 };
+pub(super) use settings::{assign_key, change_setting, list_audio_outputs, reset_key, save_folder};
 pub(super) use tracks::{download_selected, go_to_album, go_to_artist, toggle_favorite_selected};
+
+use std::path::Path;
 
 use crate::config::Config;
 use crate::covers::{CoverLoader, CoverSlot};
@@ -53,6 +57,7 @@ pub(in crate::tui) struct KeyCtx<'a> {
     pub covers: &'a CoverLoader,
     pub cover_protocols: &'a mut CoverProtocols,
     pub config: &'a Config,
+    pub config_path: &'a Path,
     pub play_ctrl: &'a mut PlayControl,
     pub session_language_override: &'a mut Option<Language>,
 }

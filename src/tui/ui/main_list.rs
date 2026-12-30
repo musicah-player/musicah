@@ -64,7 +64,8 @@ fn draw_main_list(frame: &mut Frame<'_>, area: Rect, state: &AppState, status: &
         draw_section_header(frame, heading, &title.to_uppercase(), &right, active);
     }
     if state.main_view.is_empty() {
-        draw_empty_message(frame, list, &empty_view_message(state, t));
+        let message = state.keymap.fill(&empty_view_message(state, t), t);
+        draw_empty_message(frame, list, &message);
     } else {
         draw_main_rows(frame, list, state, status, t);
     }
@@ -88,7 +89,7 @@ fn view_heading<'a>(state: &'a AppState, t: &Text) -> (&'a str, String) {
         } => {
             let right = match kind {
                 TrackListKind::Album(album) if album.saved => t.album_saved_badge.to_string(),
-                TrackListKind::Album(_) => t.album_save_hint.to_string(),
+                TrackListKind::Album(_) => state.keymap.fill(t.album_save_hint, t),
                 // The only news that comes to a list by itself.
                 _ if matches!(&state.awaiting_soundcloud, Some((_, of)) if of == title) => {
                     format!("{} · SoundCloud…", rows.len())
