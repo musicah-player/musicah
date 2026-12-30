@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.1.3
+
+Lyrics, and a menu to choose your keys and settings. Tried on Linux. On Windows it passes the
+automatic tests, but nobody has used this version there yet: reports are welcome.
 
 - `F1` opens a menu with every command and its key. `Enter` on a command gives it the key
   you press next: handy on small keyboards
