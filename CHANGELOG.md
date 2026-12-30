@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Many more audio formats: Monkey's Audio, WavPack, DSD, WMA, Musepack, TTA, DTS and others
+  play through ffmpeg, if it is installed. AIFF, CAF, MP2 and ADPCM need nothing
+- A file is recognized by what is inside, also with a wrong extension or without one
+- HE-AAC, common in recordings from the radio, has its high frequencies back
+- AAC and Opus with more than two channels play, in stereo
+- `musicah play` no longer makes loud noise with some formats that it did not know
+
 ## 0.1.3
 
 Lyrics, and a menu to choose your keys and settings. Tried on Linux. On Windows it passes the

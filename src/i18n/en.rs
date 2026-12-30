@@ -251,6 +251,7 @@ pub const EN: Text = Text {
     fail_age: "needs a YouTube age check",
     fail_protected: "protected, cannot be streamed",
     fail_unavailable: "not available",
+    fail_ffmpeg: "needs ffmpeg, which is not installed",
     fail_offline: "no connection. Press {play_pause} to try again",
     fail_limited: "is limiting requests, try again in a moment",
     fail_generic: "cannot be played",

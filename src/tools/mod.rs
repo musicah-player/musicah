@@ -23,7 +23,7 @@ use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use copies::{Version, find_in_path, program_version, scan_dirs};
+use copies::{Version, ffmpeg_version, find_in_path, program_version, scan_dirs};
 use release::{latest_release, ytdlp_asset};
 use toolbox::Toolbox;
 
@@ -119,7 +119,7 @@ pub struct Installed {
 }
 
 /// What is installed now, without downloading anything.
-pub fn installed(root: PathBuf) -> [Installed; 2] {
+pub fn installed(root: PathBuf) -> [Installed; 3] {
     let toolbox = Toolbox::open(root);
     toolbox.measure_system();
     let state = toolbox.lock();
@@ -142,6 +142,11 @@ pub fn installed(root: PathBuf) -> [Installed; 2] {
                 None => managed_deno.map(|(version, _)| version.to_string()),
             },
         },
+        Installed {
+            name: "ffmpeg",
+            managed: false,
+            version: ffmpeg().and_then(|program| ffmpeg_version(&program)),
+        },
     ]
 }
 
@@ -162,6 +167,11 @@ pub fn stop() {
 
 pub fn next_event() -> Option<ToolEvent> {
     TOOLBOX.get()?.lock().events.pop_front()
+}
+
+/// The ffmpeg to use for the rarer formats.
+pub fn ffmpeg() -> Option<PathBuf> {
+    find_in_path("ffmpeg")
 }
 
 /// A command for `binary`. [`YTDLP`] means the best copy available, waiting

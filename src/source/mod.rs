@@ -1,7 +1,9 @@
 //! Byte sources for the demuxer: local files, progressive HTTP and HLS.
 
+pub mod helper;
 pub mod hls;
 pub mod http;
+pub mod identify;
 pub mod scan;
 pub mod tags;
 pub mod ytdlp;

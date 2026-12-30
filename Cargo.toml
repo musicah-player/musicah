@@ -10,7 +10,7 @@ authors = ["Cumulo"]
 publish = false
 
 [dependencies]
-symphonia = { version = "0.6.1", default-features = false, features = ["flac", "mp3", "aac", "alac", "vorbis", "pcm", "wav", "mkv", "ogg", "isomp4"] }
+symphonia = { version = "0.6.1", default-features = false, features = ["flac", "mp1", "mp2", "mp3", "aac", "alac", "vorbis", "pcm", "adpcm", "wav", "aiff", "caf", "mkv", "ogg", "isomp4"] }
 symphonia-adapter-libopus = { version = "0.3.0", default-features = false }
 cpal = "0.18.2"
 rtrb = "0.4.1"

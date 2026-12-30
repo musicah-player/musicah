@@ -8,7 +8,7 @@ mod fallback;
 mod innertube;
 mod ranking;
 
-pub use ranking::{is_lossless_local, is_soundcloud_preview};
+pub use ranking::is_soundcloud_preview;
 
 use std::collections::BTreeMap;
 use std::time::Duration;

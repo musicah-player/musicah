@@ -7,7 +7,7 @@ use crate::import::is_explicit;
 use crate::links;
 use crate::logo::{self, Logo};
 use crate::paths::expand_tilde;
-use crate::source::scan::is_supported_audio;
+use crate::source::identify::is_audio_name;
 use crate::types::TrackRef;
 
 pub(super) const USAGE: &str = "\
@@ -102,7 +102,7 @@ pub(super) fn classify(target: &OsStr, exists: impl Fn(&Path) -> bool) -> Target
         None => {}
     }
     let path = expand_tilde(Path::new(target));
-    if exists(&path) || is_supported_audio(&path) || is_explicit(&text) {
+    if exists(&path) || is_audio_name(&path) || is_explicit(&text) {
         Target::File(path)
     } else {
         Target::Query(text.trim().to_string())

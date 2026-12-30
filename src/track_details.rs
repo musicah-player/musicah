@@ -15,6 +15,7 @@ use serde_json::Value;
 use crate::json::{non_empty, text};
 use crate::source::http::agent_with_timeout;
 use crate::source::ytdlp::YtDlp;
+use crate::source::{helper, tags};
 use crate::types::TrackRef;
 
 const INNERTUBE_PLAYER_URL: &str = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false";
@@ -251,8 +252,18 @@ pub fn read_local_details(path: &Path) -> crate::Result<TrackDetails> {
         d.file_size_bytes = Some(meta.len());
     }
 
-    let tagged = lofty::read_from_path(path)
-        .map_err(|err| crate::Error::Media(format!("lofty read failed: {err}")))?;
+    let tagged = match tags::read_tagged(path) {
+        Ok(tagged) => tagged,
+        Err(_) => {
+            let described = helper::describe(path)?;
+            d.audio_codec = described.codec.clone();
+            d.bitrate_kbps = described.bitrate_kbps;
+            d.sample_rate = described.sample_rate;
+            d.genre = described.tag("genre").map(str::to_owned);
+            d.release_date = described.tag("date").map(str::to_owned);
+            return Ok(d);
+        }
+    };
 
     let props = tagged.properties();
     d.audio_codec = Some(format!("{:?}", tagged.file_type()));

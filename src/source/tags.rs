@@ -9,13 +9,18 @@ use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use lofty::file::{AudioFile, TaggedFileExt};
+use lofty::error::FileParseError;
+use lofty::file::{AudioFile, FileType, TaggedFile, TaggedFileExt};
+use lofty::probe::Probe;
 use lofty::tag::{Accessor, ItemKey, Tag};
 
 use crate::dsp::gain::{lufs_from_r128_q78, lufs_from_replaygain, parse_replaygain_db};
 use crate::json::non_empty;
 use crate::types::{GainInfo, GainOrigin, TrackInfo, TrackRef};
 use crate::{Error, Result};
+
+use super::helper::{self, Description};
+use super::identify::{self, Content};
 
 /// EBML header magic shared by Matroska (`.mka`) and WebM (`.webm`) files.
 const EBML_MAGIC: [u8; 4] = [0x1A, 0x45, 0xDF, 0xA3];
@@ -37,27 +42,27 @@ pub fn read_local(path: &Path) -> Result<TrackInfo> {
 /// Like [`read_local`], also reporting whether the title came from an embedded
 /// tag rather than a filename fallback.
 ///
-/// Containers not parsed by `lofty` (notably `.webm` / `.mka` downloaded from
-/// YouTube Opus 251) degrade cleanly to filename-based metadata after checking
-/// the EBML container magic so corrupt files are still rejected.
+/// What `lofty` does not read is described by ffmpeg. Without it, the rarer
+/// formats and `.webm` / `.mka` (such as the downloads from YouTube) are named
+/// after the file, if they begin as they should: corrupt files are rejected.
 pub fn read_local_detailed(path: &Path) -> Result<LocalTrackTags> {
-    let tagged_file = match lofty::read_from_path(path) {
+    let tagged_file = match read_tagged(path) {
         Ok(file) => file,
-        Err(err) => {
-            let mapped = map_lofty_error(err);
-            if matches!(mapped, Error::Io(_)) {
-                return Err(mapped);
+        Err(error @ Error::Io(_)) => return Err(error),
+        Err(error) => {
+            // Downloads have no tags, and may be hundreds: no ffmpeg for them.
+            if !identify::has_extension(path, &["webm"]) {
+                match helper::describe(path) {
+                    Ok(description) => return Ok(from_description(path, &description)),
+                    // The file is there, and ffmpeg may arrive later.
+                    Err(Error::NoFfmpeg) if is_rare(path) => return Ok(named_after_file(path)),
+                    Err(_) => {}
+                }
             }
             if is_valid_matroska_fallback(path)? {
-                return Ok(LocalTrackTags {
-                    info: TrackInfo::new(
-                        TrackRef::Local(canonical_path(path)),
-                        fallback_title(path),
-                    ),
-                    has_title_tag: false,
-                });
+                return Ok(named_after_file(path));
             }
-            return Err(mapped);
+            return Err(error);
         }
     };
     let tag = tagged_file
@@ -88,6 +93,61 @@ pub fn read_local_detailed(path: &Path) -> Result<LocalTrackTags> {
         },
         has_title_tag,
     })
+}
+
+/// Reads the tags `lofty` knows, by the content of the file and not its name.
+pub(crate) fn read_tagged(path: &Path) -> Result<TaggedFile> {
+    let read = || -> std::result::Result<TaggedFile, FileParseError> {
+        Probe::open(path)?.guess_file_type()?.read()
+    };
+    let tagged = read().map_err(map_lofty_error)?;
+    // It may find MPEG frames by chance in the formats it does not know.
+    if tagged.file_type() == FileType::Mpeg && is_rare(path) {
+        return Err(Error::Media("not an MPEG file".into()));
+    }
+    Ok(tagged)
+}
+
+fn is_rare(path: &Path) -> bool {
+    matches!(identify::content(path), Ok(Content::Rare | Content::Dsd))
+}
+
+fn named_after_file(path: &Path) -> LocalTrackTags {
+    LocalTrackTags {
+        info: TrackInfo::new(TrackRef::Local(canonical_path(path)), fallback_title(path)),
+        has_title_tag: false,
+    }
+}
+
+/// The tags as ffmpeg tells them.
+fn from_description(path: &Path, description: &Description) -> LocalTrackTags {
+    let tag = |name| description.tag(name).map(str::to_owned);
+    let mut found = named_after_file(path);
+    if let Some(title) = tag("title") {
+        found.info.title = title;
+        found.has_title_tag = true;
+    }
+    found.info.artist = tag("artist");
+    found.info.album = tag("album");
+    // `3/12`: the third of twelve.
+    found.info.track_number = description
+        .tag("track")
+        .and_then(|track| track.split('/').next()?.trim().parse().ok())
+        .filter(|number| *number > 0);
+    found.info.duration = description.duration;
+    if let Some(gain_db) = description
+        .tag("replaygain_track_gain")
+        .and_then(parse_replaygain_db)
+    {
+        found.info.gain = GainInfo {
+            track_lufs: Some(lufs_from_replaygain(gain_db)),
+            track_peak: description
+                .tag("replaygain_track_peak")
+                .and_then(parse_positive_f32),
+            origin: GainOrigin::ReplayGain,
+        };
+    }
+    found
 }
 
 fn is_valid_matroska_fallback(path: &Path) -> Result<bool> {

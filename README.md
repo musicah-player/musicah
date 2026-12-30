@@ -83,6 +83,8 @@ On Windows:
 - Artist pages, full albums, favorites, playlists and listening history
 - A queue with undo, that you find again the next time
 - Downloads for listening offline, in the original format
+- Your files in almost any [format](#audio-formats), recognized by what is inside and not by
+  the name
 - Lyrics that follow the song
 
 <details>
@@ -238,6 +240,28 @@ Commands: `play_pause`, `next`, `previous`, `forward`, `rewind`, `forward_more`,
 
 No dates, since this is made in spare time. If one of these matters to you, or
 something is missing, [say it in an issue](https://github.com/musicah-player/musicah/issues).
+
+## Audio formats
+
+musicah reads the common ones by itself: FLAC, MP3, MP2, AAC, ALAC, Opus, Vorbis, WAV, AIFF and
+CAF, also inside MP4, Matroska, WebM and Ogg.
+
+<details>
+<summary>The rarer ones, with ffmpeg</summary>
+
+For these musicah uses [ffmpeg](https://ffmpeg.org), if your system has it:
+
+- **Without loss:** Monkey's Audio (APE), WavPack, TTA, TAK, Shorten, WMA Lossless, MPEG-4 ALS
+- **DSD:** DSF and DFF, turned into PCM
+- **Compressed:** WMA, HE-AAC, Musepack, AC-3, DTS, TrueHD, Speex, AMR, RealAudio, ATRAC, TwinVQ
+- **Old or unusual:** AU, VOC, W64, QOA, ADX, BRSTM and more
+- AAC and Opus with more than two channels, played in stereo
+
+ffmpeg runs only while one of these plays, as a separate program, and gives its memory back
+at the end. The other files never start it. Videos do not appear in the library, but `musicah play video.mp4` plays their
+audio. Files protected by DRM do not play.
+
+</details>
 
 ## Online music
 

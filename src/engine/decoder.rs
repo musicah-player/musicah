@@ -7,6 +7,7 @@
 //! threads, so commands are always answered.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::Path;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
@@ -32,8 +33,10 @@ use crate::dsp::gain::{self, Normalization};
 use crate::dsp::loudness::LoudnessMeter;
 use crate::error::{Error, Result};
 use crate::logging;
+use crate::source::helper::HelperReader;
+use crate::source::identify::{self, Content, has_extension};
 use crate::source::{self, Download, NetSource, StreamRefresh};
-use crate::types::{GainOrigin, MediaRequest, StreamFormat, TrackInfo, TrackRef};
+use crate::types::{GainOrigin, MediaInput, MediaRequest, StreamFormat, TrackInfo, TrackRef};
 
 /// How long to wait for ring space before trying again.
 const RING_POLL: Duration = Duration::from_millis(40);
@@ -58,6 +61,10 @@ const OUTPUT_SETTLED: Duration = Duration::from_secs(3);
 /// absurd amounts of memory.
 const MAX_SAMPLE_RATE: u32 = 768_000;
 const MAX_CHANNELS: usize = 32;
+/// Half of 48 kHz: the rest comes from what Symphonia ignores.
+const HE_AAC_MAX_RATE: u32 = 24_000;
+/// Names of files made only of MPEG frames.
+const BARE_EXTENSIONS: &[&str] = &["mp3", "mp2", "mp1", "mpa", "mpga", "aac", "adts"];
 
 /// Symphonia codecs plus Opus through system libopus.
 fn codecs() -> &'static CodecRegistry {
@@ -91,21 +98,85 @@ impl OpenedTrack {
             channels: self.format.channels,
         }
     }
+
+    /// MPEG frames without a container: found by chance, perhaps.
+    fn is_bare(&self) -> bool {
+        matches!(
+            self.reader.format_info().short_name,
+            "mp1" | "mp2" | "mp3" | "aac"
+        )
+    }
+
+    /// HE-AAC keeps the high frequencies apart, and Symphonia ignores them.
+    /// The file may not declare it, but its rate is always a low one.
+    fn may_lack_treble(&self) -> bool {
+        self.format.codec == "aac" && self.format.sample_rate <= HE_AAC_MAX_RATE
+    }
 }
 
 /// Opens the input of `request` and prepares its decoder. Blocking (disk,
 /// network, HLS download): never call it from the real-time thread.
+///
+/// What musicah does not read, or reads badly, goes through ffmpeg.
 pub(super) fn open_track(request: MediaRequest) -> Result<OpenedTrack> {
+    let MediaInput::File(path) = &request.input else {
+        return open_native(request);
+    };
+    let path = path.clone();
+    let content = identify::content(&path)?;
+    if matches!(content, Content::Rare | Content::Dsd) {
+        return open_with_helper(request, &path, content);
+    }
+    let info = request.info.clone();
+    let by_helper = |input| open_with_helper(MediaRequest { info, input }, &path, content);
+    let input = request.input.clone();
+    match open_native(request) {
+        Ok(opened) if content == Content::Unknown && opened.is_bare() => match by_helper(input) {
+            // Without a second opinion, only the name can tell.
+            Err(Error::NoFfmpeg) if has_extension(&path, BARE_EXTENSIONS) => Ok(opened),
+            other => other,
+        },
+        Ok(opened) if opened.may_lack_treble() => by_helper(input).or(Ok(opened)),
+        Ok(opened) => Ok(opened),
+        // About a damaged file, the first error says more.
+        Err(error) => by_helper(input).map_err(|_| error),
+    }
+}
+
+/// Opens a file through ffmpeg.
+fn open_with_helper(request: MediaRequest, path: &Path, content: Content) -> Result<OpenedTrack> {
+    let (reader, description) = HelperReader::open(path, content == Content::Dsd)?;
+    let mut opened = prepare(request.info, Box::new(reader), description.duration)?;
+    if let Some(codec) = description.codec {
+        opened.format.codec = codec;
+    }
+    // Those of the samples in the pipe mean nothing.
+    opened.format.bits_per_sample = None;
+    Ok(opened)
+}
+
+fn open_native(request: MediaRequest) -> Result<OpenedTrack> {
     let opened = source::open(&request.input)?;
-    let net = opened.net.clone();
-    let audio = opened.audio;
-    let opened_duration = opened.duration_hint;
     let reader = symphonia::default::get_probe().probe(
         &opened.hint,
         opened.stream,
         FormatOptions::default(),
         MetadataOptions::default(),
     )?;
+    let mut track = prepare(request.info, reader, opened.duration_hint)?;
+    track.net = opened.net;
+    track.audio = opened.audio;
+    Ok(track)
+}
+
+/// Prepares the decoder for the audio of `reader`. A duration known by the
+/// source (HLS EXTINF sum) wins: in fragmented MP4 the track only describes
+/// the first fragment.
+fn prepare(
+    info: TrackInfo,
+    reader: Box<dyn FormatReader>,
+    known_duration: Option<Duration>,
+) -> Result<OpenedTrack> {
     let track = reader
         .default_track(TrackType::Audio)
         .ok_or_else(|| Error::Media("no audio track".into()))?;
@@ -133,10 +204,8 @@ pub(super) fn open_track(request: MediaRequest) -> Result<OpenedTrack> {
         channels: channels as u16,
         bits_per_sample: params.bits_per_sample,
     };
-    // A duration known by the source (HLS EXTINF sum) wins: in fragmented
-    // MP4 the track only describes the first fragment.
     let duration =
-        opened_duration.or_else(
+        known_duration.or_else(
             || match (track.num_frames, track.time_base, track.duration) {
                 (Some(frames), _, _) => Some(Duration::from_secs_f64(
                     frames as f64 / f64::from(sample_rate),
@@ -144,21 +213,21 @@ pub(super) fn open_track(request: MediaRequest) -> Result<OpenedTrack> {
                 (None, Some(tb), Some(d)) => tb
                     .calc_duration(d)
                     .map(|t| Duration::from_secs_f64(t.as_secs_f64().max(0.0))),
-                _ => request.info.duration,
+                _ => info.duration,
             },
         );
     let track_id = track.id;
     let time_base = track.time_base;
     Ok(OpenedTrack {
-        info: request.info,
+        info,
         reader,
         decoder,
         track_id,
         time_base,
         format,
         duration,
-        net,
-        audio,
+        net: None,
+        audio: None,
     })
 }
 

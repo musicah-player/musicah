@@ -24,6 +24,7 @@ use crate::hash::fnv1a_64;
 use crate::logging;
 use crate::paths::default_cache_dir;
 use crate::source::http::agent_with_timeout;
+use crate::source::{helper, tags};
 use crate::types::{TrackInfo, TrackRef};
 
 /// Maximum cover image download size (5 MiB).
@@ -157,7 +158,8 @@ impl CoverCache {
         Ok(img)
     }
 
-    /// Extracts embedded picture art from a local audio file via `lofty`.
+    /// Extracts embedded picture art from a local audio file via `lofty`,
+    /// or ffmpeg for the formats it does not know.
     fn load_embedded_local(&self, audio_path: &Path) -> crate::Result<Option<DynamicImage>> {
         // A changed file may have another cover.
         let modified = modified_at(audio_path).as_nanos();
@@ -166,8 +168,16 @@ impl CoverCache {
         if let Some(img) = cached(&path) {
             return Ok(Some(img));
         }
-        let Ok(tagged) = lofty::read_from_path(audio_path) else {
-            return Ok(None);
+        let Ok(tagged) = tags::read_tagged(audio_path) else {
+            let Some(picture) = helper::picture(audio_path, MAX_COVER_BYTES) else {
+                return Ok(None);
+            };
+            // It may be a frame of a video, which is not a cover.
+            let img = decode_square(&picture).ok();
+            if img.is_some() {
+                disk_cache::store(&path, &picture);
+            }
+            return Ok(img);
         };
         let mut pictures = tagged.tags().iter().flat_map(|tag| tag.pictures());
         let Some(picture) = pictures.next().map(|picture| picture.data()) else {

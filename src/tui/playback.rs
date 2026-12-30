@@ -145,6 +145,7 @@ fn failure_reason(error: &Error, source: SourceKind, t: &i18n::Text) -> (String,
     match error {
         // Something on this computer: the error says what, skipping won't help.
         Error::Output(_) | Error::NoYtDlp(_) => (error.to_string(), false),
+        Error::NoFfmpeg => (t.fail_ffmpeg.into(), true),
         // The next track would fail as well.
         Error::Offline(_) => (t.fail_offline.into(), false),
         Error::Limited(_) => (limited_message(source, t), false),

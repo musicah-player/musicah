@@ -1,6 +1,8 @@
 //! One line of a list for each kind of item.
 
+use std::borrow::Cow;
 use std::ops::Range;
+use std::path::Path;
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -8,9 +10,10 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{List, ListItem};
 
-use crate::catalog::{is_lossless_local, is_soundcloud_preview};
+use crate::catalog::is_soundcloud_preview;
 use crate::i18n::Text;
 use crate::library::AlbumInfo;
+use crate::source::identify::is_audio_name;
 use crate::types::{TrackInfo, TrackRef, format_duration};
 
 use super::style::{ACCENT, MUTED, PLAYING, SECONDARY, bold};
@@ -251,14 +254,24 @@ pub(super) fn format_track_row(
     ListItem::new(Line::from(spans))
 }
 
-pub(super) fn track_quality_badge(track: &TrackInfo) -> (&'static str, Color) {
-    match &track.track_ref {
-        TrackRef::Local(path) if is_lossless_local(path) => ("FLAC", Color::Green),
-        TrackRef::Local(_) => ("LOC", Color::Green),
+pub(super) fn track_quality_badge(track: &TrackInfo) -> (Cow<'static, str>, Color) {
+    let (badge, color) = match &track.track_ref {
+        TrackRef::Local(path) => return (local_badge(path), Color::Green),
         TrackRef::YouTube(_) => ("YTM", Color::Cyan),
         TrackRef::SoundCloud(_) if is_soundcloud_preview(track) => ("SC 30s", Color::Yellow),
         TrackRef::SoundCloud(_) => ("SC", Color::Yellow),
         TrackRef::Http(_) => ("HTTP", Color::DarkGray),
+    };
+    (badge.into(), color)
+}
+
+/// The format, as the name of the file tells it.
+fn local_badge(path: &Path) -> Cow<'static, str> {
+    match path.extension().and_then(|extension| extension.to_str()) {
+        Some(extension) if is_audio_name(path) && extension.len() <= 5 => {
+            extension.to_uppercase().into()
+        }
+        _ => "LOC".into(),
     }
 }
 
@@ -275,5 +288,13 @@ mod tests {
         assert_eq!(visible_rows(3, 2, 10), 0..3);
         assert!(visible_rows(3, 2, 0).is_empty());
         assert!(visible_rows(0, 0, 10).is_empty());
+    }
+
+    #[test]
+    fn local_files_show_their_format() {
+        assert_eq!(local_badge(Path::new("a/song.flac")), "FLAC");
+        assert_eq!(local_badge(Path::new("a/song.Ape")), "APE");
+        assert_eq!(local_badge(Path::new("a/song")), "LOC");
+        assert_eq!(local_badge(Path::new("a/song.xyz")), "LOC");
     }
 }

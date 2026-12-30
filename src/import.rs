@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use crate::links;
 use crate::paths::expand_tilde;
-use crate::source::scan::is_supported_audio;
+use crate::source::identify::is_audio_name;
 use crate::types::TrackRef;
 
 /// One parsed entry from a user playlist file.
@@ -60,7 +60,7 @@ pub fn parse_playlist_str(content: &str, base_dir: Option<&Path>) -> Vec<Playlis
         }
         // The number of "01 - Intro.flac" belongs to the file name.
         let file = strip_bullets(line);
-        let entry = if is_supported_audio(Path::new(file)) && !is_explicit(entry) {
+        let entry = if is_audio_name(Path::new(file)) && !is_explicit(entry) {
             file
         } else {
             entry
@@ -228,7 +228,7 @@ fn is_local_path(line: &str) -> bool {
         return false;
     }
 
-    has_path_prefix(line) || is_supported_audio(Path::new(line))
+    has_path_prefix(line) || is_audio_name(Path::new(line))
 }
 
 /// A link, or a path that cannot be mistaken for a title.

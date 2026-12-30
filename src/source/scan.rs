@@ -11,12 +11,8 @@ use std::path::{Path, PathBuf};
 
 use crate::types::{TrackInfo, TrackRef};
 
+use super::identify::is_audio_file;
 use super::tags::read_local_detailed;
-
-/// Extensions of audio files understood by the local source.
-const SUPPORTED_EXTENSIONS: [&str; 13] = [
-    "flac", "alac", "mp3", "m4a", "aac", "opus", "ogg", "oga", "wav", "aiff", "aif", "webm", "mka",
-];
 
 /// Non-fatal failure encountered while scanning a single path.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -44,17 +40,6 @@ pub struct ScanReport {
     pub errors: Vec<ScanError>,
 }
 
-/// Returns `true` if `path` has a supported audio file extension (case-insensitive).
-pub fn is_supported_audio(path: &Path) -> bool {
-    path.extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| {
-            SUPPORTED_EXTENSIONS
-                .iter()
-                .any(|supported| extension.eq_ignore_ascii_case(supported))
-        })
-}
-
 /// Recursively scans `root` for supported audio files and reads their tags.
 ///
 /// Missing `root` returns `Ok(ScanReport::default())` (an uncreated `~/Music`
@@ -72,7 +57,7 @@ pub fn scan_dir(root: &Path) -> crate::Result<ScanReport> {
     let mut report = ScanReport::default();
 
     if metadata.is_file() {
-        if is_supported_audio(root) {
+        if is_audio_file(root) {
             read_track(root, &mut report);
         }
         return Ok(report);
@@ -140,14 +125,14 @@ fn collect_paths(dir: &Path, paths: &mut Vec<PathBuf>, errors: &mut Vec<ScanErro
         if file_type.is_dir() {
             collect_paths(&path, paths, errors);
         } else if file_type.is_file() {
-            if is_supported_audio(&path) {
+            if is_audio_file(&path) {
                 paths.push(path);
             }
-        } else if file_type.is_symlink() && is_supported_audio(&path) {
+        } else if file_type.is_symlink() {
             // Follow the symlink only to check whether it points at a regular
             // file. Directory symlinks are intentionally ignored.
             match std::fs::metadata(&path) {
-                Ok(metadata) if metadata.is_file() => paths.push(path),
+                Ok(metadata) if metadata.is_file() && is_audio_file(&path) => paths.push(path),
                 Ok(_) => {}
                 Err(error) => errors.push(ScanError::new(&path, &error)),
             }
@@ -196,33 +181,13 @@ fn is_hidden(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
     use std::process::{Command, Stdio};
 
     use crate::types::GainOrigin;
 
     use super::*;
     use crate::temp_dir::TempDir;
-
-    #[test]
-    fn supported_extensions_are_recognized() {
-        for extension in [
-            "flac", "FLAC", "mp3", "opus", "m4a", "wav", "webm", "WEBM", "mka",
-        ] {
-            let path = PathBuf::from(format!("track.{extension}"));
-            assert!(
-                is_supported_audio(&path),
-                "expected .{extension} to be supported"
-            );
-        }
-
-        for name in ["track.txt", "cover.jpg", "playlist.m3u", "README"] {
-            assert!(
-                !is_supported_audio(Path::new(name)),
-                "expected {name} to be unsupported"
-            );
-        }
-    }
 
     #[test]
     fn missing_root_returns_an_empty_report() {

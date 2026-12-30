@@ -5,20 +5,20 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use crate::logging;
+use crate::source::identify::has_extension;
 use crate::types::{TrackInfo, TrackRef};
 
 use super::SOUNDCLOUD_PREVIEW_MAX_SECS;
 
+/// Extensions of files that lose nothing of the original.
+const LOSSLESS: &[&str] = &[
+    "flac", "alac", "wav", "wave", "aiff", "aif", "aifc", "w64", "rf64", "au", "snd", "ape", "wv",
+    "tta", "tak", "shn", "osq", "rka", "dsf", "dff", "thd", "mlp",
+];
+
 /// Returns `true` if a local file path has a lossless audio extension.
 pub fn is_lossless_local(path: &Path) -> bool {
-    path.extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|ext| {
-            matches!(
-                ext.to_ascii_lowercase().as_str(),
-                "flac" | "alac" | "wav" | "aiff" | "aif"
-            )
-        })
+    has_extension(path, LOSSLESS)
 }
 
 /// Returns `true` if a track looks like a 30-second SoundCloud Go+ preview.

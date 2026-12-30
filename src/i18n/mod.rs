@@ -321,6 +321,7 @@ pub struct Text {
     pub fail_age: &'static str,
     pub fail_protected: &'static str,
     pub fail_unavailable: &'static str,
+    pub fail_ffmpeg: &'static str,
     pub fail_offline: &'static str,
     /// After the name of the source.
     pub fail_limited: &'static str,

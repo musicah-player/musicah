@@ -109,3 +109,17 @@ pub(super) fn program_version(program: &Path) -> Option<Version> {
         .then(|| parse_version_output(&String::from_utf8_lossy(&output.stdout)))
         .flatten()
 }
+
+/// `ffmpeg version 8.1.3 Copyright …`, or `n8.1`, or the name of a build.
+pub(super) fn ffmpeg_version(program: &Path) -> Option<String> {
+    let output = Command::new(program)
+        .arg("-version")
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    text.strip_prefix("ffmpeg version ")?
+        .split_whitespace()
+        .next()
+        .map(str::to_owned)
+}

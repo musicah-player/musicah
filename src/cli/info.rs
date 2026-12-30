@@ -44,7 +44,7 @@ enum Update {
 
 struct Info {
     system: String,
-    tools: [Installed; 2],
+    tools: [Installed; 3],
     outputs: Vec<OutputDevice>,
     /// `None`: musicah has not been used yet.
     stats: Option<LibraryStats>,
@@ -162,7 +162,7 @@ fn gather() -> Info {
         system,
         tools: tools
             .join()
-            .unwrap_or_else(|_| [missing("yt-dlp"), missing("Deno")]),
+            .unwrap_or_else(|_| [missing("yt-dlp"), missing("Deno"), missing("ffmpeg")]),
         outputs: outputs.join().unwrap_or_default(),
         stats,
         update: update
@@ -545,6 +545,11 @@ mod tests {
                 Installed {
                     name: "Deno",
                     version: None,
+                    managed: false,
+                },
+                Installed {
+                    name: "ffmpeg",
+                    version: Some("8.1.3".into()),
                     managed: false,
                 },
             ],

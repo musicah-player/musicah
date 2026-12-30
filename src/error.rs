@@ -20,6 +20,8 @@ pub enum Error {
     Offline(String),
     /// yt-dlp cannot be started.
     NoYtDlp(String),
+    /// Only ffmpeg can read this file, and there is none.
+    NoFfmpeg,
     /// yt-dlp failed, and it may be its own fault.
     YtDlp(String),
     /// The source refuses to answer for a while: too many requests, or it takes
@@ -57,6 +59,7 @@ impl Error {
             self,
             Error::Output(_)
                 | Error::NoYtDlp(_)
+                | Error::NoFfmpeg
                 | Error::Limited(_)
                 | Error::AgeRestricted
                 | Error::Protected
@@ -77,6 +80,7 @@ impl fmt::Display for Error {
             Error::StreamExpired => write!(f, "stream URL expired"),
             Error::Offline(m) => write!(f, "network error: {m}"),
             Error::NoYtDlp(m) | Error::YtDlp(m) | Error::Unavailable(m) => write!(f, "{m}"),
+            Error::NoFfmpeg => write!(f, "this format needs ffmpeg, which is not installed"),
             Error::Limited(m) => write!(f, "requests limited: {m}"),
             Error::AgeRestricted => write!(f, "YouTube asks to confirm the age"),
             Error::Protected => write!(f, "protected by DRM"),
