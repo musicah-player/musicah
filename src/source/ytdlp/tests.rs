@@ -528,9 +528,26 @@ fn failures_have_a_kind() {
 }
 
 /// Stands in for yt-dlp: writes the file of `-o` a little at a time.
+/// Written by another process: a file that this one has open for writing cannot
+/// run if another test starts a program in that moment.
+#[cfg(unix)]
+fn write_program(path: &Path, script: &str) {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let mut shell = Command::new("sh")
+        .args(["-c", r#"cat > "$1" && chmod 755 "$1""#, "sh"])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = shell.stdin.take().unwrap();
+    input.write_all(script.as_bytes()).unwrap();
+    drop(input);
+    assert!(shell.wait().unwrap().success());
+}
+
 #[cfg(unix)]
 fn slow_ytdlp(dir: &Path, chunks: u32) -> YtDlp {
-    use std::os::unix::fs::PermissionsExt;
     let script = format!(
         r#"#!/bin/sh
 while [ $# -gt 0 ]; do
@@ -547,8 +564,7 @@ echo "$out" > "$report"
 "#
     );
     let program = dir.join("fake-yt-dlp");
-    std::fs::write(&program, script).unwrap();
-    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    write_program(&program, &script);
     YtDlp {
         binary: program.to_string_lossy().into_owned(),
         timeout: Duration::from_millis(1500),
@@ -573,7 +589,6 @@ fn downloads_only_time_out_when_they_stall() {
 /// with `refusal` if there is one.
 #[cfg(unix)]
 fn picky_ytdlp(dir: &Path, refusal: &str) -> YtDlp {
-    use std::os::unix::fs::PermissionsExt;
     let calls = dir.join("calls");
     let script = format!(
         r#"#!/bin/sh
@@ -588,8 +603,7 @@ echo '{{"id":"aB3-xY_7zQ9","title":"Song","extractor_key":"Youtube","format_id":
         calls = calls.display()
     );
     let program = dir.join("fake-yt-dlp");
-    std::fs::write(&program, script).unwrap();
-    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    write_program(&program, &script);
     YtDlp {
         binary: program.to_string_lossy().into_owned(),
         timeout: Duration::from_secs(10),
@@ -648,7 +662,6 @@ fn the_first_good_attempt_wins() {
 #[cfg(unix)]
 #[test]
 fn a_renewed_stream_is_the_same_file() {
-    use std::os::unix::fs::PermissionsExt;
     use std::sync::Arc;
 
     use crate::source::NetSource;
@@ -680,8 +693,7 @@ case "$*" in *"{YOUTUBE_FALLBACK_FORMAT}"*) size=200 ;; *) size=100 ;; esac
 echo '{{"id":"aB3-xY_7zQ9","title":"Song","extractor_key":"Youtube","format_id":"251","ext":"webm","protocol":"https","vcodec":"none","acodec":"opus","url":"https://example.invalid/audio","filesize":'$size'}}'
 "#
     );
-    std::fs::write(&program, script).unwrap();
-    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    write_program(&program, &script);
     let ytdlp = YtDlp {
         binary: program.to_string_lossy().into_owned(),
         timeout: Duration::from_secs(10),
