@@ -9,16 +9,18 @@ use super::meters::MeterState;
 use super::text::{format_count, format_count_short, text_width, truncate_chars};
 use super::track_info::format_gain;
 use super::*;
+use crate::catalog::{SharedPlaylist, SharedSong};
 use crate::config::SearchSource;
 use crate::engine::{AudioMeters, PlaybackState, Status};
 use crate::i18n;
 use crate::i18n::Language;
 use crate::keymap::{Action, Key};
-use crate::library::AlbumInfo;
+use crate::library::{AlbumInfo, Import, ImportReport};
 use crate::lyrics::Lyrics;
 use crate::track_details::TrackDetails;
 use crate::tui::state::{
-    AppState, HelpTab, HelpWindow, MainView, Overlay, Pane, SearchMode, TrackListKind, TrackRow,
+    AppState, HelpTab, HelpWindow, MainView, Overlay, Pane, SearchMode, SongChoice, TrackListKind,
+    TrackRow,
 };
 use crate::types::{StreamFormat, TrackInfo, TrackRef};
 
@@ -91,9 +93,56 @@ fn renders_main_layout_and_overlays_without_panicking() {
                 .draw(|f| draw(f, &state, &st, &meters, &mut covers))
                 .unwrap();
 
+            state.overlay = Overlay::ImportReport {
+                playlist_id: 7,
+                name: "Night bus".into(),
+                report: ImportReport {
+                    missing: vec!["Lantern · Vera Lune".into(); 30],
+                    doubtful: vec![("Harbour · Nightbus".into(), "Harbour (Live)".into())],
+                },
+                scroll: 99,
+            };
+            terminal
+                .draw(|f| draw(f, &state, &st, &meters, &mut covers))
+                .unwrap();
+            assert!(state.window_max_scroll.get() > 0);
+
+            state.overlay = Overlay::News { scroll: 99 };
+            terminal
+                .draw(|f| draw(f, &state, &st, &meters, &mut covers))
+                .unwrap();
+
             state.overlay = Overlay::None;
         }
     }
+}
+
+#[test]
+fn the_end_of_a_long_link_stays_in_sight() {
+    let (mut state, st) = (
+        AppState::new(SearchSource::YouTubeMusic, Language::It),
+        sample_status(),
+    );
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    state.overlay = Overlay::ImportPlaylist {
+        from: format!("https://open.spotify.com/playlist/{}END", "x".repeat(60)),
+    };
+    assert!(redraw(&mut terminal, &state, &st).contains("xEND█"));
+}
+
+#[test]
+fn the_news_name_the_version_and_the_keys() {
+    let (mut state, st) = (
+        AppState::new(SearchSource::YouTubeMusic, Language::En),
+        sample_status(),
+    );
+    let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+    state.overlay = Overlay::News { scroll: 0 };
+    let screen = redraw(&mut terminal, &state, &st);
+    assert!(screen.contains(concat!("musicah ", env!("CARGO_PKG_VERSION"))));
+    assert!(screen.contains("Press I and paste"));
+    assert!(screen.contains("/releases"));
+    assert_eq!(state.window_max_scroll.get(), 0);
 }
 
 fn redraw(terminal: &mut Terminal<TestBackend>, state: &AppState, st: &Status) -> String {
@@ -280,6 +329,95 @@ fn rendered(state: &AppState, width: u16, height: u16) -> String {
         })
         .unwrap();
     buffer_text(&terminal)
+}
+
+fn shared_songs(count: usize) -> Vec<SharedSong> {
+    (1..=count)
+        .map(|number| SharedSong {
+            title: format!("Lantern {number}"),
+            artists: vec!["Vera Lune".into(), "Nightbus".into()],
+            duration: Some(Duration::from_secs(193)),
+        })
+        .collect()
+}
+
+#[test]
+fn the_songs_of_a_playlist_can_be_chosen_while_the_others_arrive() {
+    let mut state = AppState::new(SearchSource::YouTubeMusic, Language::En);
+    let mut choice = SongChoice::new("id".into());
+    state.overlay = Overlay::ChooseSongs(choice.clone());
+    assert!(rendered(&state, 80, 24).contains("Reading the list"));
+
+    choice.start(SharedPlaylist {
+        name: "Night bus".into(),
+        songs: shared_songs(97),
+        total: None,
+    });
+    choice.toggle();
+    (choice.here, choice.total) = (150, Some(290));
+    state.overlay = Overlay::ChooseSongs(choice.clone());
+    let text = rendered(&state, 80, 24);
+    assert!(text.contains(" Night bus "));
+    assert!(text.contains("150 / 290"));
+    assert!(
+        text.contains("▎   Lantern 1 — Vera Lune, Nightbus"),
+        "{text}"
+    );
+    assert!(text.contains("✓ Lantern 2 — Vera Lune, Nightbus"));
+    assert!(text.contains("3:13"));
+
+    choice.complete(Some(SharedPlaylist {
+        name: String::new(),
+        songs: shared_songs(400),
+        total: Some(512),
+    }));
+    choice.move_by(isize::MAX);
+    state.overlay = Overlay::ChooseSongs(choice.clone());
+    let text = rendered(&state, 80, 24);
+    assert!(text.contains("Chosen: 399 / 400 · the playlist is longer: 512"));
+    assert!(text.contains("Lantern 400 "));
+
+    choice.total = Some(400);
+    choice.songs.truncate(398);
+    state.overlay = Overlay::ChooseSongs(choice.clone());
+    assert!(rendered(&state, 80, 24).contains("not available on Spotify: 2"));
+
+    choice.complete(None);
+    state.overlay = Overlay::ChooseSongs(choice.clone());
+    assert!(rendered(&state, 90, 24).contains("could not be read"));
+    choice.no_browser = true;
+    state.overlay = Overlay::ChooseSongs(choice);
+    assert!(rendered(&state, 110, 24).contains("need a browser"));
+    for (width, height) in [(10, 4), (1, 1), (40, 8)] {
+        rendered(&state, width, height);
+    }
+}
+
+#[test]
+fn songs_still_to_be_found_are_in_their_playlist() {
+    let mut state = AppState::new(SearchSource::YouTubeMusic, Language::En);
+    let found = TrackInfo::new(TrackRef::YouTube("aaaaaaaaaaa".into()), "Harbour");
+    let rows = TrackRow::from_infos(vec![found; 50]);
+    let kind = TrackListKind::Playlist { id: 7 };
+    state.main_view = MainView::track_list("Night bus", kind, rows);
+    state.pane = Pane::Main;
+    state.main_selected = 49;
+    let lines = |state: &AppState| -> usize {
+        let text = rendered(state, 120, 40);
+        text.matches('◌').count()
+    };
+    assert_eq!(lines(&state), 0);
+    state.imports.set(vec![Import {
+        playlist_id: 7,
+        total: 100,
+        songs: (0..).zip(shared_songs(100)).collect(),
+        ..Import::default()
+    }]);
+    assert!(lines(&state) > 5, "in sight from the last track too");
+    assert!(rendered(&state, 120, 40).contains("0/100 · looking for the songs"));
+    // They cannot be filtered: they would seem not to be there.
+    state.view_filter = "harbour".into();
+    assert_eq!(lines(&state), 0);
 }
 
 fn help_window(state: &mut AppState) -> &mut HelpWindow {

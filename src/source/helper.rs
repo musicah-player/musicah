@@ -70,9 +70,17 @@ impl Description {
             return Err(Error::Media("unknown format".into()));
         }
         if self.codec.is_none() {
-            return Err(Error::Media(self.last_line));
+            return Err(Error::Media(self.reason()));
         }
         Ok(self)
+    }
+
+    /// Why there is no audio, if the last line says it.
+    fn reason(self) -> String {
+        match self.last_line.starts_with("Stream #") {
+            true => "the file is damaged".into(),
+            false => self.last_line,
+        }
     }
 
     pub fn tag(&self, name: &str) -> Option<&str> {
@@ -175,7 +183,7 @@ impl Decoding {
         listening?;
         match decoding.read_header() {
             Ok(()) => Ok((decoding, description)),
-            Err(_) => Err(Error::Media(wait_for(&description).last_line)),
+            Err(_) => Err(Error::Media(wait_for(&description).reason())),
         }
     }
 

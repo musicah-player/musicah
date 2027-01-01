@@ -5,13 +5,15 @@ use std::path::Path;
 
 use crate::i18n;
 use crate::library::{Library, PlaylistSummary};
+use crate::links;
 use crate::paths::expand_tilde;
+use crate::tui::FAILURE_TOAST_DURATION;
 use crate::tui::library_views::{
-    load_favorites_view, playlist_is_visible, playlist_title, refresh_current_view,
-    reload_playlists,
+    load_favorites_view, open_playlist_view, playlist_is_visible, playlist_title,
+    refresh_current_view, reload_playlists,
 };
 use crate::tui::state::{
-    ActivityKind, AppState, MainView, NavItem, Overlay, Pane, TrackRow, UndoAction,
+    ActivityKind, AppState, MainView, NavItem, Overlay, Pane, SongChoice, TrackRow, UndoAction,
 };
 use crate::tui::worker::Job;
 use crate::types::TrackInfo;
@@ -226,15 +228,61 @@ pub(in crate::tui) fn confirm_save_queue_as_playlist(
     }
 }
 
-/// Reads a playlist file in the background.
-pub(in crate::tui) fn import_playlist(state: &mut AppState, ctx: &mut KeyCtx<'_>, path: &str) {
+/// Reads a playlist file in the background, or opens the window to choose the
+/// songs of a link.
+pub(in crate::tui) fn import_playlist(state: &mut AppState, ctx: &mut KeyCtx<'_>, from: &str) {
     let t = i18n::text(state.language);
-    let message = format!("{} {path}…", t.busy_importing);
+    if let Some(id) = links::spotify_playlist(from) {
+        state.overlay = Overlay::ChooseSongs(SongChoice::new(id));
+        return;
+    }
+    if from.contains("://") && !from.starts_with("file://") {
+        return state.set_toast_for(t.toast_import_wrong_link, FAILURE_TOAST_DURATION);
+    }
+    let message = format!("{} {from}…", t.busy_importing);
     let job = Job::ImportPlaylist {
-        path: expand_tilde(Path::new(path)),
+        path: expand_tilde(Path::new(from)),
         default_source: state.settings.default_source,
     };
     ctx.start_job(state, ActivityKind::Library, message, job);
+}
+
+/// Makes the playlist, whose songs will come one at a time, and opens it.
+pub(in crate::tui) fn import_chosen_songs(state: &mut AppState, library: &Library) {
+    let Overlay::ChooseSongs(choice) = &mut state.overlay else {
+        return;
+    };
+    // Kept open if it fails, since choosing may take long.
+    choice.confirmed = false;
+    let name = match choice.name.trim() {
+        "" => "Spotify",
+        name => name,
+    };
+    let started = library.start_import(name, &choice.chosen());
+    let id = match started.and_then(|id| Ok((id, library.imports()?))) {
+        Ok((id, imports)) => {
+            state.imports.set(imports);
+            id
+        }
+        Err(err) => return state.show_db_error(&err),
+    };
+    state.overlay = Overlay::None;
+    reload_playlists(library, state);
+    if let Some(playlist) = state.playlists.iter().find(|p| p.id == id).cloned() {
+        let _ = open_playlist_view(library, state, &playlist);
+        state.pane = Pane::Main;
+    }
+}
+
+/// The report of an import was read.
+pub(in crate::tui) fn close_import_report(state: &mut AppState, library: &Library, id: i64) {
+    let closed = library.forget_import(id).and_then(|()| library.imports());
+    match closed {
+        Ok(imports) => {
+            state.imports.set(imports);
+        }
+        Err(err) => state.show_db_error(&err),
+    }
 }
 
 /// Appends a track to a playlist. `again` when it is already there.

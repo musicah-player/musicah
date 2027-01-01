@@ -15,14 +15,7 @@ use super::{Library, LibraryTrack, PlaylistSummary, begin_write, now_nanos};
 impl Library {
     /// Create a playlist and return its id. The name is trimmed.
     pub fn create_playlist(&self, name: &str) -> Result<i64> {
-        let name = validated_playlist_name(name)?;
-        let now = now_nanos();
-        self.conn.execute(
-            "INSERT INTO playlists (name, created_at, updated_at) \
-             VALUES (?1, ?2, ?2)",
-            params![name, now],
-        )?;
-        Ok(self.conn.last_insert_rowid())
+        insert_playlist(&self.conn, name)
     }
 
     /// Rename a playlist. Returns `true` when it existed.
@@ -71,13 +64,8 @@ impl Library {
         tracks: &[TrackInfo],
         untagged: &HashSet<TrackRef>,
     ) -> Result<i64> {
-        let name = validated_playlist_name(name)?;
         let tx = begin_write(&self.conn)?;
-        tx.execute(
-            "INSERT INTO playlists (name, created_at, updated_at) VALUES (?1, ?2, ?2)",
-            params![name, now_nanos()],
-        )?;
-        let id = tx.last_insert_rowid();
+        let id = insert_playlist(&tx, name)?;
         for (position, track) in (0i64..).zip(tracks) {
             let track_id = upsert_track_conn(&tx, track, !untagged.contains(&track.track_ref))?;
             tx.execute(
@@ -218,8 +206,16 @@ impl Library {
     }
 }
 
+pub(super) fn insert_playlist(conn: &Connection, name: &str) -> Result<i64> {
+    conn.execute(
+        "INSERT INTO playlists (name, created_at, updated_at) VALUES (?1, ?2, ?2)",
+        params![validated_playlist_name(name)?, now_nanos()],
+    )?;
+    Ok(conn.last_insert_rowid())
+}
+
 /// Adds a track at the end of a playlist and returns its position.
-fn append_entry(conn: &Connection, playlist_id: i64, info: &TrackInfo) -> Result<i64> {
+pub(super) fn append_entry(conn: &Connection, playlist_id: i64, info: &TrackInfo) -> Result<i64> {
     let track_id = upsert_track_conn(conn, info, true)?;
     let position = conn.query_row(
         "SELECT COALESCE(MAX(position) + 1, 0) FROM playlist_tracks WHERE playlist_id = ?1",

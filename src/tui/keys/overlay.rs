@@ -12,8 +12,9 @@ use crate::types::TrackInfo;
 use super::help::handle_help_key;
 use super::types_text;
 use crate::tui::actions::{
-    KeyCtx, add_to_playlist, confirm_delete_playlist, confirm_rename_playlist,
-    confirm_save_queue_as_playlist, create_playlist, import_playlist, run_search,
+    KeyCtx, add_to_playlist, close_import_report, confirm_delete_playlist, confirm_rename_playlist,
+    confirm_save_queue_as_playlist, create_playlist, import_chosen_songs, import_playlist,
+    run_search,
 };
 
 pub(super) fn handle_overlay_key(key: KeyEvent, state: &mut AppState, ctx: &mut KeyCtx<'_>) {
@@ -25,7 +26,7 @@ pub(super) fn handle_overlay_key(key: KeyEvent, state: &mut AppState, ctx: &mut 
     if !types_text(key) {
         return;
     }
-    let info_max_scroll = state.track_info_max_scroll.get();
+    let max_scroll = state.window_max_scroll.get();
     match &mut state.overlay {
         Overlay::None => {}
         Overlay::ConfirmDeletePlaylist { .. } => {
@@ -65,7 +66,7 @@ pub(super) fn handle_overlay_key(key: KeyEvent, state: &mut AppState, ctx: &mut 
         Overlay::NewPlaylist { name: text, .. }
         | Overlay::RenamePlaylist { name: text, .. }
         | Overlay::SaveQueueAsPlaylist { name: text }
-        | Overlay::ImportPlaylist { path: text } => match key.code {
+        | Overlay::ImportPlaylist { from: text } => match key.code {
             KeyCode::Esc => state.overlay = Overlay::None,
             KeyCode::Backspace => {
                 text.pop();
@@ -126,11 +127,54 @@ pub(super) fn handle_overlay_key(key: KeyEvent, state: &mut AppState, ctx: &mut 
             KeyCode::Esc | KeyCode::Char('i') | KeyCode::Char('q') => {
                 state.overlay = Overlay::None;
             }
-            KeyCode::Char('j') | KeyCode::Down => *scroll = (*scroll + 1).min(info_max_scroll),
+            KeyCode::Char('j') | KeyCode::Down => *scroll = (*scroll + 1).min(max_scroll),
             KeyCode::Char('k') | KeyCode::Up => *scroll = scroll.saturating_sub(1),
-            KeyCode::PageDown | KeyCode::Char('d') => *scroll = (*scroll + 6).min(info_max_scroll),
+            KeyCode::PageDown | KeyCode::Char('d') => *scroll = (*scroll + 6).min(max_scroll),
             KeyCode::PageUp | KeyCode::Char('u') => *scroll = scroll.saturating_sub(6),
             KeyCode::Char('g') => *scroll = 0,
+            _ => {}
+        },
+        Overlay::ChooseSongs(choice) => match key.code {
+            KeyCode::Esc => state.overlay = Overlay::None,
+            KeyCode::Enter if choice.any_chosen() => {
+                choice.confirmed = true;
+                if !choice.reading {
+                    import_chosen_songs(state, library);
+                }
+            }
+            KeyCode::Char(' ') => choice.toggle(),
+            KeyCode::Char('a') => choice.toggle_all(),
+            KeyCode::Char('j') | KeyCode::Down => choice.move_by(1),
+            KeyCode::Char('k') | KeyCode::Up => choice.move_by(-1),
+            KeyCode::PageDown => choice.move_by(10),
+            KeyCode::PageUp => choice.move_by(-10),
+            KeyCode::Home | KeyCode::Char('g') => choice.selected = 0,
+            KeyCode::End | KeyCode::Char('G') => choice.move_by(isize::MAX),
+            _ => {}
+        },
+        // It opens by itself: a key pressed for something else must not close it.
+        Overlay::ImportReport {
+            playlist_id,
+            scroll,
+            ..
+        } => match key.code {
+            KeyCode::Esc | KeyCode::Char('q') => {
+                let id = *playlist_id;
+                state.overlay = Overlay::None;
+                close_import_report(state, library, id);
+            }
+            KeyCode::Char('j') | KeyCode::Down => *scroll = (*scroll + 1).min(max_scroll),
+            KeyCode::Char('k') | KeyCode::Up => *scroll = scroll.saturating_sub(1),
+            KeyCode::PageDown => *scroll = (*scroll + 6).min(max_scroll),
+            KeyCode::PageUp => *scroll = scroll.saturating_sub(6),
+            _ => {}
+        },
+        Overlay::News { scroll } => match key.code {
+            KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') => state.overlay = Overlay::None,
+            KeyCode::Char('j') | KeyCode::Down => *scroll = (*scroll + 1).min(max_scroll),
+            KeyCode::Char('k') | KeyCode::Up => *scroll = scroll.saturating_sub(1),
+            KeyCode::PageDown => *scroll = (*scroll + 6).min(max_scroll),
+            KeyCode::PageUp => *scroll = scroll.saturating_sub(6),
             _ => {}
         },
         Overlay::Help(_) => {}
@@ -157,8 +201,8 @@ fn submit_text(state: &mut AppState, ctx: &mut KeyCtx<'_>) {
         Overlay::SaveQueueAsPlaylist { name } if !name.trim().is_empty() => {
             confirm_save_queue_as_playlist(state, library, name.trim());
         }
-        Overlay::ImportPlaylist { path } if !path.trim().is_empty() => {
-            import_playlist(state, ctx, path.trim());
+        Overlay::ImportPlaylist { from } if !from.trim().is_empty() => {
+            import_playlist(state, ctx, from.trim());
         }
         _ => {}
     }

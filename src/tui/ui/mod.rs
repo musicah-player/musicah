@@ -3,6 +3,7 @@
 //! Only the 16 colors of the terminal are used, on its own background, so the
 //! interface follows the theme of the user.
 
+mod choose;
 mod cover;
 mod header;
 mod help;
@@ -32,12 +33,14 @@ use crate::engine::Status;
 use crate::i18n::{self, Text};
 use crate::tui::state::{AppState, LyricsScroll, Overlay, Pane, PanesShown};
 
+use choose::draw_song_choice;
 use header::{draw_header, draw_hints};
 use help::draw_help;
 use lyrics::draw_full;
 use main_list::draw_center_pane;
 use modals::{
-    draw_confirm_delete_modal, draw_input_modal, draw_playlist_picker, draw_search_modal,
+    draw_confirm_delete_modal, draw_import_report, draw_input_modal, draw_news,
+    draw_playlist_picker, draw_search_modal,
 };
 use queue::{draw_compact, draw_right_column};
 use sidebar::draw_library_pane;
@@ -120,14 +123,24 @@ pub fn draw(
                 t.modal_filter_hint,
             );
         }
-        Overlay::ImportPlaylist { path } => {
+        Overlay::ImportPlaylist { from } => {
             draw_input_modal(
                 frame,
                 t.modal_import_title,
                 t.modal_import_prompt,
-                path,
+                from,
                 t.modal_import_hint,
             );
+        }
+        Overlay::ChooseSongs(choice) => draw_song_choice(frame, choice, t),
+        Overlay::ImportReport {
+            name,
+            report,
+            scroll,
+            ..
+        } => {
+            let max_scroll = draw_import_report(frame, name, report, *scroll, t);
+            state.window_max_scroll.set(max_scroll);
         }
         Overlay::AddToPlaylist {
             track,
@@ -160,9 +173,13 @@ pub fn draw(
                 },
                 covers,
             );
-            state.track_info_max_scroll.set(max_scroll);
+            state.window_max_scroll.set(max_scroll);
         }
         Overlay::Help(window) => draw_help(frame, state, window, t),
+        Overlay::News { scroll } => {
+            let max_scroll = draw_news(frame, state, *scroll, t);
+            state.window_max_scroll.set(max_scroll);
+        }
         Overlay::ConfirmDeletePlaylist {
             name, track_count, ..
         } => draw_confirm_delete_modal(frame, name, *track_count, t),

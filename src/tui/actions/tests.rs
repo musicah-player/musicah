@@ -2,11 +2,12 @@ use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
 use super::albums::{enqueue_tracks, toggle_saved};
 use super::playlists::{
-    confirm_rename_playlist, confirm_save_queue_as_playlist, create_playlist,
+    confirm_rename_playlist, confirm_save_queue_as_playlist, create_playlist, import_chosen_songs,
     remove_selected_playlist_entry, reorder_playlist_entry, request_delete_playlist,
 };
 use super::queue::{clear_queue, remove_selected_queue_item, undo_last};
 use super::tracks::toggle_favorite_selected;
+use crate::catalog::{SharedPlaylist, SharedSong};
 use crate::config::SearchSource;
 use crate::i18n::Language;
 use crate::library::{AlbumInfo, Library};
@@ -15,7 +16,7 @@ use crate::tui::library_views::{
     go_back, load_favorites_view, load_saved_albums_view, open_playlist_view, reload_playlists,
 };
 use crate::tui::state::{
-    AppState, ArtistEntry, MainView, NavItem, Overlay, Pane, TrackListKind, TrackRow,
+    AppState, ArtistEntry, MainView, NavItem, Overlay, Pane, SongChoice, TrackListKind, TrackRow,
 };
 use crate::types::{TrackInfo, TrackRef};
 
@@ -37,6 +38,63 @@ fn setup() -> (AppState, Library) {
     let mut state = AppState::new(SearchSource::YouTubeMusic, Language::En);
     reload_playlists(&library, &mut state);
     (state, library)
+}
+
+#[test]
+fn chosen_songs_make_a_playlist_and_its_queue_follows_it() {
+    let (mut state, library) = setup();
+    let song = |title: &str| SharedSong {
+        title: title.into(),
+        artists: vec!["Vera Lune".into()],
+        duration: None,
+    };
+    let mut choice = SongChoice::new("id".into());
+    choice.start(SharedPlaylist {
+        name: "  ".into(),
+        songs: vec![song("Lantern"), song("Harbour")],
+        total: Some(2),
+    });
+    choice.toggle();
+    state.overlay = Overlay::ChooseSongs(choice);
+    import_chosen_songs(&mut state, &library);
+
+    assert_eq!(state.overlay, Overlay::None);
+    assert_eq!(state.pane, Pane::Main);
+    let id = state.current_playlist_id().expect("the new playlist");
+    assert_eq!(state.playlists[0].name, "Spotify");
+    let import = state.imports.pending(id).unwrap();
+    assert_eq!(import.songs, [(0, song("Harbour"))]);
+
+    state.replace_queue(vec![yt("aaaaaaaaaaa", "A")], 0);
+    assert_eq!(state.queue_follows, None);
+    state.let_queue_follow(state.whole_playlist_shown());
+    assert_eq!(state.queue_follows, Some(id));
+    assert_eq!(state.follow_import(id + 1, yt("b", "B")), None);
+    assert_eq!(state.follow_import(id, yt("b", "B")), None);
+    assert_eq!(state.queue.len(), 2);
+
+    // The music was waiting for the next song.
+    state.queue.select(1);
+    state.queue_waits = true;
+    assert_eq!(state.follow_import(id, yt("c", "C")), Some(yt("c", "C")));
+    assert_eq!(
+        (state.queue.current_index(), state.queue_waits),
+        (Some(2), false)
+    );
+
+    clear_queue(&mut state);
+    assert_eq!(state.queue_follows, None);
+    undo_last(&mut state, &library);
+    assert_eq!(state.queue_follows, Some(id));
+    state.offline_only = true;
+    assert_eq!(state.follow_import(id, yt("d", "D")), None);
+    assert_eq!(state.queue.len(), 3);
+
+    // Another list does not follow anything.
+    load_favorites_view(&library, &mut state);
+    state.replace_queue(vec![yt("aaaaaaaaaaa", "A")], 0);
+    state.let_queue_follow(state.whole_playlist_shown());
+    assert_eq!(state.queue_follows, None);
 }
 
 fn select_playlist_nav(state: &mut AppState, id: i64) {

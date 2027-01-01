@@ -5,7 +5,7 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
 
-use toml_edit::{DocumentMut, Item, Table, Value};
+use toml_edit::{Decor, DocumentMut, Item, Table, Value};
 
 use crate::config::toml_error;
 
@@ -68,16 +68,78 @@ pub fn set(document: &mut DocumentMut, section: Option<&str>, name: &str, value:
             *old = new;
         }
         (_, Some(new)) => _ = table.insert(name, Item::Value(new)),
-        (_, None) => {
-            let removed = table.remove(name).is_some();
-            if removed
-                && table.is_empty()
-                && let Some(section) = section
-            {
-                document.remove(section);
-            }
-        }
+        (_, None) => remove(document, section, name),
     }
+}
+
+/// Takes a setting away, but not the comments above it: they go to what follows.
+fn remove(document: &mut DocumentMut, section: Option<&str>, name: &str) {
+    let table = match section {
+        None => Some(document.as_table_mut()),
+        Some(section) => document.get_mut(section).and_then(Item::as_table_mut),
+    };
+    let Some(table) = table else { return };
+    let comments = table.key(name).and_then(|key| comments(key.leaf_decor()));
+    let next = name_after(table, name);
+    if table.remove(name).is_none() {
+        return;
+    }
+    let empty = table.is_empty() && comments_of(table).is_none();
+    if let (Some(comments), Some(next)) = (&comments, &next) {
+        return put_before(table, next, comments);
+    }
+    let Some(section) = section else {
+        if let Some(comments) = comments {
+            put_at_the_end(document, &comments);
+        }
+        return;
+    };
+    let next = name_after(document, section);
+    if empty {
+        document.remove(section);
+    }
+    match (comments, next) {
+        (None, _) => {}
+        (Some(comments), Some(next)) => put_before(document, &next, &comments),
+        (Some(comments), None) => put_at_the_end(document, &comments),
+    }
+}
+
+fn comments(decor: &Decor) -> Option<String> {
+    let text = decor.prefix()?.as_str()?;
+    text.contains('#').then(|| text.to_owned())
+}
+
+fn comments_of(table: &Table) -> Option<String> {
+    comments(table.decor())
+}
+
+fn name_after(table: &Table, name: &str) -> Option<String> {
+    let mut names = table.iter().map(|(name, _)| name);
+    names.find(|other| *other == name)?;
+    names.next().map(str::to_owned)
+}
+
+fn put_before(table: &mut Table, name: &str, comments: &str) {
+    let decor = match table.get_mut(name) {
+        Some(Item::Table(section)) => section.decor_mut(),
+        _ => match table.key_mut(name) {
+            Some(mut key) => return prepend(key.leaf_decor_mut(), comments),
+            None => return,
+        },
+    };
+    prepend(decor, comments);
+}
+
+fn prepend(decor: &mut Decor, comments: &str) {
+    let own = decor.prefix().and_then(|prefix| prefix.as_str());
+    let both = comments.to_owned() + own.unwrap_or_default();
+    decor.set_prefix(both);
+}
+
+fn put_at_the_end(document: &mut DocumentMut, comments: &str) {
+    let end = document.trailing().as_str().unwrap_or_default();
+    document.set_trailing(comments.to_owned() + end);
 }
 
 #[cfg(test)]
@@ -116,6 +178,42 @@ mod tests {
             "# mine\nlanguage = \"en\" # yes\nvolume = 0.5\nmusic_dir = \"~/Songs\"\n\n\
              [normalization]\ntarget_lufs = -16.0    # higher is louder\nenabled = false\n\n\
              [keys]\nnext = \"n\"\n"
+        );
+    }
+
+    #[test]
+    fn a_setting_taken_away_leaves_its_comments() {
+        let without = |text: &str, section: Option<&str>, name: &str| {
+            let mut document: DocumentMut = text.parse().unwrap();
+            set(&mut document, section, name, None);
+            document.to_string()
+        };
+        assert_eq!(
+            without(
+                "# mine\n\n# device\naudio_device = \"USB\"\nvolume = 1\n",
+                None,
+                "audio_device"
+            ),
+            "# mine\n\n# device\nvolume = 1\n"
+        );
+        assert_eq!(
+            without(
+                "# mine\nvolume = 1\n\n[keys]\nnext = \"n\"\n",
+                None,
+                "volume"
+            ),
+            "# mine\n\n[keys]\nnext = \"n\"\n"
+        );
+        assert_eq!(without("# mine\nvolume = 1\n", None, "volume"), "# mine\n");
+        let keys = "volume = 1\n\n[keys]\n# forward\nnext = \"n\"\n";
+        assert_eq!(
+            without(keys, Some("keys"), "next"),
+            "volume = 1\n# forward\n"
+        );
+        let keys = "# my keys\n[keys]\nnext = \"n\"\n\n[normalization]\nenabled = true\n";
+        assert_eq!(
+            without(keys, Some("keys"), "next"),
+            "# my keys\n[keys]\n\n[normalization]\nenabled = true\n"
         );
     }
 

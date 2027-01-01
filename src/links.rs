@@ -1,4 +1,4 @@
-//! Recognises the tracks that web addresses point to.
+//! Recognises the tracks and playlists that web addresses point to.
 
 use crate::types::TrackRef;
 
@@ -45,6 +45,23 @@ pub fn is_youtube_id(id: &str) -> bool {
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// Playlist of a Spotify link, as its "Share" gives it.
+pub fn spotify_playlist(text: &str) -> Option<String> {
+    let id = if let Some(id) = text.strip_prefix("spotify:playlist:") {
+        id
+    } else {
+        let (host, rest) = split_host(strip_scheme(text).unwrap_or(text));
+        if !is_site(&host, "spotify.com") {
+            return None;
+        }
+        let path = rest.split(['?', '#']).next().unwrap_or_default();
+        // A language or "embed" may come before.
+        let (_, id) = path.split_once("playlist/")?;
+        id.trim_end_matches('/')
+    };
+    (id.len() == 22 && id.bytes().all(|b| b.is_ascii_alphanumeric())).then(|| id.to_owned())
 }
 
 fn strip_scheme(url: &str) -> Option<&str> {
@@ -97,6 +114,29 @@ mod tests {
                 Some(TrackRef::YouTube("aB3-xY_7zQ9".into())),
                 "{url}"
             );
+        }
+    }
+
+    #[test]
+    fn spotify_playlists_are_recognised() {
+        let id = "0aB1cD2eF3gH4iJ5kL6mN7";
+        for link in [
+            "https://open.spotify.com/playlist/0aB1cD2eF3gH4iJ5kL6mN7?si=abc&pt=def",
+            "https://open.spotify.com/intl-it/playlist/0aB1cD2eF3gH4iJ5kL6mN7",
+            "https://open.spotify.com/embed/playlist/0aB1cD2eF3gH4iJ5kL6mN7/",
+            "open.spotify.com/playlist/0aB1cD2eF3gH4iJ5kL6mN7",
+            "spotify:playlist:0aB1cD2eF3gH4iJ5kL6mN7",
+        ] {
+            assert_eq!(spotify_playlist(link).as_deref(), Some(id), "{link}");
+        }
+        for other in [
+            "https://open.spotify.com/track/0aB1cD2eF3gH4iJ5kL6mN7",
+            "https://open.spotify.com/playlist/short",
+            "https://open.spotify.com/playlist/../../aB1cD2eF3gH4iJ5",
+            "https://notspotify.com/playlist/0aB1cD2eF3gH4iJ5kL6mN7",
+            "/music/playlist/0aB1cD2eF3gH4iJ5kL6mN7",
+        ] {
+            assert_eq!(spotify_playlist(other), None, "{other}");
         }
     }
 

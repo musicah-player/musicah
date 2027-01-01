@@ -17,6 +17,9 @@ struct SavedQueue {
     position_secs: u64,
     #[serde(default)]
     original_order: Vec<usize>,
+    /// The playlist being imported that it grows with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    follows: Option<i64>,
     tracks: Vec<SavedTrack>,
 }
 
@@ -90,6 +93,8 @@ impl From<SavedTrack> for TrackInfo {
 pub(super) struct QueueSaver {
     path: PathBuf,
     last: String,
+    /// The playlist being imported that the queue grows with.
+    pub followed: Option<i64>,
 }
 
 impl QueueSaver {
@@ -101,6 +106,7 @@ impl QueueSaver {
         Self {
             path,
             last: String::new(),
+            followed: None,
         }
     }
 
@@ -110,6 +116,7 @@ impl QueueSaver {
         let body = std::fs::read_to_string(&self.path).ok()?;
         let saved: SavedQueue = serde_json::from_str(&body).ok()?;
         let position = Duration::from_secs(saved.position_secs);
+        self.followed = saved.follows;
         queue.restore(
             QueueSnapshot {
                 items: saved.tracks.into_iter().map(TrackInfo::from).collect(),
@@ -128,6 +135,7 @@ impl QueueSaver {
             current: snapshot.current,
             position_secs: position.as_secs(),
             original_order: snapshot.original_order,
+            follows: self.followed,
             tracks: snapshot.items.iter().map(SavedTrack::from).collect(),
         };
         let body = serde_json::to_string(&saved)?;
@@ -168,12 +176,14 @@ mod tests {
             TrackInfo::new(TrackRef::Local("/music/a.flac".into()), "Local"),
         ];
         queue.set_tracks(tracks.clone(), 1);
-        QueueSaver::at(path.clone())
-            .save(&queue, Duration::from_secs(42))
-            .unwrap();
+        let mut saver = QueueSaver::at(path.clone());
+        saver.followed = Some(7);
+        saver.save(&queue, Duration::from_secs(42)).unwrap();
 
         let mut restored = Queue::new();
-        let position = QueueSaver::at(path.clone()).load(&mut restored, false);
+        let mut saver = QueueSaver::at(path.clone());
+        let position = saver.load(&mut restored, false);
+        assert_eq!(saver.followed, Some(7));
         assert_eq!(position, Some(Duration::from_secs(42)));
         assert_eq!(restored.items(), tracks);
         assert_eq!(restored.current_index(), Some(1));

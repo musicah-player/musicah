@@ -85,7 +85,11 @@ fn post(url: &str, mut body: Value, label: &str) -> crate::Result<String> {
         .header("Origin", "https://music.youtube.com")
         .send(body.to_string())
         .and_then(|mut response| response.body_mut().read_to_string())
-        .map_err(|err| crate::Error::from_request(label, err))?;
+        .map_err(|err| match err {
+            // So YouTube Music answers to who asked too much.
+            ureq::Error::StatusCode(403) => crate::Error::limited(format!("{label}: {err}")),
+            err => crate::Error::from_request(label, err),
+        })?;
     visitor::remember(&answer);
     Ok(answer)
 }

@@ -34,6 +34,11 @@ impl App {
             Event::Ended => {
                 if let Some(next) = self.play_ctrl.after_end(&mut self.state.queue) {
                     self.start_track(next);
+                } else {
+                    let state = &mut self.state;
+                    state.queue_waits = state.queue_follows.is_some()
+                        && self.play_ctrl.pending.is_none()
+                        && state.queue.peek_next().is_none();
                 }
             }
             Event::StreamExpired { track_ref, refresh } => {

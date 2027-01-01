@@ -7,6 +7,7 @@ use rusqlite::{Connection, params};
 
 use super::*;
 use crate::Error;
+use crate::catalog::{FoundSong, SharedSong};
 use crate::temp_dir::TempDir;
 use crate::types::{GainInfo, GainOrigin, TrackInfo, TrackRef};
 
@@ -1089,4 +1090,80 @@ fn only_what_was_just_looked_at_is_forgotten() {
     assert!(library.get_album("seen").unwrap().is_none());
     let (_, tracks) = library.get_album("saved").unwrap().unwrap();
     assert_eq!(titles(&tracks), ["in saved album"]);
+}
+
+fn shared_song(title: &str) -> SharedSong {
+    SharedSong {
+        title: title.into(),
+        artists: vec!["Vera Lune".into()],
+        duration: Some(Duration::from_secs(193)),
+    }
+}
+
+#[test]
+fn a_song_to_import_is_added_once() {
+    let dir = TempDir::new();
+    let path = dir.join("library.db");
+    let library = Library::open(&path).unwrap();
+    let songs = ["Lantern", "Harbour", "Ferry"].map(shared_song);
+    let id = library.start_import(" Night bus ", &songs).unwrap();
+    library.start_import("Empty", &songs[..1]).unwrap();
+    let other_window = Library::open(&path).unwrap();
+    let found = |title: &str, doubtful| FoundSong {
+        track: track(youtube(title), title),
+        doubtful,
+    };
+
+    let lantern = found("Lantern", false);
+    assert!(library.finish_import_song(id, 0, Some(&lantern)).unwrap());
+    assert!(
+        !other_window
+            .finish_import_song(id, 0, Some(&lantern))
+            .unwrap()
+    );
+    let imports = other_window.imports().unwrap();
+    assert_eq!(imports.len(), 2);
+    assert_eq!((imports[0].playlist_id, imports[0].total), (id, 3));
+    assert_eq!(imports[0].songs[0], (1, shared_song("Harbour")));
+
+    let live = found("Harbour (Live)", true);
+    assert!(library.finish_import_song(id, 1, Some(&live)).unwrap());
+    assert!(library.finish_import_song(id, 2, None).unwrap());
+    let tracks = library.list_playlist_tracks(id).unwrap();
+    assert_eq!(titles(&tracks), ["Lantern", "Harbour (Live)"]);
+    let import = library.imports().unwrap().remove(0);
+    assert!(import.songs.is_empty());
+    assert_eq!(import.report.missing, ["Ferry · Vera Lune"]);
+    assert_eq!(import.report.doubtful[0].0, "Harbour · Vera Lune");
+    assert!(import.report.doubtful[0].1.starts_with("Harbour (Live)"));
+
+    // A song that cannot be read does not take the others with it.
+    let damaged = "UPDATE import_songs SET song = '{' WHERE playlist_id = ?1 AND position = 2";
+    library.conn.execute(damaged, [id]).unwrap();
+    assert_eq!(library.imports().unwrap()[0].total, 2);
+
+    library.forget_import(id).unwrap();
+    assert_eq!(library.imports().unwrap().len(), 1);
+    assert_eq!(library.list_playlist_tracks(id).unwrap().len(), 2);
+}
+
+#[test]
+fn a_song_that_cannot_be_written_stays_to_be_imported() {
+    let library = Library::open_in_memory().unwrap();
+    let id = library
+        .start_import("Night bus", &[shared_song("Lantern")])
+        .unwrap();
+    library
+        .conn
+        .execute_batch("ALTER TABLE playlist_tracks RENAME TO away")
+        .unwrap();
+    let lantern = FoundSong {
+        track: track(youtube("Lantern"), "Lantern"),
+        doubtful: false,
+    };
+    assert!(library.finish_import_song(id, 0, Some(&lantern)).is_err());
+    assert_eq!(library.imports().unwrap()[0].songs.len(), 1);
+
+    library.delete_playlist(id).unwrap();
+    assert!(library.imports().unwrap().is_empty());
 }

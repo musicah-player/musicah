@@ -7,6 +7,7 @@
 mod albums;
 mod artists;
 mod cleanup;
+mod imports;
 mod playlists;
 mod rows;
 mod scan;
@@ -23,6 +24,8 @@ use rusqlite::{Connection, Transaction, TransactionBehavior};
 
 use crate::types::TrackInfo;
 use crate::{Error, Result};
+
+pub use imports::{Import, ImportReport};
 
 use schema::migrate;
 

@@ -2,6 +2,11 @@
 
 ## Next
 
+- Import a Spotify playlist: press `I` and paste the link that "Share" gives. Choose the
+  songs to keep, and musicah finds them on YouTube Music, one every two seconds. You can
+  already listen to the first ones. At the end it says which ones to check. Up to 400 songs.
+  With 80 or more, it needs a browser to read them all: Firefox, Chrome, Edge, Brave,
+  Vivaldi and others made from them
 - SoundCloud tracks start in about a second and a half instead of six: the music begins with
   the first ten seconds of the track, while the rest arrives. Long mixes no longer wait for
   the whole download
@@ -10,9 +15,14 @@
 - Without a connection, the message no longer suggests `Space` when that would pause the
   track that is playing
 - musicah says when a new version is out, for a few seconds when it opens and again when you
-  quit. `update_notice = false` turns this off
+  quit. `update_notice = false` turns this off, and the window with the news too
 - `musicah --update` installs the latest version, after checking it. Copies that came from
-  a package manager are left to it
+  a package manager, or that you compiled, are left alone
+- After an update, a window says which version it is and what is new, once
+- Changing a setting from the menu never takes your comments away from `config.toml`
+- If two commands have the same key in `config.toml`, musicah says it. Digits work there
+  without quotes too
+- Lyrics are found for more remastered songs
 
 ## 0.1.4
 

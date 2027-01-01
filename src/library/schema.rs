@@ -8,7 +8,7 @@ use crate::types::TrackRef;
 use super::begin_write;
 use super::rows::track_ref_parts;
 
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS tracks (
@@ -78,10 +78,23 @@ CREATE INDEX IF NOT EXISTS idx_playlist_tracks_track
     ON playlist_tracks (track_id);
 "#;
 
+/// `outcome` is empty for the songs still to be looked for.
+const IMPORTS: &str = "
+CREATE TABLE IF NOT EXISTS import_songs (
+    playlist_id INTEGER NOT NULL REFERENCES playlists (id) ON DELETE CASCADE,
+    position    INTEGER NOT NULL,
+    song        TEXT    NOT NULL,
+    outcome     TEXT,
+    track       TEXT,
+    PRIMARY KEY (playlist_id, position)
+);
+";
+
 pub(super) fn migrate(conn: &Connection) -> Result<()> {
     let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
     if version < 1 {
         conn.execute_batch(SCHEMA)?;
+        conn.execute_batch(IMPORTS)?;
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         return Ok(());
     }
@@ -111,6 +124,7 @@ pub(super) fn migrate(conn: &Connection) -> Result<()> {
             [],
         )?;
         unify_soundcloud_refs(&tx)?;
+        tx.execute_batch(IMPORTS)?;
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         tx.commit()?;
     }

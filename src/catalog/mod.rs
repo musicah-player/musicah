@@ -6,9 +6,13 @@
 
 mod fallback;
 mod innertube;
+mod matching;
 mod ranking;
+mod spotify;
 
+pub use matching::FoundSong;
 pub use ranking::is_soundcloud_preview;
+pub use spotify::{MAX_SONGS, SharedPlaylist, SharedSong, fetch_playlist, read_playlist};
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -121,6 +125,31 @@ impl Catalog {
             Vec::new(),
             limit,
         ))
+    }
+
+    /// Looks on YouTube Music for a song of another service.
+    pub fn find_song(&self, song: &SharedSong) -> crate::Result<Option<FoundSong>> {
+        let mut results = Vec::new();
+        for query in matching::queries(song) {
+            let songs = match innertube::search_songs(&query, 20) {
+                Err(err) if !err.is_worth_waiting() => {
+                    log_fallback(&err);
+                    self.search_songs_ytdlp(&query, 5)
+                }
+                songs => songs,
+            };
+            match songs {
+                Ok(songs) => results.extend(songs),
+                // What is here already is better than nothing.
+                Err(err) if !err.is_worth_waiting() && !results.is_empty() => log_fallback(&err),
+                Err(err) => return Err(err),
+            }
+            let found = matching::pick(song, &results);
+            if found.as_ref().is_some_and(|found| !found.doubtful) {
+                return Ok(found);
+            }
+        }
+        Ok(matching::pick(song, &results))
     }
 
     /// Gets ready for a search that is being typed.

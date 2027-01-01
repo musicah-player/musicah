@@ -54,8 +54,11 @@ fn wrong_settings_are_reported_and_ignored() {
         ("quit", "esc"),
         ("open", "o"),
         ("meters", ""),
+        ("next", "x"),
+        ("lyrics", "x"),
     ]);
-    assert_eq!(wrong.len(), 4, "{wrong:?}");
+    assert_eq!(wrong.len(), 5, "{wrong:?}");
+    assert!(wrong.contains(&"lyrics = \"x\"".to_owned()), "{wrong:?}");
     assert_eq!(keys.action(key("+")), Some(Action::VolumeUp));
     assert_eq!(keys.action(key("q")), Some(Action::Quit));
     assert!(keys.keys(Action::Meters).is_empty(), "no key on purpose");

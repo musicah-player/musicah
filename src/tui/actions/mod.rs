@@ -13,10 +13,10 @@ mod tracks;
 pub(super) use albums::{album_queued_toast, enqueue_tracks, toggle_saved};
 pub(super) use list::{change_sort, go_back_or_clear_filter, open_filter, toggle_offline_only};
 pub(super) use playlists::{
-    add_to_playlist, confirm_delete_playlist, confirm_rename_playlist,
-    confirm_save_queue_as_playlist, create_playlist, import_playlist, open_playlist_picker,
-    remove_selected_playlist_entry, reorder_playlist_entry, request_delete_playlist,
-    request_rename_playlist,
+    add_to_playlist, close_import_report, confirm_delete_playlist, confirm_rename_playlist,
+    confirm_save_queue_as_playlist, create_playlist, import_chosen_songs, import_playlist,
+    open_playlist_picker, remove_selected_playlist_entry, reorder_playlist_entry,
+    request_delete_playlist, request_rename_playlist,
 };
 pub(super) use queue::{
     clear_queue, enqueue_selected, move_queue_item, remove_selected_queue_item, request_save_queue,
@@ -212,6 +212,7 @@ pub(super) fn activate_selection(state: &mut AppState, ctx: &mut KeyCtx<'_>) {
                 let start = state.main_selected.min(rows.len() - 1);
                 let all = state.current_track_infos();
                 if let Some(first) = state.replace_queue(all, start) {
+                    state.let_queue_follow(state.whole_playlist_shown());
                     ctx.start_track(state, first);
                 }
             }

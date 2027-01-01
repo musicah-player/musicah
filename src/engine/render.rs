@@ -139,11 +139,12 @@ impl Renderer {
         n / self.channels
     }
 
-    /// True if a full buffer of `frames` can be rendered without running dry.
-    /// Used by offline outputs; real-time outputs just call [`Self::render`].
+    /// True if a full buffer of `frames` can be rendered without running dry, or
+    /// if there is something to drop, to make room for new samples. Used by offline outputs; real-time outputs just call [`Self::render`].
     pub fn ready(&self, frames: usize) -> bool {
         self.controls.paused()
             || self.reader.shared().end_of_input()
+            || self.reader.has_stale()
             || self.reader.available() >= frames * self.channels
     }
 
@@ -204,6 +205,20 @@ mod tests {
             shared,
             controls,
         )
+    }
+
+    #[test]
+    fn a_full_ring_is_emptied_after_a_flush() {
+        let (mut w, mut rend, _, _) = setup();
+        assert_eq!(w.write(&[0.5; 64]), 64);
+        w.flush();
+        // There is no room for new samples until the old ones are dropped.
+        assert_eq!(w.write(&[0.1; 20]), 0);
+        assert!(rend.ready(20));
+        assert_eq!(rend.render(&mut [0.0; 20]), 0);
+        assert!(!rend.ready(20));
+        assert_eq!(w.write(&[0.1; 20]), 20);
+        assert!(rend.ready(20));
     }
 
     #[test]

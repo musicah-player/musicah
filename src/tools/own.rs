@@ -17,6 +17,9 @@ use super::release::{checksum_for, failed, get_text, latest_release};
 use super::toolbox::{Toolbox, hex};
 use super::{CHECK_INTERVAL, TOOLBOX, ToolEvent, own_ffmpeg};
 
+/// An update takes much less.
+const UNFINISHED_AGE: Duration = Duration::from_secs(3600);
+
 /// How `musicah --update` ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OwnUpdate {
@@ -55,10 +58,14 @@ pub(super) fn is_packaged(path: &Path) -> bool {
         })
 }
 
+/// Set when the program of a release is built: a copy that somebody compiled is
+/// theirs to update.
+const RELEASED: bool = option_env!("MUSICAH_RELEASE").is_some();
+
 /// This program, if it can be replaced.
 fn own_program() -> Option<PathBuf> {
     let program = std::env::current_exe().ok()?;
-    (own_assets().is_some() && !is_packaged(&program)).then_some(program)
+    (RELEASED && own_assets().is_some() && !is_packaged(&program)).then_some(program)
 }
 
 /// Whether `musicah --update` works for this copy.
@@ -66,25 +73,30 @@ pub fn updates_itself() -> bool {
     own_program().is_some()
 }
 
+/// Windows does not delete a program that is running: an update leaves the old
+/// one until the next start.
+pub fn remove_old_copies() {
+    if !cfg!(windows) {
+        return;
+    }
+    for program in own_program().into_iter().chain(own_ffmpeg()) {
+        let _ = fs::remove_file(old_copy(&program));
+    }
+}
+
 /// Looks for a new version in the background, at most once a day, and tells
 /// the interface. `saved` remembers the latest one between sessions.
 pub fn watch_own_version(repo: &'static str, current: &'static str, saved: PathBuf) {
-    let (Some(toolbox), Some(program)) = (TOOLBOX.get(), own_program()) else {
+    let (Some(toolbox), true) = (TOOLBOX.get(), updates_itself()) else {
         return;
     };
-    let watch = move || {
-        // Windows does not delete a program that is running: the update left it.
-        if cfg!(windows) {
-            let _ = fs::remove_file(old_copy(&program));
+    let watch = move || match latest_known(&saved, || Ok(latest_release(repo)?.1)) {
+        Ok(latest) if Version::parse(current).is_some_and(|current| latest > current) => {
+            let event = ToolEvent::NewMusicah(latest.to_string());
+            toolbox.lock().events.push_back(event);
         }
-        match latest_known(&saved, || Ok(latest_release(repo)?.1)) {
-            Ok(latest) if Version::parse(current).is_some_and(|current| latest > current) => {
-                let event = ToolEvent::NewMusicah(latest.to_string());
-                toolbox.lock().events.push_back(event);
-            }
-            Ok(_) => {}
-            Err(err) => logging::warn("update", &format!("cannot look for a new version: {err}")),
-        }
+        Ok(_) => {}
+        Err(err) => logging::warn("update", &format!("cannot look for a new version: {err}")),
     };
     let _ = thread::Builder::new()
         .name("musicah-update".into())
@@ -163,6 +175,7 @@ pub(super) fn renew(
     if fs::read(program).is_ok_and(|bytes| hex(&Sha256::digest(bytes)) == sum) {
         return Ok(());
     }
+    remove_unfinished(program);
     let new = sibling(program, &format!("new-{}", std::process::id()));
     fs::File::create(&new)
         .map_err(|err| failed(format!("cannot write {}: {err}", new.display())))?;
@@ -182,6 +195,23 @@ pub(super) fn renew(
     })();
     let _ = fs::remove_file(&new);
     result
+}
+
+/// Removes what was left by an update that was interrupted.
+fn remove_unfinished(program: &Path) {
+    let (Some(dir), Some(name)) = (program.parent(), program.file_stem()) else {
+        return;
+    };
+    let start = format!("{}.new-", name.to_string_lossy());
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let ours = entry.file_name().to_string_lossy().starts_with(&start);
+        // A recent one may belong to another update.
+        let modified = entry.metadata().and_then(|meta| meta.modified());
+        let old = modified.is_ok_and(|at| at.elapsed().is_ok_and(|age| age > UNFINISHED_AGE));
+        if ours && old {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
 }
 
 /// A program that is running can be replaced on Linux, only renamed on Windows.

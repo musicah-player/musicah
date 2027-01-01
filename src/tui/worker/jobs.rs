@@ -240,6 +240,15 @@ impl JobRunner {
             } => self
                 .import_playlist(&path, default_source)
                 .unwrap_or_else(|err| JobResult::Failed(Failure::Import, err)),
+            Job::FindSong {
+                playlist_id,
+                position,
+                song,
+            } => JobResult::SongFound {
+                playlist_id,
+                position,
+                answer: self.catalog.find_song(&song),
+            },
         })
     }
 

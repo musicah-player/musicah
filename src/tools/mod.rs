@@ -26,7 +26,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use copies::{Version, ffmpeg_version, find_in_path, program_version, scan_dirs};
-pub use own::{OwnUpdate, update_own, updates_itself, watch_own_version};
+pub use own::{OwnUpdate, remove_old_copies, update_own, updates_itself, watch_own_version};
 use release::{latest_release, ytdlp_asset};
 use toolbox::Toolbox;
 

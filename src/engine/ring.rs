@@ -193,6 +193,11 @@ impl SampleReader {
         self.consumer.slots().saturating_sub(stale)
     }
 
+    /// Samples written before the last flush are still to be dropped.
+    pub fn has_stale(&self) -> bool {
+        self.read < self.shared.discard_until.load(Ordering::Acquire)
+    }
+
     pub fn primed(&self) -> bool {
         self.primed
     }

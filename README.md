@@ -84,6 +84,7 @@ On Windows:
 **Simple**
 
 - Artist pages, full albums, favorites, playlists and listening history
+- Your public Spotify playlists, from their link: press `I` and paste it. Up to 400 songs each
 - A queue with undo, that you find again the next time
 - Downloads for listening offline, in the original format
 - Your files in almost any [format](#audio-formats), recognized by what is inside and not by
@@ -190,7 +191,7 @@ volume = 0.85
 | `download_parallel` | `4` | Downloads at the same time, from `1` to `8` |
 | `stream_resolve_attempts` | `5` | Attempts to open an online track, from `1` to `10` |
 | `update_tools` | `true` | Keep yt-dlp and Deno current. `false` uses only those of your system |
-| `update_notice` | `true` | Look once a day for a new version of musicah, and say when it is out |
+| `update_notice` | `true` | Look once a day for a new version of musicah, say when it is out, and show what is new after an update |
 | `lyrics` | `true` | Look for the lyrics of each track that starts, and show them |
 | `logo` | `"sources"` | Logo of `musicah --info`: `square`, `soft`, `rise`, `shadow`, `double`, `letter`, `sources`, `levels`, `beam`, `slope`, `rails`, `arch`, `relief` or `tall` |
 
@@ -239,8 +240,7 @@ Commands: `play_pause`, `next`, `previous`, `forward`, `rewind`, `forward_more`,
 ## What comes next
 
 - **More ways to make it yours**: themes, more languages, and plugins later on
-- **More sources**, such as Spotify and Apple Music, starting from your playlists. Their
-  music is protected, so how far it can go depends on what they allow
+- **Playlists from more services**, such as Apple Music and Deezer
 - Media keys on Windows
 
 No dates, since this is made in spare time. If one of these matters to you, or
@@ -273,7 +273,8 @@ at the end. The other files never start it. Videos do not appear in the library,
 ## Online music
 
 musicah talks directly to YouTube, YouTube Music and SoundCloud, to GitHub for updates,
-and to [LRCLIB](https://lrclib.net) for lyrics. There are no other servers.
+to [LRCLIB](https://lrclib.net) for lyrics, and to Spotify only when you import a playlist.
+There are no other servers.
 
 <details>
 <summary>What it asks, and when</summary>
@@ -288,6 +289,11 @@ When a track starts, musicah asks LRCLIB, a free collection made by its users, f
 lyrics. LRCLIB gets the title, artist, album and length of the track, also for your own
 files. What it finds stays on your computer, and is not asked again. To ask only when you
 open the lyrics, turn them off in the settings (`F1`, then `Tab`).
+
+When you import a Spotify playlist, musicah reads the page that anyone with the link can
+open, without an account. Long playlists need a real browser: musicah opens yours for some
+seconds, without a window and with an empty profile, deleted at the end. Then it looks for
+the songs on YouTube Music slowly, one every two seconds, so as not to be refused.
 
 </details>
 

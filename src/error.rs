@@ -57,6 +57,11 @@ impl Error {
         }
     }
 
+    /// It goes away by itself, and nothing else would work meanwhile.
+    pub(crate) fn is_worth_waiting(&self) -> bool {
+        matches!(self, Error::Offline(_) | Error::Limited(_))
+    }
+
     /// Whether a new attempt, with a new URL, may play an online track.
     pub fn is_retryable(&self) -> bool {
         !matches!(

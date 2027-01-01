@@ -10,7 +10,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{List, ListItem};
 
-use crate::catalog::is_soundcloud_preview;
+use crate::catalog::{SharedSong, is_soundcloud_preview};
 use crate::i18n::Text;
 use crate::library::AlbumInfo;
 use crate::source::identify::is_audio_name;
@@ -28,6 +28,9 @@ const PLAYS_MIN_WIDTH: usize = 80;
 
 /// Symbol shown while a track is queued or actively downloading.
 pub const DOWNLOADING_SYMBOL: &str = "⇣";
+
+/// Symbol of a song that is still to be found.
+const PENDING_SYMBOL: &str = "◌";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum DownloadMark {
@@ -63,8 +66,23 @@ pub(super) fn draw_rows(
     selected: usize,
     row: impl Fn(usize, bool) -> ListItem<'static>,
 ) {
+    draw_rows_and_more(frame, area, count, 0, selected, row);
+}
+
+/// Like [`draw_rows`], with `more` rows after them that cannot be selected. Some
+/// are in sight also from the last one that can.
+pub(super) fn draw_rows_and_more(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    count: usize,
+    more: usize,
+    selected: usize,
+    row: impl Fn(usize, bool) -> ListItem<'static>,
+) {
     let selected = selected.min(count.saturating_sub(1));
-    let rows = visible_rows(count, selected, usize::from(area.height));
+    let height = usize::from(area.height);
+    let last = selected + more.min(height / 2);
+    let rows = visible_rows(count + more, last, height);
     let items = rows.map(|i| row(i, i == selected));
     frame.render_widget(List::new(items), area);
 }
@@ -144,6 +162,22 @@ pub(super) fn format_album_row(
         Span::styled(right, MUTED),
         Span::raw(" "),
     ]))
+}
+
+/// A song that is still to be found, for a playlist being imported.
+pub(super) fn format_pending_row(song: &SharedSong, width: usize) -> ListItem<'static> {
+    let right = format!(
+        "{}  {PENDING_SYMBOL} ",
+        song.duration.map(format_duration).unwrap_or_default()
+    );
+    let room = width.saturating_sub(text_width(&right) + 3);
+    let name = truncate_chars(
+        &format!("{} — {}", song.title, song.artists.join(", ")),
+        room,
+    );
+    let gap = room.saturating_sub(text_width(&name)) + 1;
+    let text = format!("  {name}{}{right}", " ".repeat(gap));
+    ListItem::new(Line::styled(text, MUTED))
 }
 
 pub(super) fn format_track_row(

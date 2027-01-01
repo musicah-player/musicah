@@ -4,6 +4,7 @@
 
 mod activity;
 mod help;
+mod imports;
 mod lyrics;
 mod navigation;
 mod overlay;
@@ -14,6 +15,7 @@ mod view;
 
 pub use activity::ActivityKind;
 pub use help::{HelpMode, HelpTab, HelpWindow, KeyRefused, Setting};
+pub use imports::{Imports, SongChoice};
 pub use lyrics::{LyricsScroll, LyricsState, LyricsText, PanesShown};
 pub use overlay::Overlay;
 pub use search::SearchMode;
@@ -91,7 +93,8 @@ pub enum UndoAction {
         track: Box<TrackInfo>,
         was_current: bool,
     },
-    QueueCleared(Box<Queue>),
+    /// With the playlist it followed.
+    QueueCleared(Box<Queue>, Option<i64>),
     PlaylistRemoved {
         playlist_id: i64,
         position: usize,
@@ -137,9 +140,15 @@ pub struct AppState {
     pub outputs: Vec<String>,
     /// Local music folder as shown to the user.
     pub music_dir: String,
-    /// Largest useful scroll of the Track Info modal, measured while drawing.
-    pub track_info_max_scroll: Cell<u16>,
+    /// Largest useful scroll of the open window, measured while drawing.
+    pub window_max_scroll: Cell<u16>,
     pub playlists: Vec<PlaylistSummary>,
+    pub imports: Imports,
+    /// Playlist still being imported that the queue was made from: it grows with
+    /// it.
+    pub queue_follows: Option<i64>,
+    /// The queue came to its end before the next song of that playlist.
+    pub queue_waits: bool,
     pub favorite_refs: HashSet<TrackRef>,
     /// Online tracks that have a verified downloaded copy on disk.
     pub downloaded_refs: HashMap<TrackRef, PathBuf>,
@@ -193,7 +202,10 @@ impl AppState {
             settings: Config::default(),
             outputs: Vec::new(),
             music_dir: "~/Music".into(),
-            track_info_max_scroll: Cell::new(0),
+            window_max_scroll: Cell::new(0),
+            imports: Imports::default(),
+            queue_follows: None,
+            queue_waits: false,
             playlists: Vec::new(),
             favorite_refs: HashSet::new(),
             downloaded_refs: HashMap::new(),
@@ -288,6 +300,7 @@ impl AppState {
         self.forget_queue_undo();
         self.abandon_play();
         let first = self.queue.set_tracks(tracks, start).cloned();
+        self.queue_follows = None;
         self.queue_selected = self.queue.current_index().unwrap_or(0);
         first
     }
@@ -297,8 +310,32 @@ impl AppState {
         self.forget_queue_undo();
         self.abandon_play();
         let first = self.queue.set_tracks_shuffled(tracks).cloned();
+        self.queue_follows = None;
         self.queue_selected = self.queue.current_index().unwrap_or(0);
         first
+    }
+
+    /// The queue, just made from this playlist, grows with it as long as songs are
+    /// to come.
+    pub fn let_queue_follow(&mut self, playlist_id: Option<i64>) {
+        self.queue_follows = playlist_id.filter(|id| self.imports.pending(*id).is_some());
+    }
+
+    /// The playlist on screen, unless only a part of it is shown.
+    pub fn whole_playlist_shown(&self) -> Option<i64> {
+        let whole = self.view_filter.trim().is_empty();
+        self.current_playlist_id().filter(|_| whole)
+    }
+
+    /// A song of a playlist being imported was found: it goes to the queue that
+    /// follows the playlist. Returns it if the music was waiting for it.
+    pub fn follow_import(&mut self, playlist_id: i64, track: TrackInfo) -> Option<TrackInfo> {
+        let wanted = !self.offline_only || self.is_downloaded(&track.track_ref);
+        if self.queue_follows != Some(playlist_id) || !wanted {
+            return None;
+        }
+        self.queue.push(track);
+        std::mem::take(&mut self.queue_waits).then(|| self.queue.advance_auto().cloned())?
     }
 
     fn forget_queue_undo(&mut self) {

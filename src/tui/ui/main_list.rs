@@ -5,6 +5,7 @@ use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{List, ListItem, ListState, Paragraph, Wrap};
 
+use crate::catalog::SharedSong;
 use crate::engine::Status;
 use crate::i18n::Text;
 use crate::tui::sort::SortKey;
@@ -17,7 +18,8 @@ use crate::types::{TrackInfo, TrackRef};
 use super::meters::{MeterState, draw_meter_bar};
 use super::now_playing::draw_now_playing;
 use super::rows::{
-    DownloadMark, TrackMarks, draw_rows, format_album_row, format_artist_row, format_track_row,
+    DownloadMark, TrackMarks, draw_rows, draw_rows_and_more, format_album_row, format_artist_row,
+    format_pending_row, format_track_row,
 };
 use super::style::{MUTED, NOTICE, bold};
 use super::text::truncate_chars;
@@ -63,7 +65,7 @@ fn draw_main_list(frame: &mut Frame<'_>, area: Rect, state: &AppState, status: &
         let active = state.pane == Pane::Main;
         draw_section_header(frame, heading, &title.to_uppercase(), &right, active);
     }
-    if state.main_view.is_empty() {
+    if state.main_view.is_empty() && pending_songs(state).is_empty() {
         let message = state.keymap.fill(&empty_view_message(state, t), t);
         draw_empty_message(frame, list, &message);
     } else {
@@ -94,6 +96,17 @@ fn view_heading<'a>(state: &'a AppState, t: &Text) -> (&'a str, String) {
                 _ if matches!(&state.awaiting_soundcloud, Some((_, of)) if of == title) => {
                     format!("{} · SoundCloud…", rows.len())
                 }
+                TrackListKind::Playlist { id } => match state.imports.pending(*id) {
+                    Some(import) => {
+                        let done = import.total - import.songs.len();
+                        let what = match state.imports.is_paused() {
+                            true => t.import_paused,
+                            false => t.import_going_on,
+                        };
+                        format!("{done}/{} · {what}", import.total)
+                    }
+                    None => rows.len().to_string(),
+                },
                 _ => rows.len().to_string(),
             };
             (title, format_view_meta_right(state, &right, true, t))
@@ -112,6 +125,18 @@ fn view_heading<'a>(state: &'a AppState, t: &Text) -> (&'a str, String) {
     }
 }
 
+/// The songs of the playlist on screen that are still to be found. They come after
+/// the others, as they are looked for in order.
+fn pending_songs(state: &AppState) -> Vec<&SharedSong> {
+    let whole = state.view_filter.trim().is_empty() && !state.offline_only;
+    state
+        .current_playlist_id()
+        .filter(|_| whole)
+        .and_then(|id| state.imports.pending(id))
+        .map(|import| import.songs.iter().map(|(_, song)| song).collect())
+        .unwrap_or_default()
+}
+
 /// The rows of the current main view.
 fn draw_main_rows(frame: &mut Frame<'_>, area: Rect, state: &AppState, status: &Status, t: &Text) {
     let active = state.pane == Pane::Main;
@@ -127,12 +152,17 @@ fn draw_main_rows(frame: &mut Frame<'_>, area: Rect, state: &AppState, status: &
     };
     match &state.main_view {
         MainView::TrackList { rows, .. } => {
-            draw_rows(
+            let pending = pending_songs(state);
+            draw_rows_and_more(
                 frame,
                 area,
                 rows.len(),
+                pending.len(),
                 state.main_selected,
-                |i, selected| track_row(&rows[i].info, selected),
+                |i, selected| match rows.get(i) {
+                    Some(row) => track_row(&row.info, selected),
+                    None => format_pending_row(pending[i - rows.len()], width),
+                },
             );
         }
         MainView::AlbumList { albums, .. } => {

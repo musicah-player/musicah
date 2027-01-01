@@ -243,6 +243,7 @@ mod tests {
             max_boost_db = 3.0
             [keys]
             next = "."
+            meters = 0
             quit = ["q", "ctrl+q"]
             "#,
         );
@@ -266,6 +267,7 @@ mod tests {
                 lyrics: false,
                 logo: "soft".to_owned(),
                 keys: BTreeMap::from([
+                    ("meters".to_owned(), KeyNames::One("0".to_owned())),
                     ("next".to_owned(), KeyNames::One(".".to_owned())),
                     (
                         "quit".to_owned(),

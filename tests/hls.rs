@@ -178,6 +178,37 @@ fn engine_plays_and_seeks_hls() {
 }
 
 #[test]
+fn seeks_past_what_arrived_and_back() {
+    let slow = ServerOpts {
+        chunk_delay: Some(Duration::from_millis(100)),
+        ..Default::default()
+    };
+    let server = serve_files(fixture_or_skip!(30), slow);
+    let (engine, events, capture) = capturing_engine();
+    engine.send(Command::Load {
+        id: 0,
+        request: Box::new(MediaRequest {
+            info: TrackInfo::new(
+                TrackRef::SoundCloud("https://soundcloud.com/test/sine".into()),
+                "sine",
+            ),
+            input: MediaInput::Hls(HttpStream::new(format!("{}/list.m3u8", server.url))),
+        }),
+        paused: true,
+    });
+    // Nothing plays until the last seek: only what follows it is heard.
+    engine.send(Command::Seek(Duration::from_secs(27)));
+    engine.send(Command::Seek(Duration::from_secs(20)));
+    engine.send(Command::Play);
+    until_ended(&events);
+    let rest = capture.lock().unwrap().len() as f64 / 2.0 / RATE;
+    assert!(
+        (rest - 10.0).abs() < 0.1,
+        "after the seeks played {rest:.3}s"
+    );
+}
+
+#[test]
 fn a_track_played_again_is_not_downloaded_again() {
     let server = serve_files(fixture_or_skip!(4), ServerOpts::default());
     let input = MediaInput::Hls(HttpStream::new(format!("{}/list.m3u8", server.url)));

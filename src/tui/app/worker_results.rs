@@ -127,6 +127,11 @@ impl App {
                 );
                 self.state.set_toast(msg);
             }
+            JobResult::SongFound {
+                playlist_id,
+                position,
+                answer,
+            } => self.on_song_found(playlist_id, position, answer),
             JobResult::Failed(what, error) => self.report_failure(what, &error),
         }
     }

@@ -140,10 +140,38 @@ impl Action {
 
 /// One or more keys, as they are written in the settings.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(untagged)]
+#[serde(from = "WrittenKeys")]
 pub enum KeyNames {
     One(String),
     Many(Vec<String>),
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum WrittenKeys {
+    One(WrittenKey),
+    Many(Vec<WrittenKey>),
+}
+
+/// The keys from 0 to 9 may come without quotes.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum WrittenKey {
+    Name(String),
+    Digit(i64),
+}
+
+impl From<WrittenKeys> for KeyNames {
+    fn from(written: WrittenKeys) -> Self {
+        let name = |key| match key {
+            WrittenKey::Name(name) => name,
+            WrittenKey::Digit(digit) => digit.to_string(),
+        };
+        match written {
+            WrittenKeys::One(key) => KeyNames::One(name(key)),
+            WrittenKeys::Many(keys) => KeyNames::Many(keys.into_iter().map(name).collect()),
+        }
+    }
 }
 
 impl KeyNames {
@@ -193,7 +221,18 @@ impl Keymap {
                 chosen.insert(action, good);
             }
         }
-        (Self::with(chosen), wrong)
+        let keymap = Self::with(chosen);
+        for (action, keys) in &keymap.chosen {
+            // Another action has the same key, and came first.
+            for key in keys
+                .iter()
+                .filter(|key| keymap.action(**key) != Some(*action))
+            {
+                let key = key.name().unwrap_or_default();
+                wrong.push(format!("{} = \"{key}\"", action.name()));
+            }
+        }
+        (keymap, wrong)
     }
 
     fn with(chosen: BTreeMap<Action, Vec<Key>>) -> Self {

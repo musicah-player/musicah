@@ -67,6 +67,7 @@ pub(super) fn draw_library_pane(frame: &mut Frame<'_>, area: Rect, state: &AppSt
             inner_w,
             is_sel,
             active,
+            state,
             t,
         ));
     }
@@ -82,6 +83,7 @@ fn format_nav_item(
     width: usize,
     selected: bool,
     pane_active: bool,
+    state: &AppState,
     t: &Text,
 ) -> ListItem<'static> {
     let prefix = selection_prefix(selected, pane_active);
@@ -103,7 +105,10 @@ fn format_nav_item(
         NavItem::MostPlayed => ("▲ ", Color::Yellow, t.nav_most_played),
         NavItem::Search => ("⌕ ", Color::Cyan, t.nav_search),
         NavItem::Playlist(p) => {
-            let count = p.track_count.to_string();
+            let count = match state.imports.pending(p.id) {
+                Some(import) => format!("{}/{}", import.total - import.songs.len(), import.total),
+                None => p.track_count.to_string(),
+            };
             let max_name = width.saturating_sub(count.len() + 5);
             let name = truncate_chars(&p.name, max_name);
             let gap = width.saturating_sub(text_width(&name) + count.len() + 4);

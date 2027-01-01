@@ -312,6 +312,13 @@ fn musicah_is_replaced_only_by_a_program_that_is_right_and_works() {
     assert!(err.to_string().contains("wrong checksum"), "{err}");
     assert_eq!(fs::read(&program).unwrap(), b"old");
 
+    // Left by an update that was interrupted long ago, and one going on.
+    let (unfinished, recent) = (root.join("musicah.new-1"), root.join("musicah.new-2"));
+    let long_ago = std::time::SystemTime::now() - Duration::from_secs(7200);
+    let file = fs::File::create(&unfinished).unwrap();
+    file.set_modified(long_ago).unwrap();
+    fs::write(&recent, "").unwrap();
+
     let url = serve_program(new, sum);
     // On Windows this is tried again for ten seconds.
     #[cfg(unix)]
@@ -326,6 +333,8 @@ fn musicah_is_replaced_only_by_a_program_that_is_right_and_works() {
     })
     .unwrap();
     assert_eq!(fs::read(&program).unwrap(), new);
+    assert!(!unfinished.exists() && recent.exists());
+    fs::remove_file(recent).unwrap();
     assert_eq!(fs::read_dir(&*root).unwrap().count(), 1, "nothing is left");
 
     // Already the same file: it is not even downloaded.

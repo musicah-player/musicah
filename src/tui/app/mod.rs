@@ -4,6 +4,7 @@
 mod downloads;
 mod engine_events;
 mod guess;
+mod imports;
 mod worker_results;
 
 use std::io;
@@ -37,8 +38,10 @@ use super::actions::KeyCtx;
 use super::download_pool::Downloader;
 use super::keys::handle_key;
 use super::library_views::refresh_library_views;
+use super::news;
 use super::play_control::{FailureOutcome, PlayControl};
 use super::playback::{attach_stored_gain, resolve_local_override};
+use super::playlist_reader::PlaylistReader;
 use super::resume::QueueSaver;
 use super::session::SessionState;
 use super::state::{AppState, LyricsText, Overlay, Pane, PreviewTarget};
@@ -89,6 +92,7 @@ pub(super) struct App {
     session_language_override: Option<Language>,
     /// A version of musicah newer than this one.
     new_version: Option<String>,
+    playlist_reader: Option<PlaylistReader>,
 }
 
 impl App {
@@ -104,6 +108,7 @@ impl App {
         engine.send(Command::SetNormalization(config.normalization));
 
         tools::start(default_tools_dir(), config.update_tools);
+        tools::remove_old_copies();
         if config.update_notice {
             tools::watch_own_version(
                 env!("CARGO_PKG_REPOSITORY"),
@@ -129,6 +134,12 @@ impl App {
         state.settings = config.clone();
         let (keymap, wrong_keys) = Keymap::new(&config.keys);
         state.keymap = keymap;
+        // Always asked, so that turning the notices on later shows nothing old.
+        let version = env!("CARGO_PKG_VERSION");
+        let news = news::are_due(&news::default_path(), version, session.is_some());
+        if news && config.update_notice {
+            state.overlay = Overlay::News { scroll: 0 };
+        }
         let mut shuffle = false;
         if let Some(s) = session {
             shuffle = s.shuffle;
@@ -149,6 +160,13 @@ impl App {
         state.queue_selected = state.queue.current_index().unwrap_or(0);
         let saved_shape = (state.queue.len(), state.queue.current_index());
         refresh_library_views(&library, &mut state);
+        match library.imports() {
+            Ok(imports) => {
+                state.imports.set(imports);
+                state.let_queue_follow(queue_saver.followed);
+            }
+            Err(err) => state.show_db_error(&err),
+        }
 
         let mut app = Self {
             covers,
@@ -178,6 +196,7 @@ impl App {
             downloads_limited_by: None,
             session_language_override,
             new_version: None,
+            playlist_reader: None,
         };
         if !wrong_keys.is_empty() {
             let wrong = wrong_keys.join(", ");
@@ -235,6 +254,8 @@ impl App {
             }
             self.sync_preload();
             self.sync_guess();
+            self.sync_playlist_reader();
+            self.sync_imports();
             self.state.expire_toast(Instant::now());
 
             let status = self.publish_status();
@@ -320,6 +341,7 @@ impl App {
                 let new_gen = ctx.play_ctrl.cancel();
                 ctx.worker.set_play_generation(new_gen);
                 state.starting_message = None;
+                state.queue_waits = false;
                 ctx.engine.send(Command::Stop);
             }
             MediaAction::Next => ctx.play_next(state),
@@ -548,7 +570,10 @@ impl App {
         } else {
             Duration::ZERO
         };
-        if let Err(err) = self.queue_saver.save(&self.state.queue, position) {
+        if let Err(err) = {
+            self.queue_saver.followed = self.state.queue_follows;
+            self.queue_saver.save(&self.state.queue, position)
+        } {
             logging::warn("session", &format!("cannot save the queue: {err}"));
         }
     }

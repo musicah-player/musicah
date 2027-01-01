@@ -19,6 +19,7 @@ impl KeyCtx<'_> {
     pub(super) fn start_track(&mut self, state: &mut AppState, mut track: TrackInfo) {
         let t = i18n::text(state.language);
         state.resume = None;
+        state.queue_waits = false;
         // Also for the track that was already playing, its lyrics are shown again.
         state.lyrics.track = None;
         let local_override = resolve_local_override(self.library, state, &track.track_ref);
@@ -147,7 +148,7 @@ pub(super) fn limited_message(source: SourceKind, t: &i18n::Text) -> String {
 
 /// Why something other than playing did not work.
 pub(super) fn failure_message(what: Failure, error: &Error, t: &i18n::Text) -> String {
-    let what = match what {
+    let action = match what {
         Failure::Search => t.toast_search_failed,
         Failure::Album => t.toast_album_failed,
         Failure::Artist => t.toast_artist_failed,
@@ -157,9 +158,10 @@ pub(super) fn failure_message(what: Failure, error: &Error, t: &i18n::Text) -> S
     let reason = match error {
         Error::Offline(_) => t.fail_no_connection.to_string(),
         Error::Limited(_) => t.fail_too_many.to_string(),
+        Error::Unavailable(_) if what == Failure::Import => t.fail_not_public.to_string(),
         other => other.to_string(),
     };
-    format!("{what}: {reason}")
+    format!("{action}: {reason}")
 }
 
 /// Why a track could not be played, in words the user can act on, and whether

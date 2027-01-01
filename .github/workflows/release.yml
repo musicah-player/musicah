@@ -26,6 +26,8 @@ jobs:
     container: debian:12
     env:
       FILE: musicah-linux-x86_64
+      # Lets this copy update itself.
+      MUSICAH_RELEASE: "1"
     steps:
       - name: Install tools and libraries
         run: |
@@ -69,6 +71,8 @@ jobs:
     runs-on: windows-latest
     env:
       FILE: musicah-windows-x86_64.exe
+      # Lets this copy update itself.
+      MUSICAH_RELEASE: "1"
     steps:
       - uses: actions/checkout@v7
       - name: Build

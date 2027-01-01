@@ -10,6 +10,7 @@ mod update;
 
 use std::process::ExitCode;
 
+use crate::browser;
 use crate::catalog::Catalog;
 use crate::config::{Config, SearchSource};
 use crate::paths::{default_config_path, default_tools_dir};
@@ -32,6 +33,14 @@ fn prepare_tools(target: &Target, config: &Config) {
 
 /// Entry point used by `main`.
 pub fn run() -> ExitCode {
+    // Not for people: musicah starts itself this way.
+    let mut arguments = std::env::args_os().skip(1);
+    if arguments
+        .next()
+        .is_some_and(|first| first == browser::COMMAND)
+    {
+        return browser::keep(arguments);
+    }
     match parse_args(std::env::args_os()) {
         Ok(Action::Tui) => crate::tui::run(),
         Ok(Action::Help) => {

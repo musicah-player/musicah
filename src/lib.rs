@@ -1,5 +1,6 @@
 //! musicah: a music player for the terminal (YouTube Music, SoundCloud, local files).
 
+pub mod browser;
 pub(crate) mod catalog;
 pub mod cli;
 pub(crate) mod config;

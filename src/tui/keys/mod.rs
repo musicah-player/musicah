@@ -107,7 +107,7 @@ fn perform(action: Action, key: KeyCode, state: &mut AppState, ctx: &mut KeyCtx<
         Action::RenamePlaylist => request_rename_playlist(state),
         Action::ImportPlaylist => {
             state.overlay = Overlay::ImportPlaylist {
-                path: String::new(),
+                from: String::new(),
             };
         }
 

@@ -6,13 +6,20 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Borders, Clear, List, ListItem, ListState, Paragraph};
+use ratatui::widgets::{
+    Block, BorderType, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap,
+};
 
 use crate::i18n::Text;
+use crate::library::ImportReport;
 use crate::tui::state::{AppState, SearchMode};
 
 use super::style::{ACCENT, MUTED, SECONDARY, bold};
 use super::text::{text_width, truncate_chars};
+
+const SEARCH_WIDTH: u16 = 72;
+const INPUT_WIDTH: u16 = 60;
+const REPORT_WIDTH: u16 = 76;
 
 pub(super) fn modal_block(title: String) -> Block<'static> {
     Block::default()
@@ -30,11 +37,16 @@ fn draw_text_modal(frame: &mut Frame<'_>, width: u16, title: &str, text: Vec<Lin
     frame.render_widget(Paragraph::new(text).block(block), area);
 }
 
-/// Text being typed, with the cursor at its end.
-fn input_line<'a>(prompt: &'a str, value: &'a str) -> Line<'a> {
+/// Text being typed, with the cursor at its end, which is always in sight.
+fn input_line<'a>(prompt: &'a str, value: &'a str, width: u16) -> Line<'a> {
+    let room = usize::from(width).saturating_sub(text_width(prompt) + 3);
+    let mut start = 0;
+    while text_width(&value[start..]) > room {
+        start += value[start..].chars().next().map_or(1, char::len_utf8);
+    }
     Line::from(vec![
         Span::styled(prompt, ACCENT),
-        Span::raw(value),
+        Span::raw(&value[start..]),
         Span::styled("█", ACCENT),
     ])
 }
@@ -58,11 +70,11 @@ pub(super) fn draw_search_modal(frame: &mut Frame<'_>, query: &str, mode: Search
     let text = vec![
         Line::from(pills),
         Line::styled(mode.label(t), SECONDARY),
-        input_line("> ", query),
+        input_line("> ", query, SEARCH_WIDTH.min(frame.area().width)),
         Line::raw(""),
         Line::styled(t.modal_search_hint, MUTED),
     ];
-    draw_text_modal(frame, 72, t.modal_search_title, text);
+    draw_text_modal(frame, SEARCH_WIDTH, t.modal_search_title, text);
 }
 
 pub(super) fn draw_input_modal(
@@ -74,11 +86,82 @@ pub(super) fn draw_input_modal(
 ) {
     let text = vec![
         Line::styled(prompt, MUTED),
-        input_line("> ", value),
+        input_line("> ", value, INPUT_WIDTH.min(frame.area().width)),
         Line::raw(""),
         Line::styled(hint, MUTED),
     ];
-    draw_text_modal(frame, 60, title, text);
+    draw_text_modal(frame, INPUT_WIDTH, title, text);
+}
+
+/// Returns how far it can scroll.
+pub(super) fn draw_import_report(
+    frame: &mut Frame<'_>,
+    name: &str,
+    report: &ImportReport,
+    scroll: u16,
+    t: &Text,
+) -> u16 {
+    let mut text: Vec<Line<'_>> = Vec::new();
+    let heading = |text: &mut Vec<Line<'_>>, title: &'static str| {
+        if !text.is_empty() {
+            text.push(Line::raw(""));
+        }
+        text.push(Line::styled(title, bold(ACCENT)));
+    };
+    if !report.missing.is_empty() {
+        heading(&mut text, t.import_missing);
+        text.extend(report.missing.iter().map(|song| Line::raw(song.as_str())));
+    }
+    if !report.doubtful.is_empty() {
+        heading(&mut text, t.import_doubtful);
+        for (asked, found) in &report.doubtful {
+            text.push(Line::raw(asked.as_str()));
+            text.push(Line::styled(format!("  → {found}"), SECONDARY));
+        }
+    }
+
+    draw_reading(frame, name, text, scroll, t.info_hint)
+}
+
+/// What is new in this version. Returns how far it can scroll.
+pub(super) fn draw_news(frame: &mut Frame<'_>, state: &AppState, scroll: u16, t: &Text) -> u16 {
+    let mut text = vec![Line::styled(t.news_title, SECONDARY)];
+    for (title, what) in t.news {
+        text.push(Line::raw(""));
+        text.push(Line::styled(*title, bold(ACCENT)));
+        text.push(Line::raw(state.keymap.fill(what, t)));
+    }
+    text.push(Line::raw(""));
+    let all = concat!(env!("CARGO_PKG_REPOSITORY"), "/releases");
+    let all = all.trim_start_matches("https://");
+    text.push(Line::styled(format!("{}: {all}", t.news_all), MUTED));
+    let name = concat!("musicah ", env!("CARGO_PKG_VERSION"));
+    draw_reading(frame, name, text, scroll, t.news_hint)
+}
+
+/// A window with a text that may be longer than the screen. Returns how far it
+/// can scroll.
+fn draw_reading(
+    frame: &mut Frame<'_>,
+    title: &str,
+    text: Vec<Line<'_>>,
+    scroll: u16,
+    hint: &str,
+) -> u16 {
+    let paragraph = Paragraph::new(text).wrap(Wrap { trim: false });
+    let screen = frame.area();
+    let width = REPORT_WIDTH.min(screen.width.saturating_sub(2));
+    let rows = paragraph.line_count(width.saturating_sub(2));
+    let rows = u16::try_from(rows).unwrap_or(u16::MAX);
+    let area = centered_rect(width, rows.saturating_add(2), screen);
+    let title = truncate_chars(title, usize::from(area.width.saturating_sub(6)));
+    let block =
+        modal_block(format!(" {title} ")).title_bottom(Line::styled(format!(" {hint} "), MUTED));
+    let max_scroll = rows.saturating_sub(block.inner(area).height);
+    frame.render_widget(Clear, area);
+    let paragraph = paragraph.scroll((scroll.min(max_scroll), 0)).block(block);
+    frame.render_widget(paragraph, area);
+    max_scroll
 }
 
 pub(super) fn draw_confirm_delete_modal(

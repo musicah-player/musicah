@@ -175,7 +175,7 @@ pub(super) fn new_tracks(query: &str, found: &[TrackInfo], more: Vec<TrackInfo>)
         .collect()
 }
 
-fn tokenize(text: &str) -> Vec<String> {
+pub(super) fn tokenize(text: &str) -> Vec<String> {
     text.to_lowercase()
         .split(|c: char| !c.is_alphanumeric())
         .filter(|s| !s.is_empty())

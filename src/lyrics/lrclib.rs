@@ -18,7 +18,7 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 const SAME_LENGTH: Duration = Duration::from_secs(3);
 
 /// What a title adds to the name of the song, when it is in brackets.
-const EXTRAS: [&str; 14] = [
+const EXTRAS: [&str; 15] = [
     "feat",
     "ft",
     "with",
@@ -32,6 +32,7 @@ const EXTRAS: [&str; 14] = [
     "lyrics",
     "visual",
     "visualizer",
+    "remaster",
     "remastered",
 ];
 
@@ -83,10 +84,18 @@ impl Song {
     /// Whether an answer of the collection is about this very recording.
     fn is(&self, found: &Value) -> bool {
         let title = text(found, "trackName").unwrap_or_default();
-        let artist = letters(&text(found, "artistName").unwrap_or_default());
+        let artist = text(found, "artistName").unwrap_or_default();
         letters(&song_name(&title)) == letters(&self.title)
-            && artist.contains(&letters(&self.artist))
+            && self.is_by(&artist)
             && self.distance(found).is_none_or(|by| by <= SAME_LENGTH)
+    }
+
+    /// A name made of symbols has to be the same.
+    fn is_by(&self, artist: &str) -> bool {
+        match letters(&self.artist) {
+            own if own.is_empty() => artist.trim() == self.artist.trim(),
+            own => letters(artist).contains(&own),
+        }
     }
 
     fn distance(&self, found: &Value) -> Option<Duration> {
@@ -198,6 +207,15 @@ fn song_name(title: &str) -> String {
             }
         }
     }
+    // "Lantern - Remastered 2011", "Lantern - 2011 Remaster"
+    if let Some((song, rest)) = name.rsplit_once(" - ")
+        && rest
+            .to_lowercase()
+            .split(' ')
+            .any(|word| word.starts_with("remaster"))
+    {
+        name = song.to_owned();
+    }
     for mark in [" feat. ", " ft. "] {
         if let Some(end) = name.to_ascii_lowercase().find(mark) {
             name.truncate(end);
@@ -237,6 +255,8 @@ mod tests {
             ("Last Tram", Some("Vera Lune")),
             ("Last Tram (feat. Nightbus)", Some("Vera Lune, Nightbus")),
             ("Last Tram [Official Video]", Some("Vera Lune & Nightbus")),
+            ("Last Tram (2011 Remaster)", Some("Vera Lune")),
+            ("Last Tram - Remastered 2011", Some("Vera Lune")),
             ("Vera Lune - Last Tram (Prod. Marlo)", Some("Vera Lune")),
             ("Vera Lune - Last Tram ft. Nightbus", None),
         ] {

@@ -23,6 +23,7 @@ pub(in crate::tui) fn shuffle_play_selection(state: &mut AppState, ctx: &mut Key
                 Ok(tracks) => {
                     let infos: Vec<TrackInfo> = tracks.into_iter().map(|tr| tr.info).collect();
                     if let Some(first) = state.replace_queue_shuffled(infos) {
+                        state.let_queue_follow(Some(pl.id));
                         state.set_toast(format!("{}: {}", t.toast_shuffle_playing, pl.name));
                         ctx.start_track(state, first);
                     }
@@ -40,6 +41,7 @@ pub(in crate::tui) fn shuffle_play_selection(state: &mut AppState, ctx: &mut Key
                 return;
             }
             if let Some(first) = state.replace_queue_shuffled(all) {
+                state.let_queue_follow(state.whole_playlist_shown());
                 state.set_toast(t.toast_shuffle_playing);
                 ctx.start_track(state, first);
             }
@@ -72,8 +74,9 @@ pub(in crate::tui) fn clear_queue(state: &mut AppState) {
     }
     let cleared = Box::new(state.queue.clone());
     state.queue.clear_keep_playing();
+    let followed = state.queue_follows.take();
     state.queue_selected = 0;
-    state.push_undo(UndoAction::QueueCleared(cleared));
+    state.push_undo(UndoAction::QueueCleared(cleared, followed));
     let undo = state.keymap.fill(t.undo_suffix, t);
     state.set_toast(format!("{} ({undo})", t.toast_queue_cleared));
 }
@@ -95,9 +98,10 @@ pub(in crate::tui) fn undo_last(state: &mut AppState, library: &Library) {
             state.queue_selected = state.queue.restore_removed(index, *track, was_current);
             title
         }
-        Some(UndoAction::QueueCleared(queue)) => {
+        Some(UndoAction::QueueCleared(queue, followed)) => {
             let count = queue.len();
             state.queue.restore_cleared(*queue);
+            state.let_queue_follow(followed);
             state.queue_selected = state.queue.current_index().unwrap_or(0);
             t.tracks(count)
         }

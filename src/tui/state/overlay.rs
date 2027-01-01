@@ -2,9 +2,11 @@
 
 use std::collections::HashSet;
 
+use crate::library::ImportReport;
 use crate::track_details::TrackDetails;
 use crate::types::TrackInfo;
 
+use super::imports::SongChoice;
 use super::search::SearchMode;
 use super::{AppState, HelpWindow};
 
@@ -37,7 +39,17 @@ pub enum Overlay {
         previous: String,
     },
     ImportPlaylist {
-        path: String,
+        /// A file or a link.
+        from: String,
+    },
+    /// The songs of a playlist of another service.
+    ChooseSongs(SongChoice),
+    /// What did not go as it should in a playlist just imported.
+    ImportReport {
+        playlist_id: i64,
+        name: String,
+        report: ImportReport,
+        scroll: u16,
     },
     AddToPlaylist {
         track: Box<TrackInfo>,
@@ -55,6 +67,10 @@ pub enum Overlay {
         scroll: u16,
     },
     Help(HelpWindow),
+    /// What is new, after an update.
+    News {
+        scroll: u16,
+    },
     /// Asks before deleting a playlist (`y`/`Enter` confirm, `n`/`Esc` cancel).
     ConfirmDeletePlaylist {
         id: i64,

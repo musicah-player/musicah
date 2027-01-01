@@ -25,7 +25,9 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-use crate::catalog::{AlbumWithTracks, ArtistMoreRef, ArtistPage, ArtistSummary, Catalog};
+use crate::catalog::{
+    AlbumWithTracks, ArtistMoreRef, ArtistPage, ArtistSummary, Catalog, FoundSong, SharedSong,
+};
 use crate::config::SearchSource;
 use crate::engine::Playing;
 use crate::library::AlbumInfo;
@@ -132,6 +134,13 @@ pub enum Job {
         path: PathBuf,
         default_source: SearchSource,
     },
+    /// Looks here for a song of a playlist that is being imported.
+    FindSong {
+        playlist_id: i64,
+        /// Of the song in the original playlist.
+        position: i64,
+        song: SharedSong,
+    },
 }
 
 /// Results sent back from the background worker to the TUI loop.
@@ -197,6 +206,11 @@ pub enum JobResult {
         name: String,
         tracks: usize,
         skipped: usize,
+    },
+    SongFound {
+        playlist_id: i64,
+        position: i64,
+        answer: crate::Result<Option<FoundSong>>,
     },
     Failed(Failure, crate::Error),
 }
@@ -270,6 +284,7 @@ pub struct Worker {
     preload: Sender<Request>,
     ahead: Sender<Request>,
     library: Sender<Request>,
+    imports: Sender<Request>,
     rx: Receiver<Reply>,
     cache: Cache,
     looking_ahead: Arc<Ahead>,
@@ -313,6 +328,7 @@ impl Worker {
         let preload = queue("musicah-preload");
         let ahead = queue("musicah-ahead");
         let library = queue("musicah-library");
+        let imports = queue("musicah-imports");
         Self {
             playback,
             browsing,
@@ -320,6 +336,7 @@ impl Worker {
             preload,
             ahead,
             library,
+            imports,
             rx: res_rx,
             cache,
             looking_ahead,
@@ -398,6 +415,7 @@ impl Worker {
             Job::PreResolve { .. } => &self.preload,
             Job::LookAhead { .. } => &self.ahead,
             Job::ScanLocal { .. } | Job::ImportPlaylist { .. } => &self.library,
+            Job::FindSong { .. } => &self.imports,
         };
         let _ = queue.send(Request { activity, job });
     }
