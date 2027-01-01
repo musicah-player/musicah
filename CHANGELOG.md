@@ -1,6 +1,9 @@
 # Changelog
 
-## Next
+## 0.1.5
+
+Playlists from Spotify, and faster SoundCloud. Tried on Linux. On Windows it passes the
+automatic tests, but nobody has used this version there yet: reports are welcome.
 
 - Import a Spotify playlist: press `I` and paste the link that "Share" gives. Choose the
   songs to keep, and musicah finds them on YouTube Music, one every two seconds. You can
@@ -14,11 +17,12 @@
 - When a search or a page fails, the message is in your language and says why
 - Without a connection, the message no longer suggests `Space` when that would pause the
   track that is playing
-- musicah says when a new version is out, for a few seconds when it opens and again when you
-  quit. `update_notice = false` turns this off, and the window with the news too
-- `musicah --update` installs the latest version, after checking it. Copies that came from
-  a package manager, or that you compiled, are left alone
-- After an update, a window says which version it is and what is new, once
+- musicah looks for a new version once a day, and asks before installing it. `Enter`
+  downloads it, checks it and opens it, with the same queue. `musicah --update` does the same
+  from the terminal. Copies that came from a package manager, or that you compiled, are left
+  alone
+- After an update, musicah shows once what is new, with its new mascot.
+  `update_notice = false` turns both off
 - Changing a setting from the menu never takes your comments away from `config.toml`
 - If two commands have the same key in `config.toml`, musicah says it. Digits work there
   without quotes too
