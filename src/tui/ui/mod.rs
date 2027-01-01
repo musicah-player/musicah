@@ -12,6 +12,7 @@ mod main_list;
 mod meters;
 mod modals;
 mod now_playing;
+mod page;
 mod queue;
 mod rows;
 mod sidebar;
@@ -39,9 +40,10 @@ use help::draw_help;
 use lyrics::draw_full;
 use main_list::draw_center_pane;
 use modals::{
-    draw_confirm_delete_modal, draw_import_report, draw_input_modal, draw_news,
-    draw_playlist_picker, draw_search_modal,
+    draw_confirm_delete_modal, draw_import_report, draw_input_modal, draw_playlist_picker,
+    draw_search_modal,
 };
+use page::{draw_news, draw_update};
 use queue::{draw_compact, draw_right_column};
 use sidebar::draw_library_pane;
 use style::{ACCENT, MUTED, bold};
@@ -63,6 +65,14 @@ pub fn draw(
     covers: &mut CoverProtocols,
 ) {
     let t = i18n::text(state.language);
+    match &state.overlay {
+        Overlay::News { opened, scroll } => {
+            let max_scroll = draw_news(frame, state, *opened, *scroll, t);
+            return state.window_max_scroll.set(max_scroll);
+        }
+        Overlay::Update(window) => return draw_update(frame, state, window, t),
+        _ => {}
+    }
     // Very short windows keep every row for the lists.
     let hint_rows = u16::from(frame.area().height >= 16);
 
@@ -176,10 +186,8 @@ pub fn draw(
             state.window_max_scroll.set(max_scroll);
         }
         Overlay::Help(window) => draw_help(frame, state, window, t),
-        Overlay::News { scroll } => {
-            let max_scroll = draw_news(frame, state, *scroll, t);
-            state.window_max_scroll.set(max_scroll);
-        }
+        // Drawn in place of everything else.
+        Overlay::News { .. } | Overlay::Update(_) => {}
         Overlay::ConfirmDeletePlaylist {
             name, track_count, ..
         } => draw_confirm_delete_modal(frame, name, *track_count, t),

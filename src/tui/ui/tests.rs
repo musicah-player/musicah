@@ -19,8 +19,8 @@ use crate::library::{AlbumInfo, Import, ImportReport};
 use crate::lyrics::Lyrics;
 use crate::track_details::TrackDetails;
 use crate::tui::state::{
-    AppState, HelpTab, HelpWindow, MainView, Overlay, Pane, SearchMode, SongChoice, TrackListKind,
-    TrackRow,
+    AppState, HelpTab, HelpWindow, MainView, Opened, Overlay, Pane, SearchMode, SongChoice,
+    TrackListKind, TrackRow, UpdateStep, UpdateWindow,
 };
 use crate::types::{StreamFormat, TrackInfo, TrackRef};
 
@@ -107,7 +107,23 @@ fn renders_main_layout_and_overlays_without_panicking() {
                 .unwrap();
             assert!(state.window_max_scroll.get() > 0);
 
-            state.overlay = Overlay::News { scroll: 99 };
+            let mut update = UpdateWindow::new("9.9.9".into());
+            for step in [
+                UpdateStep::Offer,
+                UpdateStep::Working(50),
+                UpdateStep::Ready("musicah".into()),
+                UpdateStep::Failed("no connection ".repeat(40)),
+            ] {
+                update.step = step;
+                state.overlay = Overlay::Update(update.clone());
+                terminal
+                    .draw(|f| draw(f, &state, &st, &meters, &mut covers))
+                    .unwrap();
+            }
+            state.overlay = Overlay::News {
+                opened: Opened::now(),
+                scroll: 99,
+            };
             terminal
                 .draw(|f| draw(f, &state, &st, &meters, &mut covers))
                 .unwrap();
@@ -131,18 +147,31 @@ fn the_end_of_a_long_link_stays_in_sight() {
 }
 
 #[test]
-fn the_news_name_the_version_and_the_keys() {
+fn the_news_fill_the_window_and_scroll_when_it_is_small() {
     let (mut state, st) = (
         AppState::new(SearchSource::YouTubeMusic, Language::En),
         sample_status(),
     );
+    let opened = Opened::now();
+    state.overlay = Overlay::News { opened, scroll: 0 };
     let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
-    state.overlay = Overlay::News { scroll: 0 };
     let screen = redraw(&mut terminal, &state, &st);
-    assert!(screen.contains(concat!("musicah ", env!("CARGO_PKG_VERSION"))));
+    assert!(screen.contains(env!("CARGO_PKG_VERSION")));
     assert!(screen.contains("Press I and paste"));
-    assert!(screen.contains("/releases"));
+    // With the mascot, and nothing of what is under it.
+    assert!(screen.contains("▀███▀") && !screen.contains("LIBRARY"));
     assert_eq!(state.window_max_scroll.get(), 0);
+    // Only where it is true.
+    assert!(!screen.contains("Automatic updates"));
+    state.updates_itself = true;
+    assert!(redraw(&mut terminal, &state, &st).contains("Automatic updates"));
+
+    let mut terminal = Terminal::new(TestBackend::new(44, 14)).unwrap();
+    assert!(!redraw(&mut terminal, &state, &st).contains("just press Enter"));
+    let scroll = state.window_max_scroll.get();
+    assert!(scroll > 0);
+    state.overlay = Overlay::News { opened, scroll };
+    assert!(redraw(&mut terminal, &state, &st).contains("just press Enter"));
 }
 
 fn redraw(terminal: &mut Terminal<TestBackend>, state: &AppState, st: &Status) -> String {

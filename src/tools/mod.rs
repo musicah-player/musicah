@@ -11,8 +11,8 @@
 //! - The previous copy stays as a spare: if the current one cannot resolve a
 //!   track that the spare can, musicah goes back to the spare until the next
 //!   release.
-//! - A new version of musicah itself is only announced; `musicah --update`
-//!   installs it.
+//! - A new version of musicah itself is offered, and installed only if the user
+//!   says so, there or with `musicah --update`.
 
 mod copies;
 mod own;
@@ -26,7 +26,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use copies::{Version, ffmpeg_version, find_in_path, program_version, scan_dirs};
-pub use own::{OwnUpdate, remove_old_copies, update_own, updates_itself, watch_own_version};
+pub use own::{
+    OwnUpdate, remove_old_copies, update_in_background, update_own, updates_itself,
+    watch_own_version,
+};
 use release::{latest_release, ytdlp_asset};
 use toolbox::Toolbox;
 
@@ -63,7 +66,16 @@ pub enum ToolEvent {
     /// The current version failed where this older one worked.
     RolledBack(String),
     /// This version of musicah is out.
-    NewMusicah(String),
+    NewMusicah {
+        version: String,
+        /// Not already known from the last time.
+        just_found: bool,
+    },
+    /// How much of it was downloaded, in hundredths.
+    MusicahUpdating(u8),
+    /// The program to start, in place of this one.
+    MusicahUpdated(PathBuf),
+    MusicahNotUpdated(String),
 }
 
 static TOOLBOX: OnceLock<Toolbox> = OnceLock::new();
@@ -167,6 +179,7 @@ pub fn stop() {
     if let Some(toolbox) = TOOLBOX.get() {
         toolbox.lock().stopping = true;
         toolbox.changed.notify_all();
+        own::finish_update();
     }
 }
 

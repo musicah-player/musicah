@@ -11,6 +11,7 @@ mod overlay;
 mod search;
 mod selection;
 mod sort_filter;
+mod update;
 mod view;
 
 pub use activity::ActivityKind;
@@ -20,6 +21,7 @@ pub use lyrics::{LyricsScroll, LyricsState, LyricsText, PanesShown};
 pub use overlay::Overlay;
 pub use search::SearchMode;
 pub use selection::PreviewTarget;
+pub use update::{Opened, UpdateStep, UpdateWindow};
 pub use view::{
     AlbumListKind, ArtistEntry, ArtistListKind, ArtistSection, MainView, TrackListKind, TrackRow,
 };
@@ -172,6 +174,8 @@ pub struct AppState {
     /// It says that something is missing, in red.
     pub toast_is_alert: bool,
     toast_until: Option<Instant>,
+    /// This copy can install a new version of musicah.
+    pub updates_itself: bool,
     pub should_quit: bool,
 }
 
@@ -223,6 +227,7 @@ impl AppState {
             toast: None,
             toast_is_alert: false,
             toast_until: None,
+            updates_itself: false,
             should_quit: false,
         };
         state.rebuild_nav();

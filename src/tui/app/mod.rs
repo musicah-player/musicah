@@ -27,6 +27,7 @@ use crate::keymap::Keymap;
 use crate::library::Library;
 use crate::logging;
 use crate::lyrics::{LyricsLoaded, LyricsLoader};
+use crate::mascot;
 use crate::media_controls::{MediaAction, MediaControls, MediaSnapshot};
 use crate::paths::{default_cache_dir, default_config_path, default_tools_dir, display_dir};
 use crate::queue::RepeatMode;
@@ -44,7 +45,7 @@ use super::playback::{attach_stored_gain, resolve_local_override};
 use super::playlist_reader::PlaylistReader;
 use super::resume::QueueSaver;
 use super::session::SessionState;
-use super::state::{AppState, LyricsText, Overlay, Pane, PreviewTarget};
+use super::state::{AppState, LyricsText, Opened, Overlay, Pane, PreviewTarget};
 use super::ui::{self, CoverProtocols, MeterState};
 use super::worker::{Job, Worker};
 use guess::Guess;
@@ -92,6 +93,10 @@ pub(super) struct App {
     session_language_override: Option<Language>,
     /// A version of musicah newer than this one.
     new_version: Option<String>,
+    /// To ask about as soon as no window is open.
+    update_to_offer: Option<String>,
+    /// The new musicah, to start when this one has ended.
+    pub(super) start_instead: Option<PathBuf>,
     playlist_reader: Option<PlaylistReader>,
 }
 
@@ -132,13 +137,17 @@ impl App {
         let mut state = AppState::new(config.default_source, language);
         state.music_dir = display_dir(&config.music_dir);
         state.settings = config.clone();
+        state.updates_itself = tools::updates_itself();
         let (keymap, wrong_keys) = Keymap::new(&config.keys);
         state.keymap = keymap;
         // Always asked, so that turning the notices on later shows nothing old.
         let version = env!("CARGO_PKG_VERSION");
         let news = news::are_due(&news::default_path(), version, session.is_some());
         if news && config.update_notice {
-            state.overlay = Overlay::News { scroll: 0 };
+            state.overlay = Overlay::News {
+                opened: Opened::now(),
+                scroll: 0,
+            };
         }
         let mut shuffle = false;
         if let Some(s) = session {
@@ -196,6 +205,8 @@ impl App {
             downloads_limited_by: None,
             session_language_override,
             new_version: None,
+            update_to_offer: None,
+            start_instead: None,
             playlist_reader: None,
         };
         if !wrong_keys.is_empty() {
@@ -256,6 +267,7 @@ impl App {
             self.sync_guess();
             self.sync_playlist_reader();
             self.sync_imports();
+            self.sync_update();
             self.state.expire_toast(Instant::now());
 
             let status = self.publish_status();
@@ -532,6 +544,12 @@ impl App {
             || (lyrics.is_some() && self.state.lyrics.scroll.get().moving)
         {
             return ACTIVE_TICK_RATE;
+        }
+        if matches!(
+            self.state.overlay,
+            Overlay::News { .. } | Overlay::Update(_)
+        ) {
+            return mascot::PACE / 2;
         }
         // The next line lights up on time.
         lyrics

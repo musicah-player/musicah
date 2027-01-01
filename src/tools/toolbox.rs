@@ -476,15 +476,35 @@ impl Toolbox {
 
     /// Saves `url` to `path` and returns its SHA-256 in hexadecimal.
     pub(super) fn download(&self, url: &str, path: &Path) -> crate::Result<String> {
+        let shows = self.shows_progress.load(Ordering::Relaxed) && io::stderr().is_terminal();
+        let mut shown = None;
+        let sum = self.download_telling(url, path, &mut |done, total| {
+            if shows && shown != Some(done / MB) {
+                shown = Some(done / MB);
+                eprint!("\r  {} of {} MB\x1b[K", done / MB, total.div_ceil(MB));
+            }
+        });
+        if shown.is_some() {
+            eprint!("\r\x1b[K");
+        }
+        sum
+    }
+
+    /// Like [`Self::download`]. `progress` is told how many bytes are here, and
+    /// how many they will be if the server says it.
+    pub(super) fn download_telling(
+        &self,
+        url: &str,
+        path: &Path,
+        progress: &mut dyn FnMut(u64, u64),
+    ) -> crate::Result<String> {
         let body = get(url)?.into_body();
-        let total = body
-            .content_length()
-            .filter(|_| self.shows_progress.load(Ordering::Relaxed) && io::stderr().is_terminal());
+        let total = body.content_length();
         let mut body = body.into_with_config().limit(MAX_DOWNLOAD).reader();
         let mut file = fs::File::create(path)?;
         let mut hasher = Sha256::new();
         let mut buffer = vec![0; 64 * 1024];
-        let (mut done, mut shown) = (0, None);
+        let mut done = 0;
         loop {
             if self.lock().stopping {
                 return Err(failed("interrupted".into()));
@@ -496,15 +516,9 @@ impl Toolbox {
             hasher.update(&buffer[..read]);
             file.write_all(&buffer[..read])?;
             done += read as u64;
-            if let Some(total) = total
-                && shown != Some(done / MB)
-            {
-                shown = Some(done / MB);
-                eprint!("\r  {} of {} MB\x1b[K", done / MB, total.div_ceil(MB));
+            if let Some(total) = total {
+                progress(done, total);
             }
-        }
-        if shown.is_some() {
-            eprint!("\r\x1b[K");
         }
         file.sync_all()?;
         Ok(hex(&hasher.finalize()))

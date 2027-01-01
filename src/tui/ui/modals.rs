@@ -120,43 +120,15 @@ pub(super) fn draw_import_report(
         }
     }
 
-    draw_reading(frame, name, text, scroll, t.info_hint)
-}
-
-/// What is new in this version. Returns how far it can scroll.
-pub(super) fn draw_news(frame: &mut Frame<'_>, state: &AppState, scroll: u16, t: &Text) -> u16 {
-    let mut text = vec![Line::styled(t.news_title, SECONDARY)];
-    for (title, what) in t.news {
-        text.push(Line::raw(""));
-        text.push(Line::styled(*title, bold(ACCENT)));
-        text.push(Line::raw(state.keymap.fill(what, t)));
-    }
-    text.push(Line::raw(""));
-    let all = concat!(env!("CARGO_PKG_REPOSITORY"), "/releases");
-    let all = all.trim_start_matches("https://");
-    text.push(Line::styled(format!("{}: {all}", t.news_all), MUTED));
-    let name = concat!("musicah ", env!("CARGO_PKG_VERSION"));
-    draw_reading(frame, name, text, scroll, t.news_hint)
-}
-
-/// A window with a text that may be longer than the screen. Returns how far it
-/// can scroll.
-fn draw_reading(
-    frame: &mut Frame<'_>,
-    title: &str,
-    text: Vec<Line<'_>>,
-    scroll: u16,
-    hint: &str,
-) -> u16 {
     let paragraph = Paragraph::new(text).wrap(Wrap { trim: false });
     let screen = frame.area();
     let width = REPORT_WIDTH.min(screen.width.saturating_sub(2));
     let rows = paragraph.line_count(width.saturating_sub(2));
     let rows = u16::try_from(rows).unwrap_or(u16::MAX);
     let area = centered_rect(width, rows.saturating_add(2), screen);
-    let title = truncate_chars(title, usize::from(area.width.saturating_sub(6)));
-    let block =
-        modal_block(format!(" {title} ")).title_bottom(Line::styled(format!(" {hint} "), MUTED));
+    let name = truncate_chars(name, usize::from(area.width.saturating_sub(6)));
+    let block = modal_block(format!(" {name} "))
+        .title_bottom(Line::styled(format!(" {} ", t.info_hint), MUTED));
     let max_scroll = rows.saturating_sub(block.inner(area).height);
     frame.render_widget(Clear, area);
     let paragraph = paragraph.scroll((scroll.min(max_scroll), 0)).block(block);

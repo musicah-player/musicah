@@ -6,6 +6,7 @@ mod devtools;
 mod guard;
 mod marionette;
 
+#[cfg(not(windows))]
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};

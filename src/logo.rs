@@ -43,7 +43,7 @@ enum Finish {
     Sources,
 }
 
-type Grid = Vec<Vec<u8>>;
+pub(crate) type Grid = Vec<Vec<u8>>;
 
 pub fn find(name: &str) -> Option<&'static Logo> {
     LOGOS.iter().find(|logo| logo.name == name)
@@ -198,7 +198,7 @@ fn color(cell: u8) -> Color {
 
 /// Half blocks keep the cells square: a character is two cells, one above the
 /// other.
-fn render(grid: &Grid) -> Vec<Line<'static>> {
+pub(crate) fn render(grid: &Grid) -> Vec<Line<'static>> {
     let empty = vec![b'.'; grid[0].len()];
     grid.chunks(2)
         .map(|pair| {

@@ -20,6 +20,7 @@ pub(crate) mod links;
 pub(crate) mod logging;
 pub(crate) mod logo;
 pub(crate) mod lyrics;
+pub(crate) mod mascot;
 pub(crate) mod media_controls;
 pub(crate) mod paths;
 pub(crate) mod queue;

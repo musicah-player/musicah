@@ -6,7 +6,8 @@ use crossterm::event::{KeyCode, KeyEvent};
 
 use crate::i18n;
 use crate::library::Library;
-use crate::tui::state::{AppState, Overlay};
+use crate::tools;
+use crate::tui::state::{AppState, Overlay, UpdateStep};
 use crate::types::TrackInfo;
 
 use super::help::handle_help_key;
@@ -169,7 +170,11 @@ pub(super) fn handle_overlay_key(key: KeyEvent, state: &mut AppState, ctx: &mut 
             KeyCode::PageUp => *scroll = scroll.saturating_sub(6),
             _ => {}
         },
-        Overlay::News { scroll } => match key.code {
+        // They open by themselves: a key pressed for something else is not for
+        // them.
+        Overlay::News { opened, .. } if !opened.takes_keys() => {}
+        Overlay::Update(_) => handle_update_key(key, state),
+        Overlay::News { scroll, .. } => match key.code {
             KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') => state.overlay = Overlay::None,
             KeyCode::Char('j') | KeyCode::Down => *scroll = (*scroll + 1).min(max_scroll),
             KeyCode::Char('k') | KeyCode::Up => *scroll = scroll.saturating_sub(1),
@@ -178,6 +183,36 @@ pub(super) fn handle_overlay_key(key: KeyEvent, state: &mut AppState, ctx: &mut 
             _ => {}
         },
         Overlay::Help(_) => {}
+    }
+}
+
+fn handle_update_key(key: KeyEvent, state: &mut AppState) {
+    let Overlay::Update(window) = &mut state.overlay else {
+        return;
+    };
+    if !window.opened.takes_keys() {
+        return;
+    }
+    match key.code {
+        KeyCode::Esc | KeyCode::Char('q') => close_update(state),
+        KeyCode::Enter if window.asks() && window.later => close_update(state),
+        KeyCode::Enter if window.asks() => {
+            window.step = UpdateStep::Working(0);
+            tools::update_in_background(env!("CARGO_PKG_REPOSITORY"));
+        }
+        KeyCode::Left | KeyCode::Char('h') => window.later = false,
+        KeyCode::Right | KeyCode::Char('l') => window.later = true,
+        KeyCode::Tab | KeyCode::BackTab => window.later = !window.later,
+        _ => {}
+    }
+}
+
+/// An update that is going on ends in the background.
+fn close_update(state: &mut AppState) {
+    if let Overlay::Update(window) = mem::take(&mut state.overlay)
+        && matches!(window.step, UpdateStep::Ready(_))
+    {
+        state.set_toast(i18n::text(state.language).toast_updated);
     }
 }
 
@@ -230,5 +265,42 @@ pub(in crate::tui) fn handle_confirm_delete_key(
             state.set_toast(t.toast_delete_cancelled);
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::SearchSource;
+    use crate::i18n::Language;
+    use crate::tui::state::{Opened, UpdateWindow};
+
+    #[test]
+    fn a_new_version_is_installed_only_when_the_user_says_so() {
+        let mut state = AppState::new(SearchSource::YouTubeMusic, Language::En);
+        let press = |state: &mut AppState, code: KeyCode| {
+            handle_update_key(KeyEvent::from(code), state);
+            match &state.overlay {
+                Overlay::Update(window) => Some(window.step.clone()),
+                _ => None,
+            }
+        };
+        let mut window = UpdateWindow::new("9.9.9".into());
+        state.overlay = Overlay::Update(window.clone());
+        // Meant for the list that was there.
+        assert_eq!(press(&mut state, KeyCode::Enter), Some(UpdateStep::Offer));
+
+        window.opened = Opened::a_while_ago();
+        state.overlay = Overlay::Update(window.clone());
+        assert_eq!(press(&mut state, KeyCode::Right), Some(UpdateStep::Offer));
+        assert_eq!(press(&mut state, KeyCode::Enter), None);
+
+        state.overlay = Overlay::Update(window);
+        let working = Some(UpdateStep::Working(0));
+        assert_eq!(press(&mut state, KeyCode::Enter), working);
+        // Once is enough.
+        assert_eq!(press(&mut state, KeyCode::Right), working);
+        assert_eq!(press(&mut state, KeyCode::Enter), working);
+        assert_eq!(press(&mut state, KeyCode::Esc), None);
     }
 }

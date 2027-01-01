@@ -264,15 +264,16 @@ fn a_new_version_is_looked_for_once_a_day() {
     let offline = || Err(failed("offline".into()));
     assert!(latest_known(&saved, offline).is_err());
     let found = latest_known(&saved, || Ok(version("0.1.5"))).unwrap();
-    assert_eq!(found, version("0.1.5"));
-    assert_eq!(latest_known(&saved, offline).unwrap(), version("0.1.5"));
+    assert_eq!(found, (version("0.1.5"), true));
+    let known = latest_known(&saved, offline).unwrap();
+    assert_eq!(known, (version("0.1.5"), false));
 
     let yesterday = std::time::SystemTime::now() - CHECK_INTERVAL;
     let file = fs::OpenOptions::new().write(true).open(&saved).unwrap();
     file.set_modified(yesterday).unwrap();
     drop(file);
     let found = latest_known(&saved, || Ok(version("0.1.6"))).unwrap();
-    assert_eq!(found, version("0.1.6"));
+    assert_eq!(found, (version("0.1.6"), true));
 }
 
 /// Serves a program and its checksum, as a release does, and returns its URL.
@@ -307,8 +308,12 @@ fn musicah_is_replaced_only_by_a_program_that_is_right_and_works() {
     let new = b"#!/bin/sh\necho musicah 0.1.5\n";
     let sum = format!("{}  musicah\n", hex(&Sha256::digest(new)));
 
+    let mut seen = Vec::new();
+    let mut download = |url: &str, path: &Path| {
+        toolbox.download_telling(url, path, &mut |done, total| seen.push((done, total)))
+    };
     let wrong = serve_program(new, format!("{}  musicah\n", "0".repeat(64)));
-    let err = renew(&toolbox, &wrong, &program, |_| true).unwrap_err();
+    let err = renew(&toolbox, &wrong, &program, &mut download, |_| true).unwrap_err();
     assert!(err.to_string().contains("wrong checksum"), "{err}");
     assert_eq!(fs::read(&program).unwrap(), b"old");
 
@@ -323,12 +328,12 @@ fn musicah_is_replaced_only_by_a_program_that_is_right_and_works() {
     // On Windows this is tried again for ten seconds.
     #[cfg(unix)]
     {
-        let err = renew(&toolbox, &url, &program, |_| false).unwrap_err();
+        let err = renew(&toolbox, &url, &program, &mut download, |_| false).unwrap_err();
         assert!(err.to_string().contains("does not start"), "{err}");
         assert_eq!(fs::read(&program).unwrap(), b"old");
     }
 
-    renew(&toolbox, &url, &program, |new| {
+    renew(&toolbox, &url, &program, &mut download, |new| {
         cfg!(windows) || program_version(new) == Some(version("0.1.5"))
     })
     .unwrap();
@@ -338,5 +343,8 @@ fn musicah_is_replaced_only_by_a_program_that_is_right_and_works() {
     assert_eq!(fs::read_dir(&*root).unwrap().count(), 1, "nothing is left");
 
     // Already the same file: it is not even downloaded.
-    renew(&toolbox, &url, &program, |_| panic!("not needed")).unwrap();
+    renew(&toolbox, &url, &program, &mut download, |_| {
+        panic!("not needed")
+    })
+    .unwrap();
 }

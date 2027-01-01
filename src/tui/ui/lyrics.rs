@@ -220,7 +220,7 @@ fn follow(scroll: LyricsScroll, rows: &[Row], current: Option<usize>, area: Rect
 }
 
 /// Cuts a line at the spaces, and inside a word only when it is too long.
-fn wrap(text: &str, width: usize) -> Vec<String> {
+pub(super) fn wrap(text: &str, width: usize) -> Vec<String> {
     let mut rows = vec![String::new()];
     for word in text.split_whitespace() {
         let row = rows.last_mut().expect("never empty");

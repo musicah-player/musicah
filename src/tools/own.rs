@@ -1,10 +1,13 @@
-//! New versions of musicah itself: the notice in the interface, and
-//! `musicah --update`, which puts the latest release in place of this program.
+//! New versions of musicah itself: the interface finds and offers them, and
+//! puts the latest release in place of this program as `musicah --update` does.
 //!
 //! Only the copies made by the installer are concerned: the others belong to
 //! the package manager that brought them.
 
+use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use std::{fs, io, thread};
 
@@ -84,19 +87,31 @@ pub fn remove_old_copies() {
     }
 }
 
-/// Looks for a new version in the background, at most once a day, and tells
-/// the interface. `saved` remembers the latest one between sessions.
+/// Looks for a new version in the background, now if it was not done today and
+/// then every day, and tells the interface. `saved` remembers the latest one
+/// between sessions.
 pub fn watch_own_version(repo: &'static str, current: &'static str, saved: PathBuf) {
     let (Some(toolbox), true) = (TOOLBOX.get(), updates_itself()) else {
         return;
     };
-    let watch = move || match latest_known(&saved, || Ok(latest_release(repo)?.1)) {
-        Ok(latest) if Version::parse(current).is_some_and(|current| latest > current) => {
-            let event = ToolEvent::NewMusicah(latest.to_string());
-            toolbox.lock().events.push_back(event);
+    let watch = move || {
+        loop {
+            match latest_known(&saved, || Ok(latest_release(repo)?.1)) {
+                Ok((latest, just_found))
+                    if Version::parse(current).is_some_and(|current| latest > current) =>
+                {
+                    toolbox.lock().events.push_back(ToolEvent::NewMusicah {
+                        version: latest.to_string(),
+                        just_found,
+                    });
+                }
+                Ok(_) => {}
+                Err(err) => {
+                    logging::warn("update", &format!("cannot look for a new version: {err}"));
+                }
+            }
+            thread::sleep(CHECK_INTERVAL);
         }
-        Ok(_) => {}
-        Err(err) => logging::warn("update", &format!("cannot look for a new version: {err}")),
     };
     let _ = thread::Builder::new()
         .name("musicah-update".into())
@@ -104,11 +119,11 @@ pub fn watch_own_version(repo: &'static str, current: &'static str, saved: PathB
 }
 
 /// The version in the file `saved` if it was written less than a day ago,
-/// otherwise the one that `look` finds.
+/// otherwise the one that `look` finds, and whether it was looked for.
 pub(super) fn latest_known(
     saved: &Path,
     look: impl FnOnce() -> crate::Result<Version>,
-) -> crate::Result<Version> {
+) -> crate::Result<(Version, bool)> {
     let recent = fs::metadata(saved)
         .and_then(|meta| meta.modified())
         .is_ok_and(|at| at.elapsed().is_ok_and(|age| age < CHECK_INTERVAL));
@@ -116,7 +131,7 @@ pub(super) fn latest_known(
         && let Ok(text) = fs::read_to_string(saved)
         && let Some(version) = Version::parse(&text)
     {
-        return Ok(version);
+        return Ok((version, false));
     }
     let latest = look()?;
     let write = || -> io::Result<()> {
@@ -131,13 +146,13 @@ pub(super) fn latest_known(
             &format!("cannot write {}: {err}", saved.display()),
         );
     }
-    Ok(latest)
+    Ok((latest, true))
 }
 
 /// Replaces this program with the latest release, if it is newer. The rarer
 /// formats follow, if they are installed.
 pub fn update_own(repo: &str, current: &str, tools_dir: PathBuf) -> crate::Result<OwnUpdate> {
-    let (Some((asset, formats_asset)), Some(program)) = (own_assets(), own_program()) else {
+    let Some(program) = own_program() else {
         return Ok(OwnUpdate::NotOurs);
     };
     let (tag, latest) = latest_release(repo)?;
@@ -148,18 +163,110 @@ pub fn update_own(repo: &str, current: &str, tools_dir: PathBuf) -> crate::Resul
     let toolbox = Toolbox::open(tools_dir);
     toolbox.show_progress();
     let base = format!("{repo}/releases/download/{tag}");
+    let mut download = |url: &str, path: &Path, _| toolbox.download(url, path);
+    install(&toolbox, &base, &latest, &program, &mut download)?;
+    Ok(OwnUpdate::Done(latest.to_string()))
+}
+
+/// The same for the interface: it goes on meanwhile, and gets the events.
+pub fn update_in_background(repo: &'static str) {
+    let Some(toolbox) = TOOLBOX.get() else {
+        return;
+    };
+    let tell = |event| toolbox.lock().events.push_back(event);
+    let update = move || {
+        UPDATING.store(true, Ordering::Relaxed);
+        let result = update_telling(toolbox, repo, &tell);
+        UPDATING.store(false, Ordering::Relaxed);
+        let event = match result {
+            Ok(program) => ToolEvent::MusicahUpdated(program),
+            Err(err) => {
+                logging::warn("update", &format!("cannot update: {err}"));
+                ToolEvent::MusicahNotUpdated(err.to_string())
+            }
+        };
+        tell(event);
+    };
+    let spawned = thread::Builder::new()
+        .name("musicah-update".into())
+        .spawn(update);
+    if let Err(err) = spawned {
+        tell(ToolEvent::MusicahNotUpdated(err.to_string()));
+    }
+}
+
+fn update_telling(
+    toolbox: &Toolbox,
+    repo: &str,
+    tell: &dyn Fn(ToolEvent),
+) -> crate::Result<PathBuf> {
+    let program = own_program().ok_or_else(|| failed("not a copy of the installer".into()))?;
+    let (tag, latest) = latest_release(repo)?;
+    let base = format!("{repo}/releases/download/{tag}");
+    let mut told = None;
+    let mut download = |url: &str, path: &Path, part: Range<u64>| {
+        toolbox.download_telling(url, path, &mut |done, total| {
+            let here = part.start + (part.end - part.start) * done / total.max(1);
+            let percent = u8::try_from(here.min(100)).unwrap_or(100);
+            if told != Some(percent) {
+                told = Some(percent);
+                tell(ToolEvent::MusicahUpdating(percent));
+            }
+        })
+    };
+    install(toolbox, &base, &latest, &program, &mut download)?;
+    Ok(program)
+}
+
+/// Saves a file and returns its SHA-256. The range is the part of the whole
+/// update that it is, in hundredths.
+type Download<'a> = dyn FnMut(&str, &Path, Range<u64>) -> crate::Result<String> + 'a;
+
+/// Puts the files of the release at `base` in place of `program` and, if they
+/// are installed, of the rarer formats.
+fn install(
+    toolbox: &Toolbox,
+    base: &str,
+    latest: &Version,
+    program: &Path,
+    download: &mut Download<'_>,
+) -> crate::Result<()> {
+    let (asset, formats_asset) =
+        own_assets().ok_or_else(|| failed("no release for this system".into()))?;
+    let mut start = 0;
     // First, so that a failure leaves the old musicah and the next try does
     // both again.
     if let Some(formats) = own_ffmpeg() {
+        start = 25;
         let url = format!("{base}/{formats_asset}");
-        renew(&toolbox, &url, &formats, |new| {
+        let mut download = |url: &str, path: &Path| download(url, path, 0..start);
+        renew(toolbox, &url, &formats, &mut download, |new| {
             ffmpeg_version(new).is_some()
         })?;
     }
-    renew(&toolbox, &format!("{base}/{asset}"), &program, |new| {
-        program_version(new).as_ref() == Some(&latest)
-    })?;
-    Ok(OwnUpdate::Done(latest.to_string()))
+    let mut download = |url: &str, path: &Path| download(url, path, start..100);
+    let url = format!("{base}/{asset}");
+    renew(toolbox, &url, program, &mut download, |new| {
+        program_version(new).as_ref() == Some(latest)
+    })
+}
+
+/// Held while the files change place: on Windows there is a moment without any.
+static REPLACING: Mutex<()> = Mutex::new(());
+
+/// An update is going on in the background.
+static UPDATING: AtomicBool = AtomicBool::new(false);
+
+/// Waits for an update that is changing the files. One that is still
+/// downloading stops, and gets a moment to delete what it has.
+pub(super) fn finish_update() {
+    for _ in 0..50 {
+        if !UPDATING.load(Ordering::Relaxed) {
+            break;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    drop(REPLACING.lock());
 }
 
 /// Puts the file at `url` in place of `program`, after checking its SHA-256
@@ -168,6 +275,7 @@ pub(super) fn renew(
     toolbox: &Toolbox,
     url: &str,
     program: &Path,
+    download: &mut dyn FnMut(&str, &Path) -> crate::Result<String>,
     works: impl Fn(&Path) -> bool,
 ) -> crate::Result<()> {
     let sum = checksum_for(&get_text(&format!("{url}.sha256"))?, "")
@@ -180,12 +288,16 @@ pub(super) fn renew(
     fs::File::create(&new)
         .map_err(|err| failed(format!("cannot write {}: {err}", new.display())))?;
     let result = (|| {
-        if toolbox.download(url, &new)? != sum {
+        if download(url, &new)? != sum {
             return Err(failed(format!("wrong checksum for {url}")));
         }
         make_executable(&new)?;
         when_free(|| works(&new).then_some(()).ok_or(()))
             .map_err(|()| failed("the new version does not start on this system".into()))?;
+        let _replacing = REPLACING.lock();
+        if toolbox.lock().stopping {
+            return Err(failed("interrupted".into()));
+        }
         replace(&new, program).map_err(|err| {
             let program = program.display();
             failed(format!(

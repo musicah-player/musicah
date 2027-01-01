@@ -18,7 +18,9 @@ mod terminal;
 pub mod ui;
 pub mod worker;
 
-use std::process::ExitCode;
+use std::io;
+use std::path::Path;
+use std::process::{Command, ExitCode};
 use std::time::Duration;
 
 use crate::config::Config;
@@ -78,5 +80,28 @@ pub fn run() -> ExitCode {
         println!("{notice}");
     }
     logging::info("tui", "exiting musicah TUI");
-    ExitCode::SUCCESS
+    let Some(program) = app.start_instead.take() else {
+        return ExitCode::SUCCESS;
+    };
+    // The library and the sound card are free for the new one.
+    drop(app);
+    let err = start_instead(&program);
+    eprintln!("error: cannot start {}: {err}", program.display());
+    ExitCode::FAILURE
+}
+
+/// Goes on as `program`. Returns only if it does not start.
+fn start_instead(program: &Path) -> io::Error {
+    let mut command = Command::new(program);
+    #[cfg(unix)]
+    {
+        std::os::unix::process::CommandExt::exec(&mut command)
+    }
+    // Windows cannot do that: this one waits, or the terminal would take the
+    // keys back.
+    #[cfg(not(unix))]
+    match command.status() {
+        Ok(status) => std::process::exit(status.code().unwrap_or(1)),
+        Err(err) => err,
+    }
 }

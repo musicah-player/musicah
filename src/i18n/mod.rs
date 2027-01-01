@@ -355,11 +355,26 @@ pub struct Text {
     pub tools_rolled_back: &'static str,
     /// After `musicah` and the version.
     pub new_musicah: &'static str,
+    pub update_title: &'static str,
+    pub update_from: &'static str,
+    pub update_what: &'static str,
+    pub update_now: &'static str,
+    pub update_later: &'static str,
+    pub update_hint: &'static str,
+    pub update_working: &'static str,
+    pub update_waiting: &'static str,
+    pub update_working_hint: &'static str,
+    pub update_retry: &'static str,
+    pub update_close: &'static str,
+    pub update_failed_hint: &'static str,
+    pub toast_updated: &'static str,
     pub news_title: &'static str,
+    pub news_version: &'static str,
     /// What is new and how to use it, the most important first. They are about
     /// the version in `tui/news.rs`.
     pub news: &'static [(&'static str, &'static str)],
-    pub news_all: &'static str,
+    /// Only for the copies that update themselves.
+    pub news_updates: (&'static str, &'static str),
     pub news_hint: &'static str,
     pub update_done: &'static str,
     pub update_current: &'static str,

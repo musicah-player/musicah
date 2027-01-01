@@ -8,6 +8,7 @@ use crate::types::TrackInfo;
 
 use super::imports::SongChoice;
 use super::search::SearchMode;
+use super::update::{Opened, UpdateWindow};
 use super::{AppState, HelpWindow};
 
 /// Active modal popup over the 3-column layout.
@@ -69,8 +70,11 @@ pub enum Overlay {
     Help(HelpWindow),
     /// What is new, after an update.
     News {
+        opened: Opened,
         scroll: u16,
     },
+    /// A new version of musicah to install.
+    Update(UpdateWindow),
     /// Asks before deleting a playlist (`y`/`Enter` confirm, `n`/`Esc` cancel).
     ConfirmDeletePlaylist {
         id: i64,
